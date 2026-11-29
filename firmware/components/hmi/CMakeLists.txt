@@ -1,0 +1,29 @@
+# Copy of the EthercatHMI `hmi` component (D:/Projects/EthercatHMI, commit 85de0ae of 2026-11-03),
+# changed for this machine; it replaces the shared one (same component name, project wins):
+#   - 800x480 landscape on the portrait 480x800 panel of the 4-DSI-TOUCH-A (hmi.c, hmi_screenshot.c);
+#   - shell, tokens and every page sized for bare-handed use on the 4" screen: 64 px controls,
+#     22 px body text (hmi_internal.h, hmi_shell.c, hmi_page_*.c, hmi_widgets.c dialogs);
+#   - rail Main, Teaching, Jog, Alarms, Settings; the IO monitor is under Settings;
+#   - no clock and no Wi-Fi (user, 2026-11-26, to save memory): no time in the title bar, no
+#     Settings > Time and > Network (hmi_page_time.c, hmi_page_network.c left out), no Wi-Fi row
+#     in System info; the project's app_core does not start `net`;
+#   - IO monitor = the operator panel GPIOs of components/panel (hmi_page_io.c rewritten);
+#   - Settings > Load cell: live reading and calibration, with or without a weight (hmi_page_loadcell.c);
+#   - Main = inspection page, Teaching = measuring points of the recipe
+#     (hmi_page_main.c, hmi_page_teach.c, both rewritten).
+# A fix in EthercatHMI's hmi does not reach this copy by itself: carry it over by hand.
+# Check layout changes with tools/hmi_sim (python sim_build.py run).
+idf_component_register(
+    SRCS "hmi.c" "hmi_axis.c" "hmi_cpu.c" "hmi_display.c" "hmi_icon.c" "hmi_lv_mem.c"
+         "hmi_page_alarms.c" "hmi_page_ethercat.c" "hmi_page_info.c" "hmi_page_interp.c" "hmi_page_io.c" "hmi_page_loadcell.c" "hmi_page_main.c" "hmi_page_manual.c"
+         "hmi_page_servo.c" "hmi_page_settings.c" "hmi_page_teach.c" "hmi_page_todo.c"
+         "hmi_screenshot.c" "hmi_shell.c" "hmi_theme.c" "hmi_touchlog.c" "hmi_widgets.c"
+    INCLUDE_DIRS "include"
+    REQUIRES board
+    PRIV_REQUIRES esp_timer nvs_flash ecat machine inspect loadcell panel esp_lcd esp_mm esp_app_format esp_psram spi_flash
+    EMBED_FILES "fonts/OpenSans-Regular.ttf" "fonts/OpenSans-SemiBold.ttf"
+)
+
+# LVGL calls these allocator hooks (CONFIG_LV_USE_CUSTOM_MALLOC); nothing else references the
+# object file, so make the linker take it from this library.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-u lv_malloc_core")

@@ -1,0 +1,587 @@
+/*
+ * Jog (mockup Manual.dc.html, own rail item on the 4" layout): pick an axis, see its position and
+ * drive state, switch the servo on/off, reset alarms, home, and jog it (continuous or by steps).
+ *
+ * Axes come from ecat_axes_read() (the drives of the accepted topology, bus in OP); commands go
+ * through ecat_axis_command(). Continuous jog is hold-to-run: the command is repeated every
+ * JOG_REFRESH_MS while the button is held, and the cyclic task stops the axis by itself if the
+ * repetition stops (ECAT_JOG_DEADMAN_MS), e.g. when the panel freezes or a release is lost.
+ *
+ * Units (hmi_axis.c): the axis' Unit of Settings > Servo (mm and mm/s, or deg and deg/s) once its
+ * Distance/Rev is set, else motor revolutions and rpm. Pulse/Rev comes from the drive (0x608F, 0x6091, 0x6092); if it reports
+ * none, HMI_ASSUMED_UNITS_PER_REV is used and the page says so.
+ * Speeds: Low 10 and Mid 60 rpm, High is the axis' "Jog speed (high)", all limited by its Max
+ * speed; moves ramp with its Acc/Dec times (hmi_axis_cmd()).
+ * The Teaching view lives in hmi_page_teach.c, Interpolation in hmi_page_interp.c (only with
+ * CONFIG_ECAT_PATH); Actuators and Homing are not built yet.
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include "esp_attr.h"
+#include "ecat_axis.h"
+#include "hmi_internal.h"
+#include "machine_params.h"
+
+#define POLL_MS               50
+#define JOG_REFRESH_MS        100
+/* Two columns in the 692 x 362 body of the 4" screen (user, 2026-11-26: bare hands, 64 px
+ * controls): left the axis, its position and the drive buttons; right the jog settings and the
+ * two jog buttons. Pulses, drive error and Move to are left out (Teaching has Go to). */
+#define LEFT_W                300
+#define SEG_H                 HMI_TOUCH_H
+
+static const double s_steps[] = {0.01, 0.1, 1.0, 10.0}; /* in the axis' position unit (mm or rev) */
+static const char *const s_step_labels[] = {"0.01", "0.1", "1.0", "10"};
+static const double s_speeds_rpm[] = {10.0, 60.0}; /* Low, Mid; High comes from the axis settings */
+static const char *const s_speed_labels[] = {"Low", "Mid", "High"};
+static const char *const s_mode_labels[] = {"Continuous", "Step"};
+
+enum { MODE_CONTINUOUS, MODE_STEP };
+enum { SPEED_LOW, SPEED_MID, SPEED_HIGH };
+
+/* Operator choices: kept while the firmware runs, like the mockup. */
+static hmi_manual_view_t s_view = HMI_MANUAL_JOG;
+static int s_axis_sel;
+static int s_mode = MODE_STEP;
+static int s_step = 1;
+static int s_speed = 1;
+
+static struct {
+    lv_obj_t *page;
+    lv_obj_t *root;
+    lv_timer_t *poll;
+    lv_timer_t *jog_timer;
+    int jog_dir;
+    /* Layout signature: rebuild when the axes change */
+    bool in_op;
+    uint8_t n_axes;
+    char names[ECAT_MAX_AXES][ECAT_TOPO_NAME_LEN];
+    /* Widgets of the jog view */
+    lv_obj_t *status_tag;
+    lv_obj_t *axis_name; /* label of the axis combo */
+    lv_obj_t *pos_value;
+    lv_obj_t *pos_unit;
+    lv_obj_t *step_seg;
+    lv_obj_t *speed_seg;
+    lv_obj_t *lamp_on, *lamp_homed, *lamp_alarm;
+    lv_obj_t *message;
+    lv_obj_t *servo_label;
+    lv_obj_t *plus_label, *minus_label;
+    lv_obj_t *plus_btn, *minus_btn;
+    lv_obj_t *hint;
+} s_m;
+
+static EXT_RAM_BSS_ATTR ecat_axes_status_t s_ax; /* snapshot, ~1 KB, PSRAM: not on the LVGL stack */
+
+static void build(void);
+
+/* ---- Helpers ---- */
+
+#define set_text hmi_set_text
+
+static const ecat_axis_status_t *cur(void)
+{
+    return (s_axis_sel >= 0 && s_axis_sel < s_ax.n_axes) ? &s_ax.axis[s_axis_sel] : NULL;
+}
+
+static void scale(const ecat_axis_status_t *a, hmi_scale_t *sc)
+{
+    hmi_axis_scale(a->name, a->units_per_rev, sc);
+}
+
+double hmi_manual_step(void)
+{
+    return s_steps[s_step];
+}
+
+static double speed_rpm(const char *axis_name, int which)
+{
+    machine_axis_cfg_t cfg;
+    machine_axis_get(axis_name, &cfg);
+    double v = which == SPEED_HIGH ? cfg.jog_high_rpm : s_speeds_rpm[which];
+    if (v > cfg.jog_high_rpm) {
+        v = cfg.jog_high_rpm;
+    }
+    return v < cfg.max_rpm ? v : cfg.max_rpm;
+}
+
+double hmi_manual_speed_rpm(const char *axis_name)
+{
+    return speed_rpm(axis_name, s_speed);
+}
+
+static void send(uint8_t code, int8_t dir, int32_t position, double rpm)
+{
+    const ecat_axis_status_t *a = cur();
+    if (a && !hmi_axis_cmd(s_axis_sel, a->name, a->units_per_rev, code, dir, position, rpm)) {
+        set_text(s_m.message, "Command not sent: queue full");
+    }
+}
+
+/* ---- Jog ---- */
+
+static void jog_send(void)
+{
+    const ecat_axis_status_t *a = cur();
+    if (a && s_m.jog_dir) {
+        send(ECAT_AXIS_JOG, (int8_t)s_m.jog_dir, 0, hmi_manual_speed_rpm(a->name));
+    }
+}
+
+static void jog_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    jog_send();
+}
+
+static void jog_stop(void)
+{
+    if (s_m.jog_timer) {
+        lv_timer_delete(s_m.jog_timer);
+        s_m.jog_timer = NULL;
+    }
+    if (s_m.jog_dir) {
+        s_m.jog_dir = 0;
+        send(ECAT_AXIS_JOG, 0, 0, 0);
+    }
+}
+
+static void jog_event_cb(lv_event_t *e)
+{
+    const int dir = (int)(intptr_t)lv_event_get_user_data(e);
+    const lv_event_code_t code = lv_event_get_code(e);
+    const ecat_axis_status_t *a = cur();
+    if (a == NULL) {
+        return;
+    }
+    if (s_mode == MODE_CONTINUOUS) {
+        if (code == LV_EVENT_PRESSED) {
+            jog_stop();
+            s_m.jog_dir = dir;
+            jog_send();
+            s_m.jog_timer = lv_timer_create(jog_timer_cb, JOG_REFRESH_MS, NULL);
+        } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+            jog_stop();
+        }
+    } else if (code == LV_EVENT_CLICKED) {
+        hmi_scale_t sc;
+        scale(a, &sc);
+        send(ECAT_AXIS_MOVE_REL, 0, hmi_from_pos(&sc, dir * s_steps[s_step]), hmi_manual_speed_rpm(a->name));
+    }
+}
+
+/* ---- Buttons ---- */
+
+static void servo_cb(lv_event_t *e)
+{
+    (void)e;
+    const ecat_axis_status_t *a = cur();
+    if (a) {
+        send(a->enabled ? ECAT_AXIS_DISABLE : ECAT_AXIS_ENABLE, 0, 0, 0);
+    }
+}
+
+static void home_cb(lv_event_t *e)
+{
+    (void)e;
+    send(ECAT_AXIS_HOME, 0, 0, 0);
+}
+
+static void stop_cb(lv_event_t *e)
+{
+    (void)e;
+    jog_stop();
+    send(ECAT_AXIS_STOP, 0, 0, 0);
+}
+
+static void reset_cb(lv_event_t *e)
+{
+    (void)e;
+    send(ECAT_AXIS_RESET, 0, 0, 0);
+}
+
+static void open_ethercat_cb(lv_event_t *e)
+{
+    (void)e;
+    hmi_settings_open_ethercat();
+}
+
+static void update(void);
+
+static void axis_pick_cb(int index, void *user)
+{
+    (void)user;
+    jog_stop();
+    s_axis_sel = index;
+    update();
+}
+
+/* Axis combo: the list of axes on a roller (any number of axes, big touch targets). */
+static void axis_combo_cb(lv_event_t *e)
+{
+    (void)e;
+    static char opts[ECAT_MAX_AXES * (ECAT_TOPO_NAME_LEN + 1)];
+    opts[0] = '\0';
+    for (uint8_t i = 0; i < s_m.n_axes; i++) {
+        if (i) {
+            strlcat(opts, "\n", sizeof(opts));
+        }
+        strlcat(opts, s_m.names[i], sizeof(opts));
+    }
+    hmi_choice("Axis", opts, s_axis_sel, axis_pick_cb, NULL);
+}
+
+static void mode_pick_cb(int index, void *user)
+{
+    (void)user;
+    jog_stop();
+    s_mode = index;
+    hmi_segmented_set_enabled(s_m.step_seg, s_mode == MODE_STEP);
+    update();
+}
+
+static void step_pick_cb(int index, void *user)
+{
+    (void)user;
+    s_step = index;
+    update();
+}
+
+static void speed_pick_cb(int index, void *user)
+{
+    (void)user;
+    s_speed = index;
+    update();
+}
+
+/* ---- Update ---- */
+
+static void update(void)
+{
+    const ecat_axis_status_t *a = cur();
+    if (a == NULL || s_m.pos_value == NULL) {
+        return;
+    }
+    char t[96];
+    hmi_scale_t sc;
+    scale(a, &sc);
+
+    snprintf(t, sizeof(t), "%u axes", s_ax.n_axes);
+    hmi_tag_set(s_m.status_tag, s_ax.bus_ok ? t : "Bus errors", s_ax.bus_ok ? HMI_SUCCESS_BG : HMI_CRITICAL_BG,
+                s_ax.bus_ok ? HMI_SUCCESS : HMI_CRITICAL);
+
+    set_text(s_m.axis_name, a->name);
+    snprintf(t, sizeof(t), "%.3f", hmi_to_pos(&sc, a->position));
+    set_text(s_m.pos_value, t);
+    set_text(s_m.pos_unit, sc.pos);
+
+    const bool alarm = a->cia_state == ECAT_CIA_FAULT || a->cia_state == ECAT_CIA_FAULT_REACTION;
+    hmi_lamp_set(s_m.lamp_on, a->enabled, HMI_SUCCESS);
+    hmi_lamp_set(s_m.lamp_homed, a->homed, HMI_SUCCESS);
+    hmi_lamp_set(s_m.lamp_alarm, alarm, HMI_CRITICAL);
+
+    if (!a->available) {
+        strlcpy(t, "Drive unavailable", sizeof(t));
+    } else if (a->error != ECAT_AXERR_NONE) {
+        if (a->error == ECAT_AXERR_FAULT && a->error_code) {
+            snprintf(t, sizeof(t), "%s 0x%04X", ecat_axis_error_text(a->error), a->error_code);
+        } else {
+            strlcpy(t, ecat_axis_error_text(a->error), sizeof(t));
+        }
+    } else if (a->job != ECAT_JOB_IDLE) {
+        strlcpy(t, ecat_axis_job_text(a->job), sizeof(t));
+    } else {
+        strlcpy(t, a->enabled ? "Ready" : "Servo off", sizeof(t));
+    }
+    set_text(s_m.message, t);
+    lv_obj_set_style_text_color(s_m.message, HMI_C(a->error != ECAT_AXERR_NONE ? HMI_CRITICAL : HMI_TEXT_2), 0);
+
+    set_text(s_m.servo_label, a->enabled ? "Servo off" : "Servo on");
+
+    set_text(s_m.plus_label, "+");
+    set_text(s_m.minus_label, "\xE2\x88\x92"); /* minus sign */
+    const lv_opa_t opa = a->enabled ? LV_OPA_COVER : LV_OPA_40;
+    lv_obj_set_style_opa(s_m.plus_btn, opa, 0);
+    lv_obj_set_style_opa(s_m.minus_btn, opa, 0);
+    const double v = hmi_rpm_to_speed(&sc, speed_rpm(a->name, s_speed));
+    if (s_mode == MODE_STEP) {
+        snprintf(t, sizeof(t), "Tap: %s %s at %.*f %s", s_step_labels[s_step], sc.pos, sc.speed_decimals, v, sc.speed);
+    } else {
+        snprintf(t, sizeof(t), "Hold to move at %.*f %s", sc.speed_decimals, v, sc.speed);
+    }
+    set_text(s_m.hint, t);
+}
+
+static bool layout_changed(void)
+{
+    if (s_ax.in_op != s_m.in_op || s_ax.n_axes != s_m.n_axes) {
+        return true;
+    }
+    for (uint8_t i = 0; i < s_ax.n_axes; i++) {
+        if (strcmp(s_ax.axis[i].name, s_m.names[i]) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void poll_cb(lv_timer_t *t)
+{
+    (void)t;
+    ecat_axes_read(&s_ax);
+    if (layout_changed()) {
+        build();
+        return;
+    }
+    update();
+}
+
+/* ---- Layout ---- */
+
+static lv_obj_t *column(lv_obj_t *body, int32_t w)
+{
+    lv_obj_t *col = hmi_box(body, LV_FLEX_FLOW_COLUMN, HMI_GAP);
+    lv_obj_set_height(col, LV_PCT(100));
+    if (w > 0) {
+        lv_obj_set_width(col, w);
+    } else {
+        lv_obj_set_flex_grow(col, 1);
+    }
+    return col;
+}
+
+static lv_obj_t *button_row(lv_obj_t *col)
+{
+    lv_obj_t *row = hmi_box(col, LV_FLEX_FLOW_ROW, HMI_GAP);
+    lv_obj_set_width(row, LV_PCT(100));
+    return row;
+}
+
+static lv_obj_t *action_button(lv_obj_t *row, const char *text, lv_event_cb_t cb)
+{
+    lv_obj_t *b = hmi_control(row, 0, HMI_TOUCH_H);
+    lv_obj_set_flex_grow(b, 1);
+    lv_obj_t *l = hmi_label(b, text, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    return l;
+}
+
+static lv_obj_t *jog_button(lv_obj_t *row, int dir, lv_obj_t **label)
+{
+    lv_obj_t *b = hmi_filled_button(row, LV_PCT(100), HMI_ACCENT, 8);
+    lv_obj_set_width(b, 0);
+    lv_obj_set_flex_grow(b, 1);
+    *label = hmi_label(b, "", HMI_FS_HUGE, HMI_SEMIBOLD, HMI_WHITE);
+    lv_obj_add_event_cb(b, jog_event_cb, LV_EVENT_PRESSED, (void *)(intptr_t)dir);
+    lv_obj_add_event_cb(b, jog_event_cb, LV_EVENT_RELEASED, (void *)(intptr_t)dir);
+    lv_obj_add_event_cb(b, jog_event_cb, LV_EVENT_PRESS_LOST, (void *)(intptr_t)dir);
+    lv_obj_add_event_cb(b, jog_event_cb, LV_EVENT_CLICKED, (void *)(intptr_t)dir);
+    return b;
+}
+
+#if CONFIG_ECAT_PATH
+static void pill_cb(lv_event_t *e)
+{
+    hmi_manual_open((hmi_manual_view_t)(intptr_t)lv_event_get_user_data(e));
+}
+#endif
+
+lv_obj_t *hmi_manual_header(lv_obj_t *root, hmi_manual_view_t view)
+{
+    lv_obj_t *row = hmi_page_header(root, view == HMI_MANUAL_TEACH ? "Teaching" : "Jog", NULL, HMI_TEXT_2);
+#if CONFIG_ECAT_PATH
+    if (view != HMI_MANUAL_TEACH) {
+        lv_obj_t *pills = hmi_box(row, LV_FLEX_FLOW_ROW, 8);
+        lv_obj_set_style_pad_left(pills, 4, 0);
+        lv_obj_t *jog = hmi_pill(pills, "Axis", view == HMI_MANUAL_JOG, true);
+        lv_obj_t *interp = hmi_pill(pills, "Interpolation", view == HMI_MANUAL_INTERP, true);
+        lv_obj_add_event_cb(jog, pill_cb, LV_EVENT_CLICKED, (void *)(intptr_t)HMI_MANUAL_JOG);
+        lv_obj_add_event_cb(interp, pill_cb, LV_EVENT_CLICKED, (void *)(intptr_t)HMI_MANUAL_INTERP);
+    }
+#endif
+    hmi_spacer(row);
+    return row;
+}
+
+static void header(void)
+{
+    lv_obj_t *row = hmi_manual_header(s_m.root, HMI_MANUAL_JOG);
+    s_m.status_tag = hmi_tag(row, true);
+}
+
+static void build_no_axes(void)
+{
+    hmi_tag_set(s_m.status_tag, s_ax.in_op ? "No drives" : "Not in OP", HMI_CAUTION_BG, HMI_CAUTION);
+    hmi_info_card(s_m.root, "No axes to move",
+                  s_ax.in_op ? "The accepted topology has no servo or stepper drive."
+                             : "The EtherCAT bus is not in OP. Scan the bus and accept the topology in "
+                               "Settings \xE2\x80\xBA EtherCAT.",
+                  "Open EtherCAT settings", open_ethercat_cb);
+}
+
+static void build_jog(void)
+{
+    lv_obj_t *body = hmi_box(s_m.root, LV_FLEX_FLOW_ROW, HMI_GAP);
+    lv_obj_set_width(body, LV_PCT(100));
+    lv_obj_set_flex_grow(body, 1);
+
+    /* Left: axis, position and state, drive buttons */
+    lv_obj_t *left = column(body, LEFT_W);
+    lv_obj_t *combo = hmi_control(left, LV_PCT(100), HMI_TOUCH_H);
+    lv_obj_set_flex_align(combo, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(combo, 16, 0);
+    s_m.axis_name = hmi_label(combo, s_ax.axis[s_axis_sel].name, HMI_FS_HEAD, HMI_SEMIBOLD, HMI_TEXT);
+    hmi_icon(combo, HMI_ICON_CHEVRON_DOWN, HMI_ICON_BTN, HMI_TEXT_2);
+    lv_obj_add_event_cb(combo, axis_combo_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *c = hmi_card(left, 8, 14, 6);
+    lv_obj_set_width(c, LV_PCT(100));
+    lv_obj_set_flex_grow(c, 1);
+    lv_obj_t *big = hmi_box(c, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_flex_align(big, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    s_m.pos_value = hmi_label(big, "", HMI_FS_BIG, HMI_SEMIBOLD, HMI_TEXT);
+    s_m.pos_unit = hmi_label(big, "rev", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_style_pad_bottom(s_m.pos_unit, 6, 0);
+    lv_obj_t *lamps = hmi_box(c, LV_FLEX_FLOW_ROW, 14);
+    lv_obj_set_flex_align(lamps, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    static const char *const lamp_names[] = {"Servo", "Homed", "Alarm"};
+    lv_obj_t **lamp_obj[] = {&s_m.lamp_on, &s_m.lamp_homed, &s_m.lamp_alarm};
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *l = hmi_box(lamps, LV_FLEX_FLOW_ROW, 6);
+        lv_obj_set_flex_align(l, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        *lamp_obj[i] = hmi_lamp(l);
+        hmi_label(l, lamp_names[i], HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT);
+    }
+    s_m.message = hmi_label(c, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_width(s_m.message, LV_PCT(100));
+    lv_label_set_long_mode(s_m.message, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(s_m.message, lv_font_get_line_height(hmi_font(HMI_FS_SMALL, HMI_REGULAR)));
+
+    lv_obj_t *row = button_row(left);
+    s_m.servo_label = action_button(row, "Servo on", servo_cb);
+    action_button(row, "Home", home_cb);
+    row = button_row(left);
+    lv_obj_t *stop = hmi_filled_button(row, HMI_TOUCH_H, HMI_CRITICAL, 4);
+    lv_obj_set_width(stop, 0);
+    lv_obj_set_flex_grow(stop, 1);
+    lv_obj_set_style_pad_column(stop, 8, 0);
+    hmi_icon(stop, HMI_ICON_STOP, HMI_ICON_BTN, HMI_WHITE);
+    hmi_label(stop, "Stop", HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
+    lv_obj_add_event_cb(stop, stop_cb, LV_EVENT_CLICKED, NULL);
+    action_button(row, "Reset", reset_cb);
+
+    /* Right: mode, step and speed, then the jog buttons and what a tap does */
+    lv_obj_t *right = column(body, 0);
+    hmi_segmented(right, s_mode_labels, 2, 0, SEG_H, s_mode, mode_pick_cb, NULL);
+    s_m.step_seg = hmi_segmented(right, s_step_labels, 4, 0, SEG_H, s_step, step_pick_cb, NULL);
+    hmi_segmented_set_enabled(s_m.step_seg, s_mode == MODE_STEP);
+    s_m.speed_seg = hmi_segmented(right, s_speed_labels, 3, 0, SEG_H, s_speed, speed_pick_cb, NULL);
+    lv_obj_t *jog = hmi_box(right, LV_FLEX_FLOW_ROW, HMI_GAP);
+    lv_obj_set_width(jog, LV_PCT(100));
+    lv_obj_set_flex_grow(jog, 1);
+    s_m.minus_btn = jog_button(jog, -1, &s_m.minus_label);
+    s_m.plus_btn = jog_button(jog, +1, &s_m.plus_label);
+    s_m.hint = hmi_label(right, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_width(s_m.hint, LV_PCT(100));
+    lv_obj_set_style_text_align(s_m.hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(s_m.hint, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(s_m.hint, lv_font_get_line_height(hmi_font(HMI_FS_SMALL, HMI_REGULAR)));
+}
+
+/* (Re)build the page for the current axes. Runs from the shell or the poll timer, never from an
+ * event of an object it deletes. */
+static void build(void)
+{
+    jog_stop();
+    lv_obj_t *page = s_m.page;
+    lv_obj_t *root = s_m.root;
+    lv_timer_t *poll = s_m.poll;
+    memset(&s_m, 0, sizeof(s_m));
+    s_m.page = page;
+    s_m.root = root;
+    s_m.poll = poll;
+    lv_obj_clean(s_m.root);
+
+    s_m.in_op = s_ax.in_op;
+    s_m.n_axes = s_ax.n_axes;
+    for (uint8_t i = 0; i < s_ax.n_axes; i++) {
+        strlcpy(s_m.names[i], s_ax.axis[i].name, sizeof(s_m.names[i]));
+    }
+    if (s_axis_sel >= s_ax.n_axes) {
+        s_axis_sel = 0;
+    }
+
+    header();
+    if (!s_ax.in_op || s_ax.n_axes == 0) {
+        build_no_axes();
+    } else {
+        build_jog();
+        update();
+    }
+}
+
+static void deleted_cb(lv_event_t *e)
+{
+    (void)e;
+    jog_stop(); /* leaving the page while a jog button is held */
+    if (s_m.poll) {
+        lv_timer_delete(s_m.poll);
+    }
+    memset(&s_m, 0, sizeof(s_m));
+}
+
+static lv_obj_t *s_page; /* the shell's page area while Manual is shown */
+
+static void page_deleted_cb(lv_event_t *e)
+{
+    (void)e;
+    s_page = NULL;
+}
+
+static void create_view(lv_obj_t *page)
+{
+    lv_obj_t *root = hmi_box(page, LV_FLEX_FLOW_COLUMN, HMI_GAP);
+    lv_obj_set_size(root, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_event_cb(root, page_deleted_cb, LV_EVENT_DELETE, NULL);
+    s_page = page;
+    if (s_view == HMI_MANUAL_TEACH) {
+        hmi_teach_create(root);
+        return;
+    }
+#if CONFIG_ECAT_PATH
+    if (s_view == HMI_MANUAL_INTERP) {
+        hmi_interp_create(root);
+        return;
+    }
+#endif
+    memset(&s_m, 0, sizeof(s_m));
+    s_m.page = page;
+    s_m.root = hmi_box(root, LV_FLEX_FLOW_COLUMN, HMI_GAP);
+    lv_obj_set_size(s_m.root, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_event_cb(s_m.root, deleted_cb, LV_EVENT_DELETE, NULL);
+    ecat_axes_read(&s_ax);
+    build();
+    s_m.poll = lv_timer_create(poll_cb, POLL_MS, NULL);
+}
+
+void hmi_page_manual_create(lv_obj_t *page, hmi_manual_view_t view)
+{
+    /* The Jog item reopens the last of Jog and Interpolation. */
+    if (view == HMI_MANUAL_TEACH || s_view == HMI_MANUAL_TEACH) {
+        s_view = view;
+    }
+    create_view(page);
+}
+
+/* After the event that asked for it: the old view (and the button that was tapped) is deleted. */
+static void open_async(void *arg)
+{
+    s_view = (hmi_manual_view_t)(intptr_t)arg;
+    hmi_shell_reshow(s_view == HMI_MANUAL_TEACH ? HMI_PAGE_TEACH : HMI_PAGE_JOG);
+}
+
+void hmi_manual_open(hmi_manual_view_t view)
+{
+    lv_async_call(open_async, (void *)(intptr_t)view);
+}

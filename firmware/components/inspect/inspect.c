@@ -1,0 +1,654 @@
+/*
+ * Inspection service (inspect.h): the sequence task on core 0, its port to ecat_axis.h, the
+ * stored recipes and machine setup, and the sequence alarm.
+ *
+ * One mutex guards the sequence and the data. The task holds it for one step every STEP_MS;
+ * callers (console, HMI) hold it for one call.
+ *
+ * Reaction time to a force threshold: one step (STEP_MS) plus one EtherCAT cycle for the stop
+ * command, about 3 ms; at 1 mm/s that is 3 um of travel.
+ */
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+#include "ecat_axis.h"
+#include "esp_attr.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "inspect.h"
+#include "machine_alarm.h"
+#include "machine_params.h"
+#include "machine_store.h"
+#include "sdkconfig.h"
+
+static const char *TAG = "inspect";
+
+#define STEP_MS          2
+#define TASK_STACK       4096
+#define TASK_PRIO        6      /* above LVGL (4): a force threshold must not wait for a redraw */
+#define ASSUMED_UNITS    10000u /* units per rev when the drive reports none, as the HMI assumes */
+#define TRACE_CAP        16384  /* samples of one press and its dwell: 16 s at 1000 SPS (PSRAM) */
+#define STEP_SAMPLES     64     /* load-cell samples taken per step at most (2 per step at 1000 SPS) */
+/* 2 (2026-11-26): taught Start and End per point instead of standby + search; approach_mm in place
+ * of release_mm. Version 1 data is converted when loaded (recipe_from_v1, machine load).
+ * Machine 3 (2026-11-26): vacuum_ms added at the end; versions 1 and 2 load into the front. */
+#define MACHINE_VERSION  3
+#define RECIPE_VERSION   2
+#define KEY_MACHINE      "insp_m"
+
+typedef struct {
+    uint16_t version;
+    uint8_t slot;
+    uint8_t reserved;
+    inspect_machine_t m;
+} machine_blob_t;
+
+/* Machine versions 1 and 2: the same fields without the last 4 bytes (vacuum_ms, reserved2). */
+typedef struct {
+    uint16_t version;
+    uint8_t slot;
+    uint8_t reserved;
+    uint8_t m[sizeof(inspect_machine_t) - 4];
+} machine_blob_v2_t;
+
+typedef struct {
+    uint16_t version;
+    uint16_t reserved;
+    inspect_recipe_t r;
+} recipe_blob_t;
+
+/* Version 1 layout of a recipe, only to convert it. */
+typedef struct {
+    char name[INSPECT_NAME_LEN];
+    uint8_t enabled;
+    uint8_t reserved[3];
+    int32_t pos[INSPECT_AX_COUNT]; /* X, A, Impact standby */
+    float search_mm, search_mm_s, press_mm_s, travel_max_mm, contact_gf, end_gf, limit_gf;
+    uint16_t dwell_ms;
+    uint8_t repeat, reserved2;
+} point_v1_t;
+
+typedef struct {
+    uint16_t version;
+    uint16_t reserved;
+    char name[INSPECT_NAME_LEN];
+    uint8_t n_points;
+    uint8_t reserved2[3];
+    point_v1_t pt[INSPECT_MAX_POINTS];
+} recipe_blob_v1_t;
+
+/* Large data in PSRAM: internal RAM is kept for the draw buffer and EtherCAT (CLAUDE.md). */
+static EXT_RAM_BSS_ATTR inspect_seq_t s_seq;
+static EXT_RAM_BSS_ATTR ecat_axes_status_t s_axes;
+static EXT_RAM_BSS_ATTR inspect_recipe_t s_recipe;
+static EXT_RAM_BSS_ATTR recipe_blob_t s_blob;
+static EXT_RAM_BSS_ATTR recipe_blob_v1_t s_blob_v1;
+static EXT_RAM_BSS_ATTR inspect_trace_pt_t s_trace[TRACE_CAP];
+static inspect_sample_t s_samples[STEP_SAMPLES];
+static inspect_machine_t s_machine;
+static uint8_t s_slot;
+static inspect_in_t s_in;
+static int s_idx[INSPECT_AX_COUNT]; /* role -> index into s_axes.axis[], -1 = not found */
+static inspect_force_source_t s_force;
+static bool s_has_force;
+static SemaphoreHandle_t s_lock;
+static StaticSemaphore_t s_lock_buf;
+static bool s_started;
+static bool s_emg;
+static char s_why[96];
+
+/*
+ * The HMI polls inspect_view() from its first frame, and app_core shows that frame before main.c
+ * calls inspect_start(): the lock exists before app_main (static, no heap), and until the start
+ * every view is the empty state. Asserted in xQueueSemaphoreTake on the DEV-KIT, 2026-11-26.
+ */
+__attribute__((constructor)) static void lock_create(void)
+{
+    s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
+}
+
+static void lock(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+}
+
+static void unlock(void)
+{
+    xSemaphoreGive(s_lock);
+}
+
+/* ---- Port: sequence -> ecat_axis ---- */
+
+static bool axis_cmd(int role, uint8_t code, int32_t pos, uint32_t vel, uint32_t acc, uint32_t dec)
+{
+    if (s_idx[role] < 0) {
+        return false;
+    }
+    const ecat_axis_cmd_t c = {
+        .axis = (uint8_t)s_idx[role], .code = code, .position = pos, .velocity = vel, .accel = acc, .decel = dec,
+    };
+    return ecat_axis_command(&c);
+}
+
+static bool p_enable(void *ctx, int ax)
+{
+    (void)ctx;
+    return axis_cmd(ax, ECAT_AXIS_ENABLE, 0, 0, 0, 0);
+}
+
+static bool p_clear(void *ctx, int ax)
+{
+    (void)ctx;
+    return axis_cmd(ax, ECAT_AXIS_RESET, 0, 0, 0, 0);
+}
+
+static bool p_home(void *ctx, int ax)
+{
+    (void)ctx;
+    return axis_cmd(ax, ECAT_AXIS_HOME, 0, 0, 0, 0);
+}
+
+static bool p_move(void *ctx, int ax, int32_t pos, uint32_t vel, uint32_t acc, uint32_t dec)
+{
+    (void)ctx;
+    return axis_cmd(ax, ECAT_AXIS_MOVE_ABS, pos, vel, acc, dec);
+}
+
+static bool p_stop(void *ctx, int ax)
+{
+    (void)ctx;
+    return axis_cmd(ax, ECAT_AXIS_STOP, 0, 0, 0, 0);
+}
+
+static void p_tare(void *ctx)
+{
+    (void)ctx;
+    if (s_has_force && s_force.tare) {
+        s_force.tare(s_force.ctx);
+    }
+}
+
+/* ---- Inputs ---- */
+
+/* Call with the lock held. */
+static void read_inputs(void)
+{
+    memset(&s_in, 0, sizeof(s_in));
+    /* Samples first, then the positions: every sample is older than in.t_us. */
+    if (s_has_force && s_force.samples) {
+        const int n = s_force.samples(s_force.ctx, s_samples, STEP_SAMPLES);
+        s_in.samples = s_samples;
+        s_in.n_samples = (uint16_t)(n > 0 ? n : 0);
+    }
+    ecat_axes_read(&s_axes);
+    s_in.t_us = (uint32_t)esp_timer_get_time();
+    s_in.bus_ok = s_axes.in_op && s_axes.bus_ok;
+    for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+        s_idx[role] = -1;
+        for (int i = 0; s_axes.in_op && i < s_axes.n_axes; i++) {
+            if (strncmp(s_axes.axis[i].name, s_machine.axis[role], INSPECT_AXIS_NAME_LEN) == 0) {
+                s_idx[role] = i;
+                break;
+            }
+        }
+        if (s_idx[role] < 0) {
+            continue;
+        }
+        const ecat_axis_status_t *a = &s_axes.axis[s_idx[role]];
+        s_in.ax[role] = (inspect_axis_in_t){
+            .present = a->available,
+            .enabled = a->enabled,
+            .homed = a->homed,
+            .busy = a->busy,
+            .fault = a->cia_state == ECAT_CIA_FAULT || a->cia_state == ECAT_CIA_FAULT_REACTION,
+            .error = a->error,
+            .pos = a->position,
+        };
+    }
+    float gf = 0.0f;
+    s_in.force_ok = s_has_force && s_force.read && s_force.read(s_force.ctx, &gf);
+    s_in.force_gf = s_in.force_ok ? gf : 0.0f;
+}
+
+static uint32_t units_per_rev(int role)
+{
+    const uint32_t u = s_idx[role] >= 0 ? s_axes.axis[s_idx[role]].units_per_rev : 0;
+    return u ? u : ASSUMED_UNITS;
+}
+
+static uint32_t to_u32(double v)
+{
+    return v < 1.0 ? 1u : v > 2.0e9 ? 2000000000u : (uint32_t)(v + 0.5);
+}
+
+/* Call with the lock held, after read_inputs(). */
+static void make_scale(inspect_scale_t *sc)
+{
+    memset(sc, 0, sizeof(*sc));
+    for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+        machine_axis_cfg_t cfg;
+        machine_axis_get(s_machine.axis[role], &cfg);
+        const double upr = (double)units_per_rev(role);
+        const double max_units = cfg.max_rpm / 60.0 * upr; /* units/s at Max speed */
+        inspect_axis_scale_t *a = &sc->ax[role];
+        a->vel = to_u32(max_units * s_machine.rapid_pct[role] / 100.0);
+        /* Acc/Dec time: from standstill to Max speed, as the HMI moves (hmi_axis.c). */
+        a->acc = to_u32(max_units * 1000.0 / cfg.acc_ms);
+        a->dec = to_u32(max_units * 1000.0 / cfg.dec_ms);
+        /* 2 % of a motor revolution: tells "arrived" from "halted on the way", not a precision. */
+        a->inpos = (int32_t)(upr / 50.0) < 20 ? 20 : (int32_t)(upr / 50.0);
+        if (role == INSPECT_AX_IMPACT && cfg.unit == MACHINE_UNIT_MM && cfg.dist_per_rev > 0.0f) {
+            sc->impact_units_per_mm = upr / cfg.dist_per_rev;
+        }
+    }
+}
+
+void inspect_axis_scale(int role, double *units_per_pos, const char **unit)
+{
+    machine_axis_cfg_t cfg;
+    char name[INSPECT_AXIS_NAME_LEN];
+    lock();
+    memcpy(name, s_machine.axis[role], sizeof(name));
+    const double upr = (double)units_per_rev(role);
+    unlock();
+    machine_axis_get(name, &cfg);
+    if (cfg.unit != MACHINE_UNIT_REV && cfg.dist_per_rev > 0.0f) {
+        *units_per_pos = upr / cfg.dist_per_rev;
+        *unit = cfg.unit == MACHINE_UNIT_MM ? "mm" : "deg";
+    } else {
+        *units_per_pos = upr;
+        *unit = "rev";
+    }
+}
+
+/* ---- Alarm ---- */
+
+/* One alarm per error kind: M101.. = inspect_err_t. Core 0, outside the lock. */
+static void report_alarm(const inspect_status_t *st, const inspect_machine_t *m, const inspect_recipe_t *r, bool active)
+{
+    static char code[MACHINE_ALARM_CODE_LEN];
+    static char src[MACHINE_ALARM_SOURCE_LEN];
+    static char cause[MACHINE_ALARM_CAUSE_LEN];
+    if (active) {
+        snprintf(code, sizeof(code), "M1%02u", (unsigned)st->error);
+        int n = st->run == INSPECT_RUN_NONE ? snprintf(src, sizeof(src), "Inspection")
+                                            : snprintf(src, sizeof(src), "Inspection \xC2\xB7 %s", inspect_run_text(st->run));
+        if (st->point >= 0 && st->point < r->n_points && n < (int)sizeof(src)) {
+            n += snprintf(src + n, sizeof(src) - (size_t)n, " \xC2\xB7 point %d %s", st->point + 1, r->pt[st->point].name);
+        }
+        if (st->err_axis >= 0 && st->err_axis < INSPECT_AX_COUNT) {
+            snprintf(cause, sizeof(cause), "%s: %s (%s)%s%s.", inspect_err_text(st->error),
+                     inspect_axis_role_text(st->err_axis), m->axis[st->err_axis], st->axis_error ? ", " : "",
+                     st->axis_error ? ecat_axis_error_text(st->axis_error) : "");
+        } else {
+            snprintf(cause, sizeof(cause), "%s.", inspect_err_text(st->error));
+        }
+    }
+    if (code[0] == '\0') {
+        return; /* nothing was raised yet */
+    }
+    static bool emg;
+    if (active) {
+        emg = st->error == INSPECT_ERR_EMERGENCY;
+    }
+    const machine_alarm_spec_t spec = {
+        .code = code,
+        .sev = MACHINE_ALARM_ERROR,
+        .title = emg ? "Emergency stop" : "Inspection stopped",
+        .source = src,
+        .cause = cause,
+        .remedy = emg ? "Release the emergency stop, press Reset, then ORG: the servos were switched off."
+                      : "Remove the cause, press Reset, and home again if an axis lost its home. Console: 'insp'.",
+    };
+    machine_alarm_update(&spec, active);
+    if (!active) {
+        code[0] = '\0';
+    }
+}
+
+/* ---- Task ---- */
+
+static void inspect_task(void *arg)
+{
+    (void)arg;
+    static EXT_RAM_BSS_ATTR inspect_status_t st;
+    static EXT_RAM_BSS_ATTR inspect_recipe_t run_recipe;
+    static inspect_machine_t run_machine;
+    bool was_error = false;
+    uint8_t last_state = INSPECT_ST_IDLE;
+    TickType_t wake = xTaskGetTickCount();
+
+    for (;;) {
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(STEP_MS));
+        lock();
+        read_inputs();
+        inspect_seq_step(&s_seq, &s_in, (uint32_t)(esp_timer_get_time() / 1000));
+        const bool error = s_seq.st.state == INSPECT_ST_ERROR;
+        const bool changed = s_seq.st.state != last_state;
+        if (changed || error != was_error) {
+            st = s_seq.st;
+            run_recipe = s_seq.r;
+            run_machine = s_seq.m;
+        }
+        unlock();
+
+        /* A run ended (leaving ERROR by a reset is not one). */
+        if (changed && last_state != INSPECT_ST_ERROR && (st.state == INSPECT_ST_IDLE || st.state == INSPECT_ST_ERROR)) {
+            if (st.error == INSPECT_ERR_EMERGENCY) {
+                ESP_LOGE(TAG, "emergency stop%s%s", st.run != INSPECT_RUN_NONE ? ": stopped " : "",
+                         st.run != INSPECT_RUN_NONE ? inspect_run_text(st.run) : "");
+            } else if (st.error != INSPECT_ERR_NONE) {
+                ESP_LOGE(TAG, "%s stopped: %s (point %d, axis %d, axis error %u)", inspect_run_text(st.run),
+                         inspect_err_text(st.error), st.point + 1, st.err_axis, st.axis_error);
+            } else {
+                ESP_LOGI(TAG, "%s %s in %" PRIu32 " ms", inspect_run_text(st.run), st.done ? "done" : "stopped",
+                         st.run_ms);
+            }
+        }
+        if (error != was_error) {
+            report_alarm(&st, &run_machine, &run_recipe, error);
+            was_error = error;
+        }
+        last_state = st.state;
+    }
+}
+
+/* ---- Runs ---- */
+
+inspect_err_t inspect_run(const inspect_request_t *rq, const char **why)
+{
+    inspect_scale_t sc;
+    lock();
+    read_inputs();
+    make_scale(&sc);
+    inspect_err_t err = s_emg ? INSPECT_ERR_EMERGENCY
+                              : inspect_seq_start(&s_seq, rq, &s_machine, &s_recipe, &sc, &s_in,
+                                                  (uint32_t)(esp_timer_get_time() / 1000));
+    s_why[0] = '\0';
+    if (err == INSPECT_ERR_EMERGENCY) {
+        strlcpy(s_why, "Release the emergency stop, then Reset", sizeof(s_why));
+    }
+    if (err == INSPECT_ERR_RECIPE) {
+        int bad = -1;
+        const char *text = inspect_recipe_check(&s_recipe, &s_machine, rq->point, &bad);
+        if (text && bad >= 0) {
+            snprintf(s_why, sizeof(s_why), "Point %d %s: %s", bad + 1, s_recipe.pt[bad].name, text);
+        } else if (text) {
+            strlcpy(s_why, text, sizeof(s_why));
+        }
+    } else if (err == INSPECT_ERR_SCALE) {
+        snprintf(s_why, sizeof(s_why), "Set Unit mm and Distance/Rev of %s in Settings > Servo",
+                 s_machine.axis[INSPECT_AX_IMPACT]);
+    } else if (err != INSPECT_ERR_NONE && err != INSPECT_ERR_BUS) {
+        for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+            const inspect_axis_in_t *a = &s_in.ax[role];
+            const bool bad = err == INSPECT_ERR_AXIS_MISSING ? !a->present
+                             : err == INSPECT_ERR_AXIS_FAULT ? a->fault
+                             : err == INSPECT_ERR_AXIS_OFF ? !a->enabled
+                             : err == INSPECT_ERR_NOT_HOMED ? !a->homed
+                             : err == INSPECT_ERR_BUSY ? a->busy
+                             : false;
+            if (bad) {
+                snprintf(s_why, sizeof(s_why), "Axis %s (%s)", inspect_axis_role_text(role), s_machine.axis[role]);
+                break;
+            }
+        }
+    }
+    unlock();
+    if (why) {
+        *why = s_why;
+    }
+    return err;
+}
+
+void inspect_stop(void)
+{
+    lock();
+    inspect_seq_stop(&s_seq);
+    unlock();
+}
+
+void inspect_reset(void)
+{
+    lock();
+    if (!s_emg) {
+        read_inputs();
+        inspect_seq_reset(&s_seq, &s_in);
+    }
+    unlock();
+}
+
+void inspect_emergency(bool pressed)
+{
+    lock();
+    const bool was = s_emg;
+    s_emg = pressed;
+    if (pressed && !was) {
+        read_inputs();
+        inspect_seq_emergency(&s_seq, &s_in);
+        for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+            (void)axis_cmd(role, ECAT_AXIS_QUICK_STOP, 0, 0, 0, 0); /* quick stop, then servo off */
+        }
+    }
+    unlock();
+    if (pressed != was) {
+        ESP_LOGW(TAG, "emergency stop %s", pressed ? "PRESSED: axes quick-stopped, servos off" : "released");
+    }
+}
+
+esp_err_t inspect_vacuum(bool on)
+{
+    lock();
+    const bool ok = inspect_seq_vacuum(&s_seq, on);
+    unlock();
+    return ok ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+void inspect_view(inspect_view_t *out)
+{
+    lock();
+    out->seq = s_seq.st;
+    out->bus_ok = s_in.bus_ok;
+    for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+        const inspect_axis_in_t *a = &s_in.ax[role];
+        out->ax[role] = (inspect_axis_view_t){
+            .present = a->present, .enabled = a->enabled, .homed = a->homed, .busy = a->busy, .fault = a->fault,
+            .pos = a->pos,
+        };
+        memcpy(out->ax[role].name, s_machine.axis[role], sizeof(out->ax[role].name));
+    }
+    out->force_ok = s_in.force_ok;
+    out->force_gf = s_in.force_gf;
+    out->slot = s_slot;
+    out->emergency = s_emg;
+    unlock();
+}
+
+bool inspect_curve(int point, inspect_curve_t *out)
+{
+    if (point < 0 || point >= INSPECT_MAX_POINTS) {
+        return false;
+    }
+    lock();
+    *out = s_seq.curve[point];
+    unlock();
+    return true;
+}
+
+void inspect_force_register(const inspect_force_source_t *src)
+{
+    lock();
+    s_has_force = src != NULL;
+    if (src) {
+        s_force = *src;
+    }
+    unlock();
+}
+
+/* ---- Stored data ---- */
+
+static void recipe_key(uint8_t slot, char *key, size_t len)
+{
+    snprintf(key, len, "insp_r%u", (unsigned)slot);
+}
+
+/* Names, X, A and the press speed, forces and repeats are kept; the old standby becomes Start and
+ * End stays equal to it, so every point needs End taught before a cycle runs. */
+static void recipe_from_v1(const recipe_blob_v1_t *o, inspect_recipe_t *r)
+{
+    inspect_recipe_init(r, NULL);
+    memcpy(r->name, o->name, sizeof(r->name));
+    r->n_points = o->n_points > INSPECT_MAX_POINTS ? INSPECT_MAX_POINTS : o->n_points;
+    for (int i = 0; i < r->n_points; i++) {
+        const point_v1_t *a = &o->pt[i];
+        inspect_point_t *b = &r->pt[i];
+        memcpy(b->name, a->name, sizeof(b->name));
+        b->enabled = a->enabled;
+        memcpy(b->pos, a->pos, sizeof(b->pos));
+        b->end = b->pos[INSPECT_AX_IMPACT];
+        b->press.press_mm_s = a->press_mm_s;
+        b->press.contact_gf = a->contact_gf;
+        b->press.limit_gf = a->limit_gf;
+        b->press.dwell_ms = a->dwell_ms;
+        b->press.repeat = a->repeat;
+    }
+}
+
+/* Call with the lock held. */
+static void recipe_load_locked(uint8_t slot)
+{
+    char key[16];
+    recipe_key(slot, key, sizeof(key));
+    if (machine_store_load(key, &s_blob, sizeof(s_blob)) == ESP_OK && s_blob.version == RECIPE_VERSION) {
+        s_recipe = s_blob.r;
+        inspect_recipe_sanitize(&s_recipe);
+    } else if (machine_store_load(key, &s_blob_v1, sizeof(s_blob_v1)) == ESP_OK && s_blob_v1.version == 1) {
+        recipe_from_v1(&s_blob_v1, &s_recipe);
+        inspect_recipe_sanitize(&s_recipe);
+        ESP_LOGW(TAG, "recipe %u converted from version 1: teach End of every point", (unsigned)slot + 1);
+    } else {
+        char name[INSPECT_NAME_LEN];
+        snprintf(name, sizeof(name), "Model %u", (unsigned)slot + 1);
+        inspect_recipe_init(&s_recipe, name);
+    }
+}
+
+static esp_err_t machine_save_locked(void)
+{
+    machine_blob_t b = {.version = MACHINE_VERSION, .slot = s_slot, .m = s_machine};
+    return machine_store_save(KEY_MACHINE, &b, sizeof(b));
+}
+
+void inspect_recipe_get(inspect_recipe_t *out)
+{
+    lock();
+    *out = s_recipe;
+    unlock();
+}
+
+esp_err_t inspect_recipe_put(const inspect_recipe_t *r)
+{
+    char key[16];
+    lock();
+    s_recipe = *r;
+    inspect_recipe_sanitize(&s_recipe);
+    memset(&s_blob, 0, sizeof(s_blob));
+    s_blob.version = RECIPE_VERSION;
+    s_blob.r = s_recipe;
+    recipe_key(s_slot, key, sizeof(key));
+    const esp_err_t err = machine_store_save(key, &s_blob, sizeof(s_blob));
+    unlock();
+    return err;
+}
+
+esp_err_t inspect_recipe_select(uint8_t slot)
+{
+    if (slot >= INSPECT_RECIPE_SLOTS) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    lock();
+    if (s_seq.st.busy) {
+        unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_slot = slot;
+    recipe_load_locked(slot);
+    const esp_err_t err = machine_save_locked();
+    unlock();
+    return err;
+}
+
+void inspect_machine_get(inspect_machine_t *out)
+{
+    lock();
+    *out = s_machine;
+    unlock();
+}
+
+esp_err_t inspect_machine_put(const inspect_machine_t *m)
+{
+    lock();
+    s_machine = *m;
+    inspect_machine_sanitize(&s_machine);
+    const esp_err_t err = machine_save_locked();
+    unlock();
+    return err;
+}
+
+esp_err_t inspect_start(void)
+{
+    static const inspect_port_t port = {
+        .enable = p_enable, .clear = p_clear, .home = p_home, .move = p_move, .stop = p_stop, .tare = p_tare,
+    };
+    if (s_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_started = true;
+    lock();
+    for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+        s_idx[role] = -1;
+    }
+    machine_blob_t b;
+    machine_blob_v2_t o;
+    inspect_machine_t d;
+    inspect_machine_defaults(&d);
+    if (machine_store_load(KEY_MACHINE, &b, sizeof(b)) == ESP_OK && b.version == MACHINE_VERSION &&
+        b.slot < INSPECT_RECIPE_SLOTS) {
+        s_machine = b.m;
+        s_slot = b.slot;
+        inspect_machine_sanitize(&s_machine);
+    } else if (machine_store_load(KEY_MACHINE, &o, sizeof(o)) == ESP_OK && (o.version == 1 || o.version == 2) &&
+               o.slot < INSPECT_RECIPE_SLOTS) {
+        /* Same fields in front; version 1 has release_mm where approach_mm is now. */
+        s_machine = d;
+        memcpy(&s_machine, o.m, sizeof(o.m));
+        if (o.version == 1) {
+            s_machine.approach_mm = d.approach_mm;
+        }
+        s_slot = o.slot;
+        inspect_machine_sanitize(&s_machine);
+    } else {
+        inspect_machine_defaults(&s_machine);
+        s_slot = 0;
+    }
+    recipe_load_locked(s_slot);
+    inspect_seq_init(&s_seq, &port);
+    inspect_seq_set_trace(&s_seq, s_trace, TRACE_CAP);
+    ESP_LOGI(TAG, "recipe %u \"%s\": %u point(s); axes X=%s A=%s Impact=%s", (unsigned)s_slot + 1, s_recipe.name,
+             s_recipe.n_points, s_machine.axis[INSPECT_AX_X], s_machine.axis[INSPECT_AX_A],
+             s_machine.axis[INSPECT_AX_IMPACT]);
+    unlock();
+
+    if (xTaskCreatePinnedToCore(inspect_task, "inspect", TASK_STACK, NULL, TASK_PRIO, NULL, 0) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+#if CONFIG_APP_ECAT_CONSOLE
+    return inspect_console_register();
+#else
+    return ESP_OK;
+#endif
+}

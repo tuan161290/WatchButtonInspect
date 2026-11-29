@@ -1,0 +1,5 @@
+# Same versions as the machine firmware (firmware/dependencies.lock)
+dependencies:
+  idf: ">=6.1,<7.0"
+  lvgl/lvgl: "9.6.0~1"
+  espressif/esp_lvgl_port: "2.9.0"

@@ -1,0 +1,112 @@
+menu "Load cell (ADS1220)"
+
+    config LOADCELL_SPI_HZ
+        int "SPI clock (Hz)"
+        range 100000 6000000
+        default 2000000
+        help
+            The ADS1220 takes up to 6.67 MHz (SCLK period >= 150 ns). 2 MHz leaves margin for
+            flying leads; a 24-bit result then takes 12 us.
+
+    choice LOADCELL_MUX_CHOICE
+        prompt "Input pair (bridge signal)"
+        default LOADCELL_MUX_AIN0_AIN1
+        config LOADCELL_MUX_AIN0_AIN1
+            bool "AIN0 (+) / AIN1 (-)"
+        config LOADCELL_MUX_AIN1_AIN2
+            bool "AIN1 (+) / AIN2 (-)"
+        config LOADCELL_MUX_AIN2_AIN3
+            bool "AIN2 (+) / AIN3 (-)"
+    endchoice
+
+    config LOADCELL_MUX
+        int
+        default 3 if LOADCELL_MUX_AIN1_AIN2
+        default 5 if LOADCELL_MUX_AIN2_AIN3
+        default 0
+
+    choice LOADCELL_GAIN_CHOICE
+        prompt "PGA gain"
+        default LOADCELL_GAIN_128
+        help
+            A 2 mV/V cell on 3.3 V gives at most 6.6 mV; gain 128 with a 3.3 V reference spans
+            +-25.8 mV.
+        config LOADCELL_GAIN_32
+            bool "32"
+        config LOADCELL_GAIN_64
+            bool "64"
+        config LOADCELL_GAIN_128
+            bool "128"
+    endchoice
+
+    config LOADCELL_GAIN_CODE
+        int
+        default 5 if LOADCELL_GAIN_32
+        default 6 if LOADCELL_GAIN_64
+        default 7
+
+    choice LOADCELL_RATE_CHOICE
+        prompt "Data rate"
+        default LOADCELL_RATE_1000
+        help
+            The inspection task looks at the force every 2 ms.
+        config LOADCELL_RATE_330
+            bool "330 SPS (normal mode)"
+        config LOADCELL_RATE_600
+            bool "600 SPS (normal mode)"
+        config LOADCELL_RATE_1000
+            bool "1000 SPS (normal mode)"
+        config LOADCELL_RATE_2000
+            bool "2000 SPS (turbo mode, more noise)"
+    endchoice
+
+    config LOADCELL_DR
+        int
+        default 4 if LOADCELL_RATE_330
+        default 5 if LOADCELL_RATE_600
+        default 6
+
+    config LOADCELL_TURBO
+        bool
+        default y if LOADCELL_RATE_2000
+
+    choice LOADCELL_VREF_CHOICE
+        prompt "Reference"
+        default LOADCELL_VREF_AVDD
+        help
+            Ratiometric: take the reference from the same supply that excites the bridge, so
+            supply drift cancels. AVDD needs no extra wire when the bridge is fed from AVDD/AVSS.
+        config LOADCELL_VREF_AVDD
+            bool "AVDD - AVSS (bridge fed from the ADC supply)"
+        config LOADCELL_VREF_REF0
+            bool "REFP0 / REFN0 (bridge excitation wired to them)"
+        config LOADCELL_VREF_INTERNAL
+            bool "Internal 2.048 V (not ratiometric)"
+    endchoice
+
+    config LOADCELL_VREF
+        int
+        default 1 if LOADCELL_VREF_REF0
+        default 0 if LOADCELL_VREF_INTERNAL
+        default 3
+
+    config LOADCELL_FILTER_SAMPLES
+        int "Moving average (samples)"
+        range 1 64
+        default 10
+        help
+            The live force (display, contact and overload watch) is the average of this many last
+            samples: 10 at 1000 SPS lags 5 ms, 4 um at 0.8 mm/s, and the white noise of the ADC
+            (0.9 gf rms per sample with the 3 kgf cell) drops to about 0.3 gf rms. The results
+            of a press do not use it: they come from every raw sample, smoothed without lag
+            after the press (inspect_seq.h). Settings > Load cell > Graph or 'lc filter <n>'
+            changes it; that value is stored and replaces this one.
+
+    config LOADCELL_TARE_SAMPLES
+        int "Samples per tare"
+        range 4 1000
+        default 32
+        help
+            Must fit the tare time of the machine setup (100 ms by default).
+
+endmenu

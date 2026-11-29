@@ -1,0 +1,7 @@
+# LVGL 9.6 (the code uses its per-flag setters such as lv_obj_set_hidden(), so it needs >= 9.6).
+dependencies:
+  idf: ">=6.1,<7.0"
+  lvgl/lvgl:
+    version: "9.6.0~1"
+    public: true
+  espressif/esp_lvgl_port: "2.9.0"

@@ -1,0 +1,10 @@
+# esp_lcd_st7701 2.0.3 (2026-10-10) is the first version with the IDF 6 DPI structs and the GCC 15
+# fix; the Waveshare BSP takes "*". The touch and PHY versions are those of the EthercatHMI board.
+dependencies:
+  idf: ">=6.1,<7.0"
+  espressif/esp_lcd_st7701: "2.0.3"
+  espressif/esp_lcd_touch_gt911: "1.2.1"
+  espressif/esp_lcd_touch:
+    version: "1.2.1"
+    public: true
+  espressif/ip101: "1.1.0"

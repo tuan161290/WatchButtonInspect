@@ -1,0 +1,64 @@
+/*
+ * Watch button inspection machine: the EtherCAT HMI core of the EthercatHMI project (app_core:
+ * EtherCAT master, axes, HMI, alarms, console) on the Waveshare ESP32-P4-Module-DEV-KIT with the
+ * 4" display (components/board, components/hmi), plus the load cell (components/loadcell), the
+ * inspection sequence (components/inspect) and the operator panel buttons, lamps and vacuum
+ * (components/panel).
+ */
+
+#include "app_core.h"
+#include "esp_err.h"
+#include "esp_log.h"
+#include "inspect.h"
+#include "loadcell.h"
+#include "panel.h"
+
+static const char *TAG = "main";
+
+static bool force_read(void *ctx, float *gf)
+{
+    (void)ctx;
+    return loadcell_read_gf(gf);
+}
+
+static void force_tare(void *ctx)
+{
+    (void)ctx;
+    loadcell_tare();
+}
+
+static int force_samples(void *ctx, inspect_sample_t *out, int max)
+{
+    (void)ctx;
+    static uint32_t next;
+    loadcell_sample_t buf[16];
+    int n = 0;
+    while (n < max) {
+        const int want = max - n < 16 ? max - n : 16;
+        const int got = loadcell_samples(&next, buf, want);
+        for (int i = 0; i < got; i++) {
+            out[n + i] = (inspect_sample_t){.t_us = buf[i].t_us, .gf = buf[i].gf};
+        }
+        n += got;
+        if (got < want) {
+            break;
+        }
+    }
+    return n;
+}
+
+void app_main(void)
+{
+    app_core_start();
+    ESP_ERROR_CHECK(inspect_start());
+    /* Buttons, lamps and vacuum; reads the E-stop at once. */
+    ESP_ERROR_CHECK(panel_start());
+    /* Without the ADC the machine still homes, jogs and runs dry; only measuring is refused. */
+    const esp_err_t err = loadcell_start();
+    if (err == ESP_OK) {
+        static const inspect_force_source_t src = {.read = force_read, .tare = force_tare, .samples = force_samples};
+        inspect_force_register(&src);
+    } else {
+        ESP_LOGE(TAG, "load cell not started (%s): measuring cycles are refused", esp_err_to_name(err));
+    }
+}

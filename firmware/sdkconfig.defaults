@@ -1,0 +1,18 @@
+# Watch button inspection machine: settings of its own, on top of EthercatHMI's
+# firmware/sdkconfig.defaults (shared by every app).
+CONFIG_HMI_MACHINE_NAME="Watch Button Inspect"
+# The Main page shows no mockup values: this machine has a real sequence.
+CONFIG_HMI_DEMO_DATA=n
+# The shared default is "../../partitions.csv", relative to an app inside EthercatHMI. Here the
+# table is this folder's copy of it (same offsets, so NVS and the machine store survive flashing
+# either firmware).
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# Chip: the DEV-KIT carries P4 silicon v3.2 (esptool, 2026-11-26), while the shared defaults target
+# the JC1060's v1.x. A v1.x image does not boot on v3.x; v3.x runs at 400 MHz (360 is v1.x only).
+# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y
+# The v3.x bootloader is 0x61c0 bytes at log level INFO, over the 0x6000 below the partition table
+# at 0x8000 (the table keeps its offset: NVS starts at 0x9000).
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+# The 4" panel is portrait: the PPA turns each LVGL strip into the frame buffer (hmi.c).
+CONFIG_LVGL_PORT_ENABLE_PPA=y

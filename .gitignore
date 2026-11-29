@@ -1,0 +1,14 @@
+# ESP-IDF: generated, never committed. Builds go to <drive>:\esp\build\ehmi_watchbtn.
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/.cache/
+# Downloaded by the component manager (pinned by each project's dependencies.lock):
+# firmware/ and firmware/tools/display_test/
+**/managed_components/
+firmware/tools/display_test/build/
+firmware/tools/display_test/sdkconfig
+firmware/tools/display_test/sdkconfig.old
+
+__pycache__/
+*.pyc
