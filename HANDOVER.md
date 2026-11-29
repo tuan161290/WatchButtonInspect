@@ -1,10 +1,10 @@
 # Bàn giao: Máy kiểm tra lực nút Samsung Watch (WatchButtonInspect)
 
-Cập nhật: 2026-11-29. Firmware build được, test trên PC qua 98/98. Màn hình, cảm ứng và loadcell đã chạy trên board. **Chưa chạy với servo EtherCAT thật lần nào**, nên chu trình đo mới chỉ được kiểm trên PC và trong simulator.
+Cập nhật: 2026-11-29. Dự án độc lập: chỉ cần ESP-IDF 6.1 là build được (mục 3). Firmware build được, test trên PC qua 98/98. Màn hình, cảm ứng và loadcell đã chạy trên board. **Chưa chạy với servo EtherCAT thật lần nào**, nên chu trình đo mới chỉ được kiểm trên PC và trong simulator.
 
 Người tiếp nhận nên đọc theo thứ tự:
 1. File này.
-2. `D:\Projects\EthercatHMI\CLAUDE.md`: quy tắc kiến trúc dùng chung (core 1 chỉ chạy EtherCAT, không ghi flash khi OP, biến lớn đặt trong PSRAM...).
+2. Mục 10 (quy tắc kiến trúc), trước khi sửa code chạy trên core 1 hoặc code ghi flash.
 3. Phần chú thích đầu các header trong `firmware/components/inspect/include/`.
 
 ---
@@ -84,31 +84,30 @@ Mọi số GPIO nằm trong [`firmware/components/board/include/board_pins.h`](f
 
 **An toàn:** nút EMG STOP phải tự cắt nguồn hoặc STO của driver bằng phần cứng. GPIO 27 chỉ báo cho phần mềm biết.
 
-## 3. Quan hệ với EthercatHMI
+## 3. Nguồn gốc: tách khỏi EthercatHMI
 
-Dự án này **không** tự đứng một mình. Nó build trên các component dùng chung của `D:\Projects\EthercatHMI` (repo riêng, GitHub private `tuan161290/EthercatHMI`). `firmware/CMakeLists.txt` tìm EthercatHMI ở `../../../EthercatHMI` so với thư mục `firmware`. Nếu để chỗ khác thì đặt biến môi trường `EHMI_DIR` hoặc truyền `-D EHMI_DIR=<đường dẫn>`.
+Từ 2026-11-29 dự án này **độc lập**: mọi component nằm trong `firmware/components/`. Chỉ cần ESP-IDF 6.1 là build được, không cần checkout EthercatHMI.
 
-- **Bản EthercatHMI đã kiểm:** commit `cf27007` (2026-11-28), build OK ngày 2026-11-29. Nếu EthercatHMI đổi API mà bản này không build được nữa, checkout về commit đó.
-- **Lấy từ EthercatHMI và dùng nguyên:** `ecat`, `machine`, `soem`, cùng file `sdkconfig.defaults` chung (ở đây chỉ ghi đè thêm).
-- **Component cùng tên trong `firmware/components/` sẽ thay thế bản chung.** ESP-IDF ưu tiên component của project. Các bản thay thế:
+Trước đó, dự án là một app máy dựa trên các component dùng chung của EthercatHMI (`D:\Projects\EthercatHMI`, GitHub private `tuan161290/EthercatHMI`). Khi tách ra, mình chép những phần còn thiếu vào dự án:
 
-| Component | Vì sao thay thế |
+| Component | Nguồn gốc |
 |---|---|
-| `board` | Viết riêng cho DEV-KIT và màn 4" (JC1060 của dự án gốc có chân khác). |
+| `ecat`, `machine`, `soem` | Chép nguyên từ EthercatHMI commit `cf27007` (2026-11-28), không sửa gì. |
 | `app_core` | Chép từ EthercatHMI ngày 2026-11-26, bỏ Wi-Fi và clock. |
 | `hmi` | Chép từ EthercatHMI commit `85de0ae`: giao diện 800×480 cho màn 4", các trang Main, Teaching, IO, Load cell viết lại. |
-| `net` | Component rỗng, để không kéo esp_hosted vào build. |
+| `board` | Viết riêng cho DEV-KIT và màn 4", cùng API với board JC1060 của EthercatHMI. |
+| `inspect`, `loadcell`, `panel` | Riêng của máy này. |
 
-- Component riêng của máy này: `inspect` (recipe và trình tự), `loadcell` (ADS1220), `panel` (bàn phím và van chân không).
-
-**Bản sửa lỗi trong `app_core` hoặc `hmi` của EthercatHMI không tự sang dự án này.** Phải chép tay, và CMakeLists của từng bản copy có ghi rõ chỗ khác. Ngược lại, **không sửa repo EthercatHMI** vì việc của máy này. Cần khác gì thì tạo component cùng tên trong `firmware/components/`.
+- `sdkconfig.defaults` là bản gộp của file chung bên EthercatHMI với cấu hình riêng của máy. Các dòng Wi-Fi và esp_hosted đã bỏ. Mình đã build lại từ đầu và so `sdkconfig` sinh ra với bản cũ: chỉ khác vài mục do Wi-Fi kéo vào trước đây (PM sleep trong IRAM, cấp phát Wi-Fi/lwIP trong PSRAM).
+- **Hai bên không còn tự đồng bộ.** Nếu EthercatHMI sửa lỗi trong `ecat`, `machine`, `soem`, `app_core` hoặc `hmi` mà máy này cũng cần, phải chép tay sang. Dùng `git -C D:\Projects\EthercatHMI log cf27007..main -- firmware/components/ecat` (tương tự cho các component khác) để xem những gì đã đổi từ lúc tách.
 
 ## 4. Cấu trúc thư mục
 
 ```
+vendor/ESI/Leadshine/    file ESI của driver CL3B-EC (CL3B-EC507...), xem vendor/ESI/README.md
 firmware/
-  CMakeLists.txt         tìm EthercatHMI, gộp sdkconfig.defaults
-  sdkconfig.defaults     cấu hình riêng (P4 v3.x, 400 MHz, partitions, PPA...)
+  CMakeLists.txt         project ESP-IDF độc lập
+  sdkconfig.defaults     toàn bộ cấu hình (P4 v3.x, 400 MHz, PSRAM, EMAC, SOEM, LVGL, PPA...)
   partitions.csv         cùng offset với EthercatHMI (nvs 0x9000, app 6 MB, mstore 0x610000)
   dependencies.lock      phiên bản component đã khoá: commit file này
   main/main.c            app_main: app_core_start, inspect, panel, loadcell
@@ -116,18 +115,23 @@ firmware/
     inspect/             recipe, trình tự ORG và đo, task trên core 0, console `insp`
     loadcell/            driver ADS1220, hiệu chuẩn, lọc, console `lc`, Kconfig
     panel/               GPIO bàn phím, đèn, van; console `mio`
-    board/ app_core/ hmi/ net/   bản thay thế (mục 3)
+    ecat/                EtherCAT: danh mục thiết bị, topology, trục CiA402 (PP/PV/HM), IO, SDO
+    machine/             machine store (mstore), thông số trục và teach point, alarm
+    soem/                SOEM v2 (GPLv3 hoặc giấy phép thương mại) + port ESP-IDF
+    board/ app_core/ hmi/    board DEV-KIT, khởi động EtherCAT/HMI/console, giao diện (mục 3)
   test/                  test trình tự trên PC (MSVC): run_test.py + seq_test.c
   tools/
     hmi_sim/             simulator HMI trên PC (MSVC), xuất PNG
     display_test/        chương trình thử màn hình và cảm ứng độc lập (ESP-IDF project riêng)
     serial_cmd.py        gửi lệnh console qua cổng COM, không reset board
     lc_noise.py          lấy mẫu thô bằng `lc dump` và phân tích nhiễu
+    screenshot.py        chụp màn hình board qua console `screenshot`, lưu PNG
+    esi2catalog.py       sinh components/ecat/ecat_catalog_gen.c từ file ESI
 ```
 
 ## 5. Build, nạp, test
 
-Môi trường trên máy hiện tại: ESP-IDF **6.1** ở `D:\esp\v6.1\esp-idf`, tools ở `D:\esp\tools61`, Python ở `D:\esp\python312`. Máy khác cài theo `EthercatHMI\docs\SETUP.md` mục 0.
+Môi trường trên máy hiện tại: ESP-IDF **6.1** ở `D:\esp\v6.1\esp-idf`, tools ở `D:\esp\tools61`, Python ở `D:\esp\python312`. Máy khác: cài ESP-IDF **v6.1** theo hướng dẫn của Espressif (EIM hoặc `install.ps1 esp32p4`), rồi chạy `export.ps1` của bản đó. Lần build đầu, component manager tự tải LVGL, driver màn hình và driver cảm ứng theo `dependencies.lock`.
 
 ```powershell
 $env:PATH = "D:\esp\python312;" + $env:PATH; $env:IDF_TOOLS_PATH = 'D:\esp\tools61'; . D:\esp\v6.1\esp-idf\export.ps1
@@ -150,7 +154,7 @@ python -m esptool --chip esp32p4 -p COM6 -b 460800 --before default-reset --afte
 ### Luồng chính
 
 `app_main` lần lượt gọi:
-1. `app_core_start()`: EtherCAT master, HMI, alarm, console. Phần này của EthercatHMI.
+1. `app_core_start()`: EtherCAT master, HMI, alarm, console. Phần này chép từ EthercatHMI.
 2. `inspect_start()`: tải recipe, chạy task trình tự trên core 0, mỗi 2 ms một bước.
 3. `panel_start()`: bàn phím và van chân không.
 4. `loadcell_start()`: nếu không thấy ADC thì máy vẫn ORG, chạy jog và chạy khô được, chỉ có chu trình đo bị từ chối.
@@ -211,7 +215,7 @@ Dữ liệu nằm trong machine store (phân vùng `mstore`), ghi được cả 
 | `insp_r1` … `insp_r8` | Các recipe |
 | `lc_cal` | Hiệu chuẩn loadcell và số mẫu lọc |
 
-Topology EtherCAT và thông số trục (Settings › Servo) do EthercatHMI lưu.
+Topology EtherCAT (NVS, namespace `ecat`) và thông số trục của Settings › Servo do component `ecat` và `machine` lưu.
 
 ### Lệnh console chính
 
@@ -223,7 +227,7 @@ Topology EtherCAT và thông số trục (Settings › Servo) do EthercatHMI lư
 - `lc`: trạng thái loadcell.
 - `lc watch | tare | filter [n] | dump [n] | zero | cal <gf> | scale | sheet <gf> <mV/V>`
 - `mio`: IO của bàn phím.
-- Các lệnh của EthercatHMI: `topo`, `scan`, `accept`, `axis`, `sdo`, `mem`, `screenshot`...
+- Các lệnh chung của `app_core`: `topo`, `scan`, `accept`, `axis`, `sdo`, `mem`, `screenshot`...
 
 Gõ lệnh không kèm tham số để xem hướng dẫn đầy đủ.
 
@@ -255,7 +259,6 @@ Gõ lệnh không kèm tham số để xem hướng dẫn đầy đủ.
    - Thêm giới hạn vào `inspect_press_t` và phần đánh giá vào `trace_analyze`.
 5. Lưu hoặc xuất kết quả theo từng sản phẩm (bộ đếm, log). Chưa có.
 6. Hiệu chuẩn lại bằng quả cân khi có.
-7. Dọn chú thích còn ghi "4.3-DSI-TOUCH-A" trong `board/CMakeLists.txt`, `board_pins.h` và `tools/display_test/main/main.c`. Màn thật là 4" (bản 4,3" vẫn chọn được qua Kconfig).
 
 Các hướng đã bàn nhưng chưa làm:
 - **Đổi sang ADC tốt hơn** (ADS1262/1263, ADS1235): chưa cần, vì nhiễu sau lọc khoảng 0,3 gf trong khi dung sai là ±20 gf.
@@ -271,16 +274,31 @@ Các hướng đã bàn nhưng chưa làm:
 - **GPIO35 vừa là TXD1 của Ethernet vừa là nút BOOT.** Nhấn BOOT khi đang chạy sẽ làm hỏng khung EtherCAT.
 - Khi có lỗi lạ sau lúc đổi Kconfig, xoá `D:\esp\build\ehmi_watchbtn\sdkconfig` rồi build lại.
 
-## 10. Quy ước
+## 10. Quy tắc kiến trúc và quy ước
 
-- Theo `EthercatHMI\CLAUDE.md`:
-  - Code, chú thích và chữ trên giao diện viết bằng **tiếng Anh**; tài liệu viết bằng **tiếng Việt**.
-  - Mọi số GPIO chỉ nằm trong `board_pins.h`.
-  - Thông tin phần cứng phải ghi nguồn, và ghi rõ nếu chưa kiểm chứng.
+Các quy tắc này lấy từ EthercatHMI, và vẫn áp dụng ở đây.
+
+- **Core 1** chỉ dành cho EtherCAT: ISR của EMAC, task `emac_rx`, task chu kỳ `ecat` (1 ms). Trên core 1, khi đang OP, đường chu kỳ không được có `printf`, `malloc` hay ghi flash.
+- **Core 0** chạy LVGL, console, trình tự `inspect`, loadcell và mọi logic của app.
+- HMI và app chỉ trao đổi với EtherCAT qua `ecat_axis_command()` / `ecat_axes_read()` (hàng đợi lệnh và snapshot seqlock). **Không bao giờ gọi `ecx_*` từ LVGL** hay từ trình tự.
+- **Không attach lwIP/esp_netif vào EMAC.** SOEM nhận frame thô.
+- **Khi đang OP:** không xoá flash và không ghi NVS. Lệnh xoá flash làm treo cả hai core lâu hơn watchdog 100 ms của driver. Muốn lưu dữ liệu thì đi qua `machine_store`, nó chỉ ghi vào trang đã xoá sẵn và có giãn cách.
+- **Biến tĩnh lớn đặt trong PSRAM** (`EXT_RAM_BSS_ATTR`). RAM trong cần giữ một khối liền cho draw buffer của LVGL (DMA) và dữ liệu EtherCAT.
+- **An toàn kiểu fail-safe:**
+  - Mất slave, WKC sai hay driver rời Operation enabled thì trục tự tắt và không tự bật lại.
+  - E-stop phải cắt nguồn hoặc STO bằng phần cứng.
+- **Không sửa `components/soem/SOEM/`** (bản gốc của upstream). Thay đổi cho nền tảng đặt trong `components/soem/port/`.
+- `components/ecat/ecat_catalog_gen.c` là file sinh ra, không sửa tay (xem `vendor/ESI/README.md`).
+- Code, chú thích và chữ trên giao diện viết bằng **tiếng Anh**; tài liệu viết bằng **tiếng Việt**.
+- Mọi số GPIO chỉ nằm trong `board_pins.h`.
+- Thông tin phần cứng phải ghi nguồn, và ghi rõ nếu chưa kiểm chứng.
 - **Git:**
   - Không commit `sdkconfig`, `build/` và `managed_components/`.
   - Có commit `dependencies.lock`.
   - `.gitattributes` đặt `* -text` để file được giữ nguyên byte, không bị đổi LF thành CRLF.
-- **Repo:** https://github.com/tuan161290/WatchButtonInspect, **public**, giấy phép MIT (`LICENSE`). Font Open Sans theo giấy phép OFL riêng.
-  - Repo EthercatHMI mà dự án này cần để build vẫn là **private**. Người ngoài clone repo này về sẽ không build được nếu chưa được cấp quyền vào EthercatHMI.
-  - Đừng đưa lên repo này mật khẩu, file ESI hay tài liệu của khách hàng hoặc của hãng.
+- **Repo:** https://github.com/tuan161290/WatchButtonInspect, **public**.
+  - Code của dự án theo giấy phép MIT (`LICENSE`), ngoại trừ phần của bên thứ ba:
+    - **SOEM** (`components/soem/SOEM/`): GPLv3 hoặc giấy phép thương mại của RT-Labs. Firmware có SOEM khi phân phối dạng binary (ví dụ bán máy kèm firmware) phải theo GPLv3, trừ khi mua giấy phép thương mại. Bên EthercatHMI vẫn chưa chốt chuyện này.
+    - **Font Open Sans:** giấy phép OFL.
+    - **File ESI:** của Leadshine.
+  - Đừng đưa lên repo này mật khẩu hay tài liệu của khách hàng.

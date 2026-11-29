@@ -20,6 +20,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Third-party files keep their own licences: the Open Sans fonts in
-firmware/components/hmi/fonts/ are under the SIL Open Font License
-(firmware/components/hmi/fonts/OFL.txt).
+Third-party files keep their own licences:
+- firmware/components/soem/SOEM/: the Simple Open EtherCAT Master, dual-licensed
+  GPL version 3 or commercial (firmware/components/soem/SOEM/LICENSE.md). A
+  firmware binary that contains it is distributed under GPLv3 unless a
+  commercial licence is obtained.
+- firmware/components/hmi/fonts/: the Open Sans fonts, SIL Open Font License
+  (firmware/components/hmi/fonts/OFL.txt).
+- vendor/ESI/: EtherCAT Slave Information files of their manufacturers.

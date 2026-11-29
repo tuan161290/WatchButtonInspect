@@ -1,5 +1,5 @@
 # Copy of the EthercatHMI `hmi` component (D:/Projects/EthercatHMI, commit 85de0ae of 2026-11-03),
-# changed for this machine; it replaces the shared one (same component name, project wins):
+# changed for this machine:
 #   - 800x480 landscape on the portrait 480x800 panel of the 4-DSI-TOUCH-A (hmi.c, hmi_screenshot.c);
 #   - shell, tokens and every page sized for bare-handed use on the 4" screen: 64 px controls,
 #     22 px body text (hmi_internal.h, hmi_shell.c, hmi_page_*.c, hmi_widgets.c dialogs);

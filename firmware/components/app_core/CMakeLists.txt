@@ -1,5 +1,5 @@
 # Copy of the EthercatHMI `app_core` component (D:/Projects/EthercatHMI, as of 2026-11-26), changed
-# for this machine; it replaces the shared one (same component name, project wins):
+# for this machine:
 #   - no Wi-Fi and no internet time: `net` (esp_hosted to the ESP32-C6) is not built in, which
 #     frees its tasks, buffers and lwIP (user, 2026-11-26: "toi uu bo nho, bo clock va wifi");
 #   - no clock: machine_clock_init() is not called, no alarm W001 "Clock not set", no console

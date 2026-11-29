@@ -122,6 +122,6 @@ direct_dependencies:
 - espressif/ip101
 - idf
 - lvgl/lvgl
-manifest_hash: 53d51c8ad779400907e16b9971e85b49d81aefcfabca79d81914d8b97c425e3d
+manifest_hash: 32ea43546baeabb76fc451770dea6e2bda7e6c4ffed1e31d431b7bde72bbee48
 target: esp32p4
 version: 3.0.0

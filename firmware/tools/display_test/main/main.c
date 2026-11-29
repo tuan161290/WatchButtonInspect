@@ -1,5 +1,5 @@
 /*
- * Display test for the Waveshare ESP32-P4-Module-DEV-KIT with the 4.3-DSI-TOUCH-A.
+ * Display test for the Waveshare ESP32-P4-Module-DEV-KIT with the 4-DSI-TOUCH-A (or 4.3").
  *
  * Uses the machine firmware's board component (ST7701S over MIPI-DSI, panel controller at I2C 0x45
  * for the power-up and the backlight, GT911 touch) and LVGL through esp_lvgl_port, turned to

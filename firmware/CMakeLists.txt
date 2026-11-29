@@ -1,33 +1,10 @@
-# Watch button inspection machine. A machine app of the EthercatHMI project (its docs/SETUP.md 2c),
-# kept in its own folder: the shared components (app_core, ecat, hmi, machine, board, net, soem)
-# are taken from an EthercatHMI checkout, this folder adds main/ and components/inspect.
-#
-# EthercatHMI is looked for next to the customer folder (D:/Projects/EthercatHMI for
-# D:/Projects/Mobase/WatchButtonInspect). Elsewhere: set the environment variable EHMI_DIR, or
-# pass -D EHMI_DIR=<path> to idf.py / cmake.
-#
-# A component of the same name in this folder's components/ replaces the shared one (ESP-IDF takes
-# the project's components last), e.g. a `board` for another display.
+# Watch button inspection machine. Standalone ESP-IDF project (since 2026-11-29): every component
+# is in components/. It started as a machine app of the EthercatHMI project; ecat, machine and soem
+# are copies of EthercatHMI's at commit cf27007, app_core and hmi are copies changed for this
+# machine (see their CMakeLists.txt). Fixes made there do not reach these copies by themselves.
 cmake_minimum_required(VERSION 3.16)
 
-if(NOT DEFINED EHMI_DIR)
-    if(DEFINED ENV{EHMI_DIR})
-        set(EHMI_DIR "$ENV{EHMI_DIR}")
-    else()
-        get_filename_component(EHMI_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../EthercatHMI" ABSOLUTE)
-    endif()
-endif()
-file(TO_CMAKE_PATH "${EHMI_DIR}" EHMI_DIR)
-if(NOT EXISTS "${EHMI_DIR}/firmware/components/app_core/CMakeLists.txt")
-    message(FATAL_ERROR "EthercatHMI not found at ${EHMI_DIR}: set EHMI_DIR to its checkout")
-endif()
-
-set(EXTRA_COMPONENT_DIRS "${EHMI_DIR}/firmware/components")
-# Settings shared by every EthercatHMI app, then this machine's own, which win.
-if(NOT DEFINED SDKCONFIG_DEFAULTS)
-    set(SDKCONFIG_DEFAULTS "${EHMI_DIR}/firmware/sdkconfig.defaults;${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
-endif()
-# The configuration lives in the build folder, as for the EthercatHMI apps.
+# The configuration lives in the build folder, so builds with other options never share one.
 if(NOT DEFINED SDKCONFIG)
     set(SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig")
 endif()

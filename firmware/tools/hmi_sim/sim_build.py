@@ -12,8 +12,9 @@ the scenes interp_run (a circle traced on Manual > Interpolation) and dropdown (
 
 LVGL and the HMI get exactly the configuration of the firmware build: its sdkconfig.h is copied in
 from FW_BUILD (default <drive>:/esp/build/ehmi_watchbtn), and LVGL comes from firmware/managed_components.
-The machine and EtherCAT sources the simulator runs for real come from the EthercatHMI checkout
-(EHMI_DIR, as in firmware/CMakeLists.txt). Objects are cached in SIM_BUILD (default
+The machine and EtherCAT sources the simulator runs for real are this project's components/ecat
+and components/machine; net.h (Wi-Fi, not on this machine) is a stand-in in include/. Objects are
+cached in SIM_BUILD (default
 <drive>:/esp/build/watchbtn_sim).
 """
 import concurrent.futures
@@ -27,8 +28,6 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FW = os.path.normpath(os.path.join(HERE, "..", ".."))
-EHMI = os.environ.get("EHMI_DIR", os.path.normpath(os.path.join(FW, "..", "..", "..", "EthercatHMI")))
-EHMI_FW = os.path.join(EHMI, "firmware")
 LVGL = os.path.join(FW, "managed_components", "lvgl__lvgl")
 HMI = os.path.join(FW, "components", "hmi")
 DRIVE = "D:" if os.path.isdir("D:/esp") else "C:"
@@ -42,7 +41,7 @@ W, H = 800, 480
 HMI_SKIP = {"hmi.c", "hmi_cpu.c", "hmi_screenshot.c", "hmi_touchlog.c", "hmi_lv_mem.c"}
 
 # Machine code that runs unchanged in the simulator (catalog, topology rules, parameters, alarms).
-REAL = [os.path.join(EHMI_FW, "components", c) for c in (
+REAL = [os.path.join(FW, "components", c) for c in (
     "ecat/ecat_catalog.c", "ecat/ecat_catalog_gen.c", "ecat/ecat_topology.c", "machine/machine_params.c",
     "machine/machine_alarm.c")] + [os.path.join(FW, "components", "inspect", c) for c in (
     "inspect_recipe.c", "inspect_seq.c")]
@@ -52,9 +51,8 @@ INCLUDES = [
     BUILD,  # sdkconfig_fw.h
     os.path.join(HMI, "include"),
     HMI,
-    os.path.join(EHMI_FW, "components", "ecat", "include"),
-    os.path.join(EHMI_FW, "components", "machine", "include"),
-    os.path.join(EHMI_FW, "components", "net", "include"),
+    os.path.join(FW, "components", "ecat", "include"),
+    os.path.join(FW, "components", "machine", "include"),
     os.path.join(FW, "components", "inspect", "include"),
     os.path.join(FW, "components", "loadcell", "include"),
     os.path.join(FW, "components", "panel", "include"),
@@ -114,9 +112,8 @@ def newest(paths):
 
 def obj_path(src):
     base = BUILD
-    for root in (FW, EHMI_FW):
-        if os.path.normcase(src).startswith(os.path.normcase(root)):
-            base = root
+    if os.path.normcase(src).startswith(os.path.normcase(FW)):
+        base = FW
     rel = os.path.relpath(src, base).replace("\\", "/")
     return os.path.join(BUILD, "obj", rel.replace("/", "__") + ".obj")
 
@@ -158,8 +155,7 @@ def build():
     lv, app = sources()
     headers = glob.glob(os.path.join(HERE, "include", "**", "*.h"), recursive=True) + \
         glob.glob(os.path.join(HMI, "**", "*.h"), recursive=True) + \
-        glob.glob(os.path.join(FW, "components", "*", "include", "*.h")) + \
-        glob.glob(os.path.join(EHMI_FW, "components", "*", "include", "*.h")) + [dst_cfg]
+        glob.glob(os.path.join(FW, "components", "*", "include", "*.h")) + [dst_cfg]
     lv_dep = os.path.getmtime(dst_cfg)
     app_dep = newest(headers)
     jobs = []

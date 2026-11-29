@@ -1,6 +1,6 @@
-# Board support for the Waveshare ESP32-P4-Module-DEV-KIT with the 4.3-DSI-TOUCH-A display.
-# Replaces the EthercatHMI `board` component (Guition JC1060, 7" panel) with the same API: ESP-IDF
-# takes a project component over an EXTRA_COMPONENT_DIRS one of the same name.
+# Board support for the Waveshare ESP32-P4-Module-DEV-KIT with the 4-DSI-TOUCH-A display (the
+# 4.3-DSI-TOUCH-A in Kconfig BOARD_LCD_GLASS). Same API as the EthercatHMI `board` component
+# (Guition JC1060, 7" panel), written anew for this board.
 
 idf_component_register(
     SRCS "board_eth.c" "board_display.c" "board_i2c.c" "board_rtc.c"

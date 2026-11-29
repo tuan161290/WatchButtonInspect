@@ -1,18 +1,97 @@
-# Watch button inspection machine: settings of its own, on top of EthercatHMI's
-# firmware/sdkconfig.defaults (shared by every app).
+# ESP-IDF v6.1, Waveshare ESP32-P4-Module-DEV-KIT with the 4-DSI-TOUCH-A display.
+# The settings of EthercatHMI's firmware/sdkconfig.defaults (commit cf27007) that apply to this
+# board, merged with this machine's own (2026-11-29). After a change, delete the build folder's
+# sdkconfig (D:\esp\build\ehmi_watchbtn\sdkconfig) so IDF regenerates it.
+CONFIG_IDF_TARGET="esp32p4"
 CONFIG_HMI_MACHINE_NAME="Watch Button Inspect"
 # The Main page shows no mockup values: this machine has a real sequence.
 CONFIG_HMI_DEMO_DATA=n
-# The shared default is "../../partitions.csv", relative to an app inside EthercatHMI. Here the
-# table is this folder's copy of it (same offsets, so NVS and the machine store survive flashing
-# either firmware).
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
-# Chip: the DEV-KIT carries P4 silicon v3.2 (esptool, 2026-11-26), while the shared defaults target
-# the JC1060's v1.x. A v1.x image does not boot on v3.x; v3.x runs at 400 MHz (360 is v1.x only).
+
+# Chip: the DEV-KIT carries P4 silicon v3.2 (esptool, 2026-11-26). A v1.x image (the JC1060 of
+# EthercatHMI) does not boot on v3.x; v3.x runs at 400 MHz (360 is v1.x only).
 # CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y
 # The v3.x bootloader is 0x61c0 bytes at log level INFO, over the 0x6000 below the partition table
 # at 0x8000 (the table keeps its offset: NVS starts at 0x9000).
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+
+# Flash 16 MB QIO, PSRAM 32 MB HEX @200 MHz
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+# Same offsets as EthercatHMI's table, so NVS and the machine store survive flashing either firmware.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_SPEED_200M=y
+# Execute from PSRAM so flash writes do not stall the caches during OP
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+# Statics marked EXT_RAM_BSS_ATTR (HMI page state, snapshots, machine data, press trace) live in
+# PSRAM, so internal RAM keeps one block for the LVGL draw buffer (DMA) and the EtherCAT data.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# The L2 cache is carved out of the 768 KB L2MEM: 128 KB (the IDF default) instead of 256 KB leaves
+# 128 KB more internal RAM. Code runs from PSRAM through this cache, so a smaller one costs some
+# speed; accepted because the machine needs Profile Position only. Console 'bench' measures the HMI.
+CONFIG_CACHE_L2_CACHE_128KB=y
+CONFIG_CACHE_L2_CACHE_LINE_128B=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+CONFIG_FREERTOS_HZ=1000
+# Run-time counters (esp_timer, us) for the CPU load in the title bar and console 'cpu'
+# (components/hmi/hmi_cpu.c). Costs one esp_timer read per context switch.
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
+# Default event loop: kept at EthercatHMI's 3072 (2304 left 876 bytes unused there, with Wi-Fi)
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=3072
+
+# Log output and the command console on the USB-C port used for flashing (USB-Serial-JTAG).
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# Ethernet: internal EMAC, RMII. EtherCAT runs on raw frames, so lwIP is never attached.
+# RMII and its clock are set in board_eth.c (IDF 6 removed CONFIG_ETH_PHY_INTERFACE_RMII).
+CONFIG_ETH_USE_ESP32_EMAC=y
+CONFIG_ETH_IRAM_OPTIMIZATION=y
+# SOEM sends from the cycle task and from the mailbox/check task
+CONFIG_ETH_TRANSMIT_MUTEX=y
+CONFIG_ETH_DMA_BUFFER_SIZE=512
+CONFIG_ETH_DMA_RX_BUFFER_NUM=20
+CONFIG_ETH_DMA_TX_BUFFER_NUM=10
+CONFIG_ETH_USE_SPI_ETHERNET=n
+
+# SOEM sizes (components/soem/Kconfig):
+# - 20 slaves: slavelist[0] is the master's, so 19 on the bus. More: ecx_config_init() refuses
+#   (EC_SLAVECOUNTEXCEEDED) and the bus stays down.
+# - 8 frame buffers: about 3 frames are ever in flight (one LRW per cycle, plus state check or SDO
+#   from core 0). ecx_getindex() reuses a busy index when all are taken, so keep a margin.
+# - 6 mailboxes: SDOs run one at a time (2 mailboxes each). An empty pool makes the SDO fail cleanly.
+CONFIG_SOEM_MAXSLAVE=20
+CONFIG_SOEM_MAXBUF=8
+CONFIG_SOEM_MBXPOOLSIZE=6
+
+# Keep the GPTimer alarm (precise cycle sleep) out of flash
+CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=y
+
+# No Wi-Fi and no clock on this machine (user, 2026-11-26): components/app_core and hmi leave them
+# out, and there is no net component.
+
 # The 4" panel is portrait: the PPA turns each LVGL strip into the frame buffer (hmi.c).
 CONFIG_LVGL_PORT_ENABLE_PPA=y
+# LVGL 9.6 (components/hmi); RGB565 replaces the deprecated LV_COLOR_DEPTH_16
+CONFIG_LV_COLOR_FORMAT_RGB565=y
+# Round colour mixes half up, as LVGL 9.5 did for 16-bit colour (9.6 defaults to 0, rounding down)
+CONFIG_LV_COLOR_MIX_ROUND_OFS=128
+# Heap in PSRAM first (components/hmi/hmi_lv_mem.c); internal RAM stays for EtherCAT
+CONFIG_LV_USE_CUSTOM_MALLOC=y
+CONFIG_LV_USE_CLIB_STRING=y
+CONFIG_LV_USE_CLIB_SPRINTF=y
+# No LVGL OS layer (esp_lvgl_port locks around LVGL itself): rendering stays in the LVGL task on core 0.
+CONFIG_LV_DEF_REFR_PERIOD=15
+# Not in IRAM: internal RAM overflows with EtherCAT's IRAM code
+CONFIG_LV_ATTRIBUTE_FAST_MEM_USE_IRAM=n
+# Sub-pixel coordinates for the outline icons (hmi_icon.c)
+CONFIG_LV_USE_FLOAT=y
+# Open Sans is rendered from the embedded TTF files
+CONFIG_LV_USE_TINY_TTF=y
+# Every object is styled by components/hmi; no Material default theme, no monochrome theme
+CONFIG_LV_USE_THEME_DEFAULT=n
+CONFIG_LV_USE_THEME_MONO=n

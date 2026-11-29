@@ -1,5 +1,6 @@
 /*
- * Waveshare 4.3-DSI-TOUCH-A on the ESP32-P4-Module-DEV-KIT: 480x800 IPS panel with an ST7701S
+ * Waveshare 4-DSI-TOUCH-A (or 4.3-DSI-TOUCH-A, Kconfig BOARD_LCD_GLASS) on the ESP32-P4-Module-DEV-KIT:
+ * 480x800 IPS panel with an ST7701S
  * driver IC on 2 MIPI-DSI lanes, GT911 touch, and a panel controller at I2C 0x45 that does the
  * panel power-up and the backlight (sources in board_display.c).
  *
@@ -53,7 +54,7 @@ typedef struct {
 /** @return BOARD_LCD_PANEL_NEW */
 board_lcd_panel_t board_lcd_panel_default(void);
 
-/** @return "4.3-DSI-TOUCH-A" for either value, "?" otherwise */
+/** @return the glass chosen in Kconfig ("4-DSI-TOUCH-A" or "4.3-DSI-TOUCH-A") for either value, "?" otherwise */
 const char *board_lcd_panel_name(board_lcd_panel_t panel);
 
 /**

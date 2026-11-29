@@ -1,5 +1,5 @@
 /*
- * Waveshare ESP32-P4-Module-DEV-KIT pin map, with the Waveshare 4.3-DSI-TOUCH-A display on its
+ * Waveshare ESP32-P4-Module-DEV-KIT pin map, with the Waveshare 4-DSI-TOUCH-A display (or the 4.3") on its
  * 15-pin DSI connector J3 and an ADS1220 load-cell ADC on the 40-pin header P6.
  *
  * Every GPIO number used by the firmware lives here. Sources:
