@@ -281,3 +281,6 @@ Các hướng đã bàn nhưng chưa làm:
   - Không commit `sdkconfig`, `build/` và `managed_components/`.
   - Có commit `dependencies.lock`.
   - `.gitattributes` đặt `* -text` để file được giữ nguyên byte, không bị đổi LF thành CRLF.
+- **Repo:** https://github.com/tuan161290/WatchButtonInspect, **public**, giấy phép MIT (`LICENSE`). Font Open Sans theo giấy phép OFL riêng.
+  - Repo EthercatHMI mà dự án này cần để build vẫn là **private**. Người ngoài clone repo này về sẽ không build được nếu chưa được cấp quyền vào EthercatHMI.
+  - Đừng đưa lên repo này mật khẩu, file ESI hay tài liệu của khách hàng hoặc của hãng.
