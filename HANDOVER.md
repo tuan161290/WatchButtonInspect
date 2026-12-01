@@ -1,6 +1,6 @@
 # Bàn giao: Máy kiểm tra lực nút Samsung Watch (WatchButtonInspect)
 
-Cập nhật: 2026-11-29. Dự án độc lập: chỉ cần ESP-IDF 6.1 là build được (mục 3). Firmware build được, test trên PC qua 98/98. Màn hình, cảm ứng và loadcell đã chạy trên board. **Chưa chạy với servo EtherCAT thật lần nào**, nên chu trình đo mới chỉ được kiểm trên PC và trong simulator.
+Cập nhật: 2026-12-01. Dự án độc lập: firmware ESP32 chỉ cần ESP-IDF 6.1 (mục 3), firmware board IO STM32 cần STM32CubeIDE 1.18 (mục 5). Cả hai build được; test trên PC qua 98/98 (trình tự) và 86/86 (Modbus). Màn hình, cảm ứng và loadcell đã chạy trên board. **Chưa chạy với servo EtherCAT thật lần nào**, nên chu trình đo mới chỉ được kiểm trên PC và trong simulator. **Board IO (STM32, Modbus RTU) mới viết ngày 2026-12-01, chưa nối thử với ESP32.**
 
 Người tiếp nhận nên đọc theo thứ tự:
 1. File này.
@@ -17,7 +17,7 @@ Người tiếp nhận nên đọc theo thứ tự:
   - **Impact** mang loadcell và nhấn chậm vào nút. Ở máy đầu tiên Impact nằm ngang (Y); máy sau có thể là trục đứng (Z).
 - Mỗi đồng hồ có 2 hoặc 4 nút. Điểm đo được thêm, chèn, xoá, đổi thứ tự tự do (tối đa 16 điểm). Mỗi model đồng hồ là một recipe; có 8 recipe.
 - Nút bấm **không có tín hiệu điện**. Việc nút có kích hoạt hay không phải đánh giá từ đồ thị lực theo hành trình.
-- Bàn phím vận hành:
+- Bàn phím vận hành, nối vào **board IO STM32** (ESP32 đọc/ghi qua Modbus RTU, mục 6):
   - Đầu vào: 2 nút START (nhấn hai tay), STOP, EMG STOP.
   - Đầu ra: đèn hai nút START, đèn STOP, van hút chân không giữ đồng hồ.
 
@@ -40,6 +40,7 @@ Người tiếp nhận nên đọc theo thứ tự:
 | Loadcell | 3 kgf, 0,973 mV/V. Dây: đỏ EXC+, trắng EXC−, xanh lá SIG+, xanh dương SIG−, dây trần là shield. |
 | ADC | **ADS1220** trên SPI2, chạy 1000 SPS, gain 128, đo tỉ lệ với AVDD. Hệ số lý thuyết 348,25 counts/gf. |
 | Servo | EtherCAT, hãng Leadshine theo dự án gốc. Tên trục AX1/AX2/AX3, gán vai trò bằng lệnh `insp machine axis`. |
+| Board IO | Mạch **STM32F100C8T6** của chủ dự án (cùng mạch với các máy press, template `PRESS_STM32F100`): 14 đầu vào, 16 đầu ra. Firmware trong `stm32/io_board/`, là Modbus RTU slave trên USART1. Mọi IO của máy đi qua board này (chốt 2026-12-01). |
 
 **Lưu ý chip:** firmware này nhắm P4 **v3.x**, chạy 400 MHz. Image build cho v1.x (mặc định của EthercatHMI, board JC1060) **không boot** được trên board này, và ngược lại.
 
@@ -69,20 +70,34 @@ Mọi số GPIO nằm trong [`firmware/components/board/include/board_pins.h`](f
 | Xanh dương (SIG−) | AIN1 |
 | Dây trần (shield) | AGND |
 
-**Bàn phím vận hành** (mức logic 3,3 V; nút 24 V phải qua optocoupler, đầu ra phải qua MOSFET hoặc relay)
+**ESP32-P4 ↔ board IO STM32**: UART TTL 3,3 V nối thẳng, dây ngắn trong tủ điện (chốt 2026-12-01). Nếu sau này dây dài hoặc nhiễu thì chuyển sang RS485, mỗi đầu thêm một transceiver; code STM32 đã ghi chỗ cần bật chân DE.
 
-| Tín hiệu | P6 | GPIO | Mức tác động |
-|---|---|---|---|
-| START 1 (NO) | 25 | 32 | Thấp |
-| START 2 (NO) | 30 | 33 | Thấp |
-| STOP (NC) | 32 | 26 | Thấp; đứt dây đọc thành STOP |
-| EMG STOP (NC, tiếp điểm phụ) | 37 | 27 | Thấp |
-| Đèn START 1 | 35 | 46 | Cao |
-| Đèn START 2 | 38 | 47 | Cao |
-| Đèn STOP | 34 | 48 | Cao |
-| Van chân không | 21 | 1 | Cao |
+| ESP32 (P6) | GPIO | Board IO |
+|---|---|---|
+| 25 | 32 (UART1 TX) | USART1 RX (PA10) |
+| 30 | 33 (UART1 RX) | USART1 TX (PA9) |
+| GND | GND | GND |
 
-**An toàn:** nút EMG STOP phải tự cắt nguồn hoặc STO của driver bằng phần cứng. GPIO 27 chỉ báo cho phần mềm biết.
+115200 baud, 8N1, địa chỉ slave 1. GPIO32/33 có sẵn điện trở kéo lên R50/R49 trên board ESP32. Trước 2026-12-01 bàn phím nối thẳng vào GPIO, nên GPIO1, 26, 27, 46, 47, 48 giờ đang trống.
+
+**Kênh trên board IO** (do mình chọn; đổi trong `board_pins.h`)
+
+| Tín hiệu | Kênh | Ghi chú |
+|---|---|---|
+| START 1 (NO) | IN0 | |
+| START 2 (NO) | IN1 | |
+| STOP (NC) | IN2 | Đứt dây đọc thành STOP |
+| EMG STOP (NC, tiếp điểm phụ) | IN3 | Đứt dây đọc thành EMG |
+| Đèn START 1 | OUT0 | |
+| Đèn START 2 | OUT1 | |
+| Đèn STOP | OUT2 | |
+| Van chân không | OUT3 | |
+
+- **Mức logic của board IO:** đầu vào đọc 1 khi có 24 V (tiếp điểm đóng), đầu ra 1 là bật. Điều này suy ra từ code PressBodyV5.2 (`EMG_BUTTON == ON` là trạng thái bình thường của nút NC), **chưa đo trên board**. Nếu ngược thì sửa `raw_closed()` trong `panel.c`.
+- Board không có IN6 và IN8, vì hai chân đó (PA9/PA10) là USART1.
+- Khi thử trên bàn mà chưa nối nút: phải cấp 24 V vào IN2 và IN3, nếu không máy luôn ở trạng thái dừng khẩn.
+
+**An toàn:** nút EMG STOP phải tự cắt nguồn hoặc STO của driver bằng phần cứng. Tín hiệu IN3 qua Modbus chỉ báo cho phần mềm biết, chậm hơn khoảng 40–80 ms.
 
 ## 3. Nguồn gốc: tách khỏi EthercatHMI
 
@@ -105,6 +120,10 @@ Trước đó, dự án là một app máy dựa trên các component dùng chun
 
 ```
 vendor/ESI/Leadshine/    file ESI của driver CL3B-EC (CL3B-EC507...), xem vendor/ESI/README.md
+stm32/io_board/          firmware board IO STM32F100C8T6 (project STM32CubeIDE "WatchButtonIO"):
+  Src/mb_slave.c         giao thức Modbus slave, C thuần (test trên PC cùng master của ESP32)
+  Src/modbus.c           phần HAL: nhận frame bằng ngắt IDLE của USART1, watchdog truyền thông, chân IN/OUT
+  Src/main.c             CubeMX sinh ra; code riêng nằm trong các khối USER CODE (Modbus, IWDG)
 firmware/
   CMakeLists.txt         project ESP-IDF độc lập
   sdkconfig.defaults     toàn bộ cấu hình (P4 v3.x, 400 MHz, PSRAM, EMAC, SOEM, LVGL, PPA...)
@@ -114,12 +133,12 @@ firmware/
   components/
     inspect/             recipe, trình tự ORG và đo, task trên core 0, console `insp`
     loadcell/            driver ADS1220, hiệu chuẩn, lọc, console `lc`, Kconfig
-    panel/               GPIO bàn phím, đèn, van; console `mio`
+    panel/               bàn phím, đèn, van qua board IO (Modbus RTU master trên UART1); console `mio`
     ecat/                EtherCAT: danh mục thiết bị, topology, trục CiA402 (PP/PV/HM), IO, SDO
     machine/             machine store (mstore), thông số trục và teach point, alarm
     soem/                SOEM v2 (GPLv3 hoặc giấy phép thương mại) + port ESP-IDF
     board/ app_core/ hmi/    board DEV-KIT, khởi động EtherCAT/HMI/console, giao diện (mục 3)
-  test/                  test trình tự trên PC (MSVC): run_test.py + seq_test.c
+  test/                  test trên PC (MSVC): run_test.py chạy seq_test.c (trình tự) và mb_test.c (Modbus)
   tools/
     hmi_sim/             simulator HMI trên PC (MSVC), xuất PNG
     display_test/        chương trình thử màn hình và cảm ứng độc lập (ESP-IDF project riêng)
@@ -145,9 +164,23 @@ python -m esptool --chip esp32p4 -p COM6 -b 460800 --before default-reset --afte
 - **Build luôn đặt ngoài cây nguồn.** File `sdkconfig` nằm trong thư mục build (`D:\esp\build\ehmi_watchbtn\sdkconfig`). Khi đổi `sdkconfig.defaults` hoặc giá trị mặc định trong Kconfig, xoá file đó để IDF tạo lại.
 - Nạp lại firmware vẫn giữ NVS và `mstore`, gồm recipe, hiệu chuẩn loadcell và topology EtherCAT.
 - **Console** qua cùng cổng USB, 115200 baud. Gõ `help` để xem lệnh. Mở bằng `idf.py -p COM6 monitor`, hoặc dùng `python firmware\tools\serial_cmd.py COM6 2 "lc" "insp"` (cần pyserial, có sẵn trong Python env của IDF).
-- **Test trình tự trên PC** (cần Visual Studio có MSVC), chạy từ thư mục `firmware`:
-  `python -I test/run_test.py`. Kết quả hiện tại: 98 check, 0 lỗi. Test mô phỏng trục, nút có click và nhiễu loadcell.
+- **Test trên PC** (cần Visual Studio có MSVC), chạy từ thư mục `firmware`:
+  `python -I test/run_test.py`. Kết quả hiện tại:
+  - Trình tự: 98 check, 0 lỗi. Test mô phỏng trục, nút có click và nhiễu loadcell.
+  - Modbus: 86 check, 0 lỗi. Master (`components/panel/mb_master.c`) nói chuyện trực tiếp với slave (`stm32/io_board/Src/mb_slave.c`) theo từng frame: chu kỳ FC23, mọi function code, exception, CRC sai, broadcast, watchdog. Test cũng kiểm bảng thanh ghi hai bên có khớp nhau không.
 - **Simulator HMI** (MSVC): chạy `python tools/hmi_sim/sim_build.py run [page ...]`. Ảnh ra `D:\esp\build\watchbtn_sim\shots`. Simulator dùng `sdkconfig.h` của bản build firmware, nên phải build firmware trước. Mọi thay đổi giao diện nên xem trên simulator trước khi nạp.
+
+### Firmware board IO (STM32)
+
+STM32CubeIDE **1.18.0** cài ở `C:\ST\STM32CubeIDE_1.18.0` (cài 2026-12-01 từ `D:\Set up\`). Project gốc là một Modbus slave cũ của chủ dự án trên cùng mạch (OneDrive, thư mục 2026, project `Modbus`), được chép vào `stm32/io_board/` và sửa.
+
+- **Trong IDE:** File › Import › Existing Projects into Workspace, chọn `stm32\io_board`, **không** tick "Copy projects into workspace". Build Debug, nạp qua ST-LINK.
+- **Dòng lệnh** (không cần mở IDE):
+  ```powershell
+  & 'C:\ST\STM32CubeIDE_1.18.0\STM32CubeIDE\stm32cubeidec.exe' --launcher.suppressErrors -nosplash -application org.eclipse.cdt.managedbuilder.core.headlessbuild -data D:\esp\build\cubews -import D:\Projects\Mobase\WatchButtonInspect\stm32\io_board -build WatchButtonIO/Debug
+  ```
+  Ra `stm32\io_board\Debug\WatchButtonIO.elf` / `.bin`: khoảng 15 KB, flash có 64 KB. `-import` chỉ cần ở lần đầu với mỗi workspace. Linker báo "LOAD segment with RWX permissions": đó là cảnh báo của linker script mặc định CubeMX, bản gốc cũng có.
+- Nếu mở `PRESS_STM32F100.ioc` bằng CubeMX để sinh lại code thì chỉ được sửa trong các khối `USER CODE`, nếu không sẽ mất phần Modbus/IWDG trong `main.c`.
 
 ## 6. Phần mềm chạy thế nào
 
@@ -156,7 +189,7 @@ python -m esptool --chip esp32p4 -p COM6 -b 460800 --before default-reset --afte
 `app_main` lần lượt gọi:
 1. `app_core_start()`: EtherCAT master, HMI, alarm, console. Phần này chép từ EthercatHMI.
 2. `inspect_start()`: tải recipe, chạy task trình tự trên core 0, mỗi 2 ms một bước.
-3. `panel_start()`: bàn phím và van chân không.
+3. `panel_start()`: mở UART1 tới board IO, rồi chạy task bàn phím, đèn, van.
 4. `loadcell_start()`: nếu không thấy ADC thì máy vẫn ORG, chạy jog và chạy khô được, chỉ có chu trình đo bị từ chối.
 
 Trình tự (`inspect_seq.c`) là C thuần, không gọi ESP-IDF. Trên board, `inspect.c` nối nó với `ecat_axis`; trên PC, `test/seq_test.c` nối nó với trục giả lập.
@@ -183,6 +216,33 @@ Chi tiết ở đầu file `inspect_seq.h`.
   - Bước nào cũng có time-out.
   - Gặp E-stop thì dừng trục và báo lỗi; phải reset mới chạy tiếp.
 
+### Board IO (Modbus RTU)
+
+Mô tả đầy đủ nằm ở đầu `stm32/io_board/Inc/mb_slave.h` (bảng thanh ghi) và `firmware/components/panel/include/panel.h` (hành vi).
+
+- **Chu kỳ 10 ms**, mỗi chu kỳ một yêu cầu **FC23** (Read/Write Multiple Registers): ghi `OUTPUTS` và `WDT_MS`, rồi đọc `INPUTS`, `WDT_TRIPS`, `VERSION`, `FRAMES`, `ERRORS`. Ở 115200 baud, một lượt đi và về mất khoảng 3 ms.
+- **Bảng thanh ghi** (FC3 và FC4 đọc cùng một bảng):
+
+  | Địa chỉ | Tên | Quyền | Nghĩa |
+  |---|---|---|---|
+  | 0 | OUTPUTS | R/W | bit n = OUTn |
+  | 1 | WDT_MS | R/W | watchdog truyền thông (ms), 0 = tắt |
+  | 2 | INPUTS | R | bit n = INn |
+  | 3 | WDT_TRIPS | R | số lần watchdog đã tắt đầu ra |
+  | 4 | VERSION | R | 0x0100 |
+  | 5 | FRAMES | R | số frame hợp lệ đã nhận |
+  | 6 | ERRORS | R | số frame bị bỏ vì CRC sai |
+
+  Coil 0–15 là OUT0–15 (FC1/5/15), discrete input 0–15 là IN0–15 (FC2). Nhờ vậy có thể dùng Modbus Poll trên PC để thử board mà không cần ESP32. Nhớ đặt WDT_MS = 0 nếu chu kỳ quét của Modbus Poll dài hơn 200 ms.
+- **Mất kết nối:** 3 yêu cầu liên tiếp không có trả lời hợp lệ (`CONFIG_PANEL_IOB_FAIL_LIMIT`, khoảng 30–70 ms) thì mọi đầu vào đọc thành "hở". Nghĩa là EMG STOP và STOP đang tác động: máy vào dừng khẩn và báo alarm **M201 "IO board not answering"**. Khi board trả lời lại, phải Reset rồi ORG như sau một lần EMG.
+- **Phía STM32:**
+  - Không nhận được yêu cầu hợp lệ nào trong `WDT_MS` (ESP32 ghi 200 ms vào đó trong mọi yêu cầu) thì tắt hết đầu ra (đèn, van).
+  - IWDG phần cứng khoảng 200 ms: vòng lặp chính treo thì MCU tự reset, và reset làm đầu ra tắt.
+  - Frame kết thúc khi đường truyền rảnh (ngắt IDLE), không chờ timer 5 ms như bản gốc.
+  - Broadcast (địa chỉ 0) chỉ thực hiện lệnh ghi và không trả lời.
+- **So với bản gốc:** bỏ cờ "auto mode" (coil 16, thanh ghi 1); bảng thanh ghi mới như trên; thêm FC23; kiểm độ dài frame; thêm IWDG.
+- Thông số chỉnh trong menuconfig › Machine IO board (panel): baud, địa chỉ, time-out, số lần lỗi, watchdog. Baud phải khớp với `MX_USART1_UART_Init` bên STM32.
+
 ### Đo lực
 
 - ADS1220 chạy 1000 mẫu/s. Driver giữ 256 mẫu gần nhất (`loadcell_samples()`).
@@ -202,7 +262,7 @@ Chi tiết ở đầu file `inspect_seq.h`.
 - **Teaching:** danh sách điểm của recipe, teach X/A/Start/End, thông số nhấn từng điểm.
 - **Settings:**
   - Load cell: đồ thị lực theo thời gian, bảng số, hiệu chuẩn theo datasheet hoặc bằng quả cân, số mẫu lọc.
-  - IO monitor: các GPIO của bàn phím.
+  - IO monitor: các IO của bàn phím trên board IO, kèm đèn báo board có đang trả lời không. Force mode bật/tắt từng đầu ra.
   - Servo, EtherCAT, System.
 
 ### Lưu dữ liệu
@@ -226,7 +286,7 @@ Topology EtherCAT (NVS, namespace `ecat`) và thông số trục của Settings 
 - `insp recipe [n]`
 - `lc`: trạng thái loadcell.
 - `lc watch | tare | filter [n] | dump [n] | zero | cal <gf> | scale | sheet <gf> <mV/V>`
-- `mio`: IO của bàn phím.
+- `mio`: trạng thái board IO (trả lời hay không, version, bộ đếm lỗi hai phía), IO của bàn phím, và cả 16 bit vào/ra.
 - Các lệnh chung của `app_core`: `topo`, `scan`, `accept`, `axis`, `sdo`, `mem`, `screenshot`...
 
 Gõ lệnh không kèm tham số để xem hướng dẫn đầy đủ.
@@ -240,11 +300,16 @@ Gõ lệnh không kèm tham số để xem hướng dẫn đầy đủ.
 | Đồ thị lực trên trang Load cell | Mới xem trên simulator, **chưa xem trên màn thật**. |
 | Trình tự ORG, đo, an toàn, trace có click và nhiễu | Chỉ có test trên PC (98/98) và simulator. |
 | EtherCAT với servo thật | **Chưa.** Board chưa nối slave nào (log báo "no Ethernet link yet"). |
-| Bàn phím, đèn, van chân không | Có code và trang IO monitor; **chưa có ghi nhận thử với nút và van thật**. |
+| Bàn phím, đèn, van chân không | Từ 2026-12-01 đi qua board IO STM32. Có code hai phía, test Modbus trên PC (86/86) và trang IO monitor trên simulator. **Chưa nạp vào STM32, chưa nối với ESP32, chưa thử với nút và van thật.** |
 | Nhiễu loadcell khi servo đang chạy | **Chưa đo.** |
 
 ## 8. Việc tiếp theo (theo thứ tự đề xuất)
 
+0. **Đưa board IO vào chạy:**
+   - Nạp `stm32/io_board` vào mạch STM32 bằng ST-LINK.
+   - Thử board riêng bằng Modbus Poll qua USB-TTL (115200 8N1, địa chỉ 1): ghi coil 0–3 phải thấy đèn và van bật/tắt, đọc discrete input 0–3 phải thấy trạng thái nút. Đây cũng là lúc **kiểm mức logic của đầu vào** (24 V có đọc ra 1 không).
+   - Nối TX/RX/GND sang ESP32, gõ `mio`: phải thấy "answering", version 1.00 và số request tăng đều.
+   - Rút dây RX: trong khoảng 0,1 s phải có alarm M201 và dừng khẩn, và sau khoảng 200 ms đèn của board IO phải tắt.
 1. **Đưa servo vào chạy:**
    - Nối slave, vào Settings › EtherCAT và Scan → Accept.
    - Trong Settings › Servo, đặt trục Impact Unit = mm và Distance/Rev đúng. Bắt buộc, vì lực nhấn tính theo mm.
@@ -290,7 +355,8 @@ Các quy tắc này lấy từ EthercatHMI, và vẫn áp dụng ở đây.
 - **Không sửa `components/soem/SOEM/`** (bản gốc của upstream). Thay đổi cho nền tảng đặt trong `components/soem/port/`.
 - `components/ecat/ecat_catalog_gen.c` là file sinh ra, không sửa tay (xem `vendor/ESI/README.md`).
 - Code, chú thích và chữ trên giao diện viết bằng **tiếng Anh**; tài liệu viết bằng **tiếng Việt**.
-- Mọi số GPIO chỉ nằm trong `board_pins.h`.
+- Mọi số GPIO, và mọi kênh IN/OUT của board IO, chỉ nằm trong `board_pins.h`.
+- Bảng thanh ghi Modbus có ở hai nơi (`mb_slave.h` bên STM32, `mb_master.h` bên ESP32). Sửa thì phải sửa cả hai; `test/mb_test.c` sẽ báo lỗi nếu chúng lệch nhau.
 - Thông tin phần cứng phải ghi nguồn, và ghi rõ nếu chưa kiểm chứng.
 - **Git:**
   - Không commit `sdkconfig`, `build/` và `managed_components/`.
@@ -300,5 +366,6 @@ Các quy tắc này lấy từ EthercatHMI, và vẫn áp dụng ở đây.
   - Code của dự án theo giấy phép MIT (`LICENSE`), ngoại trừ phần của bên thứ ba:
     - **SOEM** (`components/soem/SOEM/`): GPLv3 hoặc giấy phép thương mại của RT-Labs. Firmware có SOEM khi phân phối dạng binary (ví dụ bán máy kèm firmware) phải theo GPLv3, trừ khi mua giấy phép thương mại. Bên EthercatHMI vẫn chưa chốt chuyện này.
     - **Font Open Sans:** giấy phép OFL.
+    - **HAL và CMSIS của ST** (`stm32/io_board/Drivers/`): HAL theo BSD-3-Clause, CMSIS theo Apache-2.0 (file `LICENSE.txt` trong từng thư mục).
     - **File ESI:** của Leadshine.
   - Đừng đưa lên repo này mật khẩu hay tài liệu của khách hàng.

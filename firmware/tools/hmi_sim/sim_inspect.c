@@ -206,9 +206,17 @@ bool loadcell_read_gf(float *gf)
     return true;
 }
 
-/* ---- Operator panel (panel.h): START 1 pressed, STOP closed, EMG open, a cycle running ---- */
+/* ---- Operator panel (panel.h): START 1 pressed, STOP closed, EMG open, a cycle running;
+ *      SIM_IOB_OFFLINE=1 in the environment: the IO board does not answer ---- */
 
+#include <stdlib.h>
 #include "panel.h"
+
+static bool iob_offline(void)
+{
+    const char *e = getenv("SIM_IOB_OFFLINE");
+    return e && *e == '1';
+}
 
 static bool s_force;
 static bool s_forced[PANEL_OUT_COUNT];
@@ -225,6 +233,18 @@ void panel_status(panel_status_t *out)
         out->out[o] = s_force ? s_forced[o] : lamps[o];
     }
     out->force = s_force;
+    out->link_ok = !iob_offline();
+    if (!out->link_ok) {
+        for (int i = 0; i < PANEL_IN_COUNT; i++) {
+            out->closed[i] = false;
+            out->active[i] = i >= PANEL_IN_STOP;
+        }
+    }
+}
+
+void panel_link(panel_link_t *out)
+{
+    *out = (panel_link_t){.ok = !iob_offline(), .version = 0x0100, .last_error = ""};
 }
 
 esp_err_t panel_force_mode(bool on)
@@ -258,13 +278,13 @@ const char *panel_out_name(panel_out_t o)
 
 panel_io_info_t panel_in_info(panel_in_t i)
 {
-    static const panel_io_info_t t[PANEL_IN_COUNT] = {{32, 25, false}, {33, 30, false}, {26, 32, true}, {27, 37, true}};
+    static const panel_io_info_t t[PANEL_IN_COUNT] = {{0, false}, {1, false}, {2, true}, {3, true}};
     return t[i];
 }
 
 panel_io_info_t panel_out_info(panel_out_t o)
 {
-    static const panel_io_info_t t[PANEL_OUT_COUNT] = {{46, 35, false}, {47, 38, false}, {48, 34, false}, {1, 21, false}};
+    static const panel_io_info_t t[PANEL_OUT_COUNT] = {{0, false}, {1, false}, {2, false}, {3, false}};
     return t[o];
 }
 

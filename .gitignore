@@ -12,3 +12,7 @@ firmware/tools/display_test/sdkconfig.old
 
 __pycache__/
 *.pyc
+
+# STM32CubeIDE build output of the IO board (stm32/io_board)
+stm32/io_board/Debug/
+stm32/io_board/Release/

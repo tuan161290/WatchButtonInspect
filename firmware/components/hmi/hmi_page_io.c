@@ -1,10 +1,11 @@
 /*
- * IO monitor of the watch button machine: the operator panel on the module's GPIOs (header P6,
- * components/panel), not the EtherCAT remote IO of the EthercatHMI page (this machine has none;
- * user, 2026-11-27).
+ * IO monitor of the watch button machine: the operator panel on the IO board (STM32, Modbus RTU
+ * over UART1, components/panel), not the EtherCAT remote IO of the EthercatHMI page (this machine
+ * has none; user, 2026-11-27).
  *
- * Inputs: START 1, START 2, STOP, EMG STOP; the lamp shows the contact closed (pin at GND), the
- * text what it means for the machine. Outputs: the three button lamps and the vacuum solenoid.
+ * Header: whether the IO board answers. Inputs: START 1, START 2, STOP, EMG STOP; the lamp shows
+ * the contact closed (24 V on the board input), the text what it means for the machine; with the
+ * board not answering every input reads as open. Outputs: the three button lamps and the vacuum.
  *
  * Force mode, for checking the wiring of the outputs:
  *   - refused while a run is in progress, confirmed in a dialog;
@@ -30,9 +31,10 @@ static struct {
     lv_obj_t *root;
     lv_timer_t *poll;
     lv_obj_t *force_sw, *banner, *out_card;
+    lv_obj_t *link_lamp, *link_text;
     io_row_t in[PANEL_IN_COUNT];
     io_row_t out[PANEL_OUT_COUNT];
-    int8_t force_shown;
+    int8_t force_shown, link_shown;
 } s_io;
 
 /* ---- Rows ---- */
@@ -50,7 +52,7 @@ static void row_tappable(io_row_t *r, bool on)
     lv_obj_set_clickable(r->row, on);
 }
 
-static void io_row(lv_obj_t *card, io_row_t *r, const char *name, panel_io_info_t info)
+static void io_row(lv_obj_t *card, io_row_t *r, const char *name, const char *kind, panel_io_info_t info)
 {
     r->row = hmi_box(card, LV_FLEX_FLOW_ROW, 12);
     lv_obj_set_size(r->row, LV_PCT(100), ROW_H);
@@ -64,7 +66,7 @@ static void io_row(lv_obj_t *card, io_row_t *r, const char *name, panel_io_info_
     lv_obj_set_flex_grow(col, 1);
     hmi_label(col, name, HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT);
     char t[48];
-    snprintf(t, sizeof(t), "GPIO%d \xC2\xB7 P6-%d", info.gpio, info.pin);
+    snprintf(t, sizeof(t), "IO board %s%d", kind, info.ch);
     hmi_label(col, t, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
     r->state = hmi_label(r->row, "", HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT_2);
     r->shown = -1;
@@ -150,11 +152,23 @@ static void state_show(io_row_t *r, int code, bool lamp, const char *text, uint3
     lv_obj_set_style_text_color(r->state, HMI_C(color), 0);
 }
 
+static void link_show(bool ok)
+{
+    if (s_io.link_shown == (int8_t)ok) {
+        return;
+    }
+    s_io.link_shown = (int8_t)ok;
+    hmi_lamp_set(s_io.link_lamp, true, ok ? HMI_SUCCESS : HMI_CRITICAL);
+    hmi_set_text(s_io.link_text, ok ? "IO board online" : "IO board not answering");
+    lv_obj_set_style_text_color(s_io.link_text, HMI_C(ok ? HMI_TEXT_2 : HMI_CRITICAL), 0);
+}
+
 static void update(void)
 {
     panel_status_t p;
     panel_status(&p);
     force_show(p.force);
+    link_show(p.link_ok);
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
         const bool nc = panel_in_info(i).nc;
         const bool closed = p.closed[i];
@@ -194,7 +208,13 @@ void hmi_page_io_create(lv_obj_t *page)
     lv_obj_set_size(s_io.root, LV_PCT(100), LV_PCT(100));
     lv_obj_add_event_cb(s_io.root, deleted_cb, LV_EVENT_DELETE, NULL);
 
-    lv_obj_t *row = hmi_page_header(s_io.root, "IO monitor", "Module GPIO \xC2\xB7 header P6", HMI_TEXT_2);
+    lv_obj_t *row = hmi_page_header(s_io.root, "IO monitor", NULL, HMI_TEXT_2);
+    lv_obj_t *link = hmi_box(row, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_flex_align(link, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(link, 12, 0);
+    lv_obj_set_flex_grow(link, 1); /* keeps Force at the right edge */
+    s_io.link_lamp = hmi_lamp(link);
+    s_io.link_text = hmi_label(link, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_t *force = hmi_control(row, LV_SIZE_CONTENT, HMI_HEADER_H);
     lv_obj_set_style_pad_hor(force, 12, 0);
     lv_obj_set_style_pad_column(force, 10, 0);
@@ -226,16 +246,17 @@ void hmi_page_io_create(lv_obj_t *page)
         const panel_io_info_t info = panel_in_info(i);
         char name[32];
         snprintf(name, sizeof(name), "%s (%s)", panel_in_name(i), info.nc ? "NC" : "NO");
-        io_row(card, &s_io.in[i], name, info);
+        io_row(card, &s_io.in[i], name, "IN", info);
     }
     s_io.out_card = io_card(body, "Outputs", "24 V through the driver");
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-        io_row(s_io.out_card, &s_io.out[o], panel_out_name(o), panel_out_info(o));
+        io_row(s_io.out_card, &s_io.out[o], panel_out_name(o), "OUT", panel_out_info(o));
         lv_obj_add_event_cb(s_io.out[o].row, out_clicked_cb, LV_EVENT_CLICKED, (void *)(intptr_t)o);
         row_tappable(&s_io.out[o], false);
     }
 
     s_io.force_shown = -1;
+    s_io.link_shown = -1;
     update();
     s_io.poll = lv_timer_create(poll_cb, POLL_MS, NULL);
 }

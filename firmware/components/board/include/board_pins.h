@@ -1,6 +1,7 @@
 /*
  * Waveshare ESP32-P4-Module-DEV-KIT pin map, with the Waveshare 4-DSI-TOUCH-A display (or the 4.3") on its
- * 15-pin DSI connector J3 and an ADS1220 load-cell ADC on the 40-pin header P6.
+ * 15-pin DSI connector J3, an ADS1220 load-cell ADC and the UART to the IO board (STM32) on the
+ * 40-pin header P6.
  *
  * Every GPIO number used by the firmware lives here. Sources:
  *   SCH = ESP32-P4-Module-DEV-KIT.pdf p.1 (files.waveshare.com/wiki/ESP32-P4-Module-DEV-KIT/,
@@ -51,44 +52,46 @@
 #define BOARD_ADC_CS_GPIO         21
 #define BOARD_ADC_DRDY_GPIO       22
 
-/* ---- Operator panel on header P6 (components/panel; user, 2026-11-26) ----
- * Netlist of the SCH (2026-11-26): these header pins go to the module and nowhere else, except
- * GPIO32/33, which also have the pull-ups R50/R49 to 3.3 V and go to the 4-pin connector J9.
+/* ---- IO board on header P6 (components/panel, stm32/io_board; user, 2026-12-01) ----
+ * Every input and output of the machine (operator panel buttons and lamps, E-stop contact,
+ * vacuum solenoid) is on the IO board, an STM32F100C8T6 board with 14 inputs and 16 outputs. The
+ * module is the Modbus RTU master on UART1, 3.3 V TTL straight to the board's USART1 (short cable
+ * in the cabinet; RS485 would need a transceiver at each end):
+ *   P6 pin 25  GPIO32  UART1 TX  -> IO board USART1 RX (PA10)
+ *   P6 pin 30  GPIO33  UART1 RX  <- IO board USART1 TX (PA9)
+ *   GND                          -- IO board GND
+ * GPIO32/33 also have the pull-ups R50/R49 to 3.3 V and go to the 4-pin connector J9 (SCH): the
+ * idle level of a UART, and RX does not float with the board unplugged. Until 2026-12-01 the panel
+ * sat on GPIOs (START 1/2 on GPIO32/33, STOP 26, EMG 27, lamps 46/47/48, vacuum 1); GPIO1, 26, 27,
+ * 46, 47 and 48 are free now.
  * Not used: GPIO36-38 and 34/35 (strapping; 37/38 also UART0 to the USB bridge), GPIO45 (Q1 on
  * the board), GPIO53 (R52, speaker amplifier in the BSP), GPIO54 (ESP32-C6 reset in the module),
  * GPIO2-5 (JTAG pads), GPIO0 kept spare.
- *
- * The GPIOs are 3.3 V logic and can drive nothing: 24 V buttons come in through optocouplers
- * that pull the pin to GND when their LED is lit, lamps and the solenoid go out through a driver
- * (MOSFET / relay module, input active high, with its own pull-down so the outputs stay off while
- * the ESP32-P4 boots).
- *
- * Inputs, active low (pin at GND = contact closed), internal pull-ups on:
- *   P6 pin 25  GPIO32  START 1   button, NO contact (two-hand start with START 2)
- *   P6 pin 30  GPIO33  START 2   button, NO contact
- *   P6 pin 32  GPIO26  STOP      button, NC contact: a broken wire reads as STOP
- *   P6 pin 37  GPIO27  EMG STOP  NC contact (an auxiliary contact of the E-stop; the E-stop itself
- *                                must cut the drives' power or STO in hardware)
- * Outputs, active high:
- *   P6 pin 35  GPIO46  START 1 lamp
- *   P6 pin 38  GPIO47  START 2 lamp
- *   P6 pin 34  GPIO48  STOP lamp
- *   P6 pin 21  GPIO1   VACUUM solenoid
  */
-#define BOARD_IN_START1_GPIO      32
-#define BOARD_IN_START2_GPIO      33
-#define BOARD_IN_STOP_GPIO        26
-#define BOARD_IN_EMG_GPIO         27
-#define BOARD_OUT_START1_LAMP_GPIO 46
-#define BOARD_OUT_START2_LAMP_GPIO 47
-#define BOARD_OUT_STOP_LAMP_GPIO  48
-#define BOARD_OUT_VACUUM_GPIO     1
-/* Header P6 pin of each (shown on the IO monitor page) */
-#define BOARD_IN_START1_PIN       25
-#define BOARD_IN_START2_PIN       30
-#define BOARD_IN_STOP_PIN         32
-#define BOARD_IN_EMG_PIN          37
-#define BOARD_OUT_START1_LAMP_PIN 35
-#define BOARD_OUT_START2_LAMP_PIN 38
-#define BOARD_OUT_STOP_LAMP_PIN   34
-#define BOARD_OUT_VACUUM_PIN      21
+#define BOARD_IOB_UART_PORT       1    /* UART_NUM_1; UART0 belongs to the USB bridge */
+#define BOARD_IOB_TX_GPIO         32
+#define BOARD_IOB_RX_GPIO         33
+#define BOARD_IOB_TX_PIN          25   /* header P6 pin, for the IO monitor page */
+#define BOARD_IOB_RX_PIN          30
+/*
+ * Channels of the IO board (terminals INn / OUTn; our choice, 2026-12-01). An input reads 1 with
+ * 24 V on its terminal (the contact closed); an output is 1 = on. IN6 and IN8 do not exist on the
+ * board (their MCU pins are USART1).
+ *   IN0   START 1   button, NO contact (two-hand start with START 2)
+ *   IN1   START 2   button, NO contact
+ *   IN2   STOP      button, NC contact: a broken wire reads as STOP
+ *   IN3   EMG STOP  NC contact (an auxiliary contact of the E-stop; the E-stop itself must cut the
+ *                   drives' power or STO in hardware)
+ *   OUT0  START 1 lamp
+ *   OUT1  START 2 lamp
+ *   OUT2  STOP lamp
+ *   OUT3  VACUUM solenoid
+ */
+#define BOARD_IOB_IN_START1       0
+#define BOARD_IOB_IN_START2       1
+#define BOARD_IOB_IN_STOP         2
+#define BOARD_IOB_IN_EMG          3
+#define BOARD_IOB_OUT_START1_LAMP 0
+#define BOARD_IOB_OUT_START2_LAMP 1
+#define BOARD_IOB_OUT_STOP_LAMP   2
+#define BOARD_IOB_OUT_VACUUM      3

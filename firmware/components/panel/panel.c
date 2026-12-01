@@ -1,12 +1,14 @@
 /*
- * Operator panel (panel.h): buttons in, lamps and vacuum out, on GPIOs of header P6.
+ * Operator panel (panel.h): buttons in, lamps and vacuum out, on the IO board (STM32, Modbus RTU
+ * over UART1; protocol in mb_master.c).
  */
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "board_pins.h"
-#include "driver/gpio.h"
+#include "driver/uart.h"
 #include "esp_check.h"
 #include "esp_attr.h"
 #include "esp_log.h"
@@ -14,6 +16,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "inspect.h"
+#include "machine_alarm.h"
+#include "mb_master.h"
 #include "panel.h"
 #include "sdkconfig.h"
 #if CONFIG_APP_ECAT_CONSOLE
@@ -27,22 +31,22 @@ static const char *TAG = "panel";
 #define TWO_HAND_US   500000
 #define SLOW_BLINK_US 500000
 #define FAST_BLINK_US 150000
-#define TASK_STACK    3072
+#define TASK_STACK    4096
 #define TASK_PRIO     5
 
-static const gpio_num_t s_in_gpio[PANEL_IN_COUNT] = {
-    BOARD_IN_START1_GPIO, BOARD_IN_START2_GPIO, BOARD_IN_STOP_GPIO, BOARD_IN_EMG_GPIO,
+#define IOB_PORT      ((uart_port_t)BOARD_IOB_UART_PORT)
+#define IOB_ID        CONFIG_PANEL_IOB_SLAVE_ID
+#define IOB_READ_N    5 /* INPUTS, WDT_TRIPS, VERSION, FRAMES, ERRORS */
+#define IOB_RX_BUF    512
+#define ALARM_CODE    "M201"
+
+static const uint8_t s_in_ch[PANEL_IN_COUNT] = {
+    BOARD_IOB_IN_START1, BOARD_IOB_IN_START2, BOARD_IOB_IN_STOP, BOARD_IOB_IN_EMG,
 };
-/* NC contacts: open (pin pulled high) means active, so a broken wire stops the machine. */
+/* NC contacts: open (no 24 V on the input) means active, so a broken wire stops the machine. */
 static const bool s_in_nc[PANEL_IN_COUNT] = {false, false, true, true};
-static const gpio_num_t s_out_gpio[PANEL_OUT_COUNT] = {
-    BOARD_OUT_START1_LAMP_GPIO, BOARD_OUT_START2_LAMP_GPIO, BOARD_OUT_STOP_LAMP_GPIO, BOARD_OUT_VACUUM_GPIO,
-};
-static const uint8_t s_in_pin[PANEL_IN_COUNT] = {
-    BOARD_IN_START1_PIN, BOARD_IN_START2_PIN, BOARD_IN_STOP_PIN, BOARD_IN_EMG_PIN,
-};
-static const uint8_t s_out_pin[PANEL_OUT_COUNT] = {
-    BOARD_OUT_START1_LAMP_PIN, BOARD_OUT_START2_LAMP_PIN, BOARD_OUT_STOP_LAMP_PIN, BOARD_OUT_VACUUM_PIN,
+static const uint8_t s_out_ch[PANEL_OUT_COUNT] = {
+    BOARD_IOB_OUT_START1_LAMP, BOARD_IOB_OUT_START2_LAMP, BOARD_IOB_OUT_STOP_LAMP, BOARD_IOB_OUT_VACUUM,
 };
 
 static struct {
@@ -58,18 +62,130 @@ static struct {
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t s_task;
 static EXT_RAM_BSS_ATTR inspect_view_t s_v;
+static panel_link_t s_link = {.last_error = ""}; /* under s_mux; written by the panel task */
+static uint8_t s_fails;                          /* failed requests in a row (panel task) */
+static bool s_lost;                              /* M201 raised (panel task) */
+
+/* Contact closed: 24 V on the input. With the board lost every input reads as open. */
+static bool raw_closed(int i)
+{
+    return s_link.ok && ((s_link.inputs >> s_in_ch[i]) & 1);
+}
 
 static bool raw_active(int i)
 {
-    const bool low = gpio_get_level(s_in_gpio[i]) == 0;
-    return s_in_nc[i] ? !low : low;
+    const bool closed = raw_closed(i);
+    return s_in_nc[i] ? !closed : closed;
 }
 
+/* Under s_mux; reaches the board with the next request. */
 static void set_out(int o, bool on)
 {
-    if (s_p.out[o] != on) {
-        gpio_set_level(s_out_gpio[o], on);
-        s_p.out[o] = on;
+    s_p.out[o] = on;
+}
+
+/* ---- IO board link ---- */
+
+/* One FC 23 request: write OUTPUTS and WDT_MS, read INPUTS..ERRORS into regs. */
+static mbm_result_t iob_request(uint16_t outputs, uint16_t *regs)
+{
+    uint8_t req[32], rx[64];
+    const uint16_t wr[2] = {outputs, CONFIG_PANEL_IOB_WDT_MS};
+    const int n = mbm_req_rw_regs(req, IOB_ID, IOB_REG_INPUTS, IOB_READ_N, IOB_REG_OUTPUTS, 2, wr);
+    uart_flush_input(IOB_PORT);
+    if (uart_write_bytes(IOB_PORT, req, n) != n) {
+        return MBM_ERR_TIMEOUT;
+    }
+    const int64_t end = esp_timer_get_time() + CONFIG_PANEL_IOB_TIMEOUT_MS * 1000LL;
+    int len = 0;
+    for (;;) {
+        const int want = mbm_reply_len(rx, len);
+        if (len >= want) {
+            break;
+        }
+        if (want > (int)sizeof(rx)) {
+            return MBM_ERR_FRAME;
+        }
+        const int64_t left_us = end - esp_timer_get_time();
+        if (left_us <= 0) {
+            return MBM_ERR_TIMEOUT;
+        }
+        const int got = uart_read_bytes(IOB_PORT, rx + len, want - len, pdMS_TO_TICKS((left_us + 999) / 1000) + 1);
+        if (got < 0) {
+            return MBM_ERR_TIMEOUT;
+        }
+        len += got;
+    }
+    return mbm_parse_regs(rx, len, IOB_ID, 23, IOB_READ_N, regs, NULL);
+}
+
+static void lost_alarm(bool active, const char *why)
+{
+    char src[64], cause[128];
+    snprintf(src, sizeof(src), "IO board \xC2\xB7 Modbus address %d \xC2\xB7 UART1 GPIO%d/%d", IOB_ID,
+             BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO);
+    snprintf(cause, sizeof(cause), "No valid reply to %d requests in a row (%s). Every input reads as open: "
+             "emergency stop.", CONFIG_PANEL_IOB_FAIL_LIMIT, why);
+    const machine_alarm_spec_t spec = {
+        .code = ALARM_CODE,
+        .sev = MACHINE_ALARM_ERROR,
+        .title = "IO board not answering",
+        .source = src,
+        .cause = cause,
+        .remedy = "Check the IO board power and its TX, RX and GND wires to header P6 (pins 25 and 30, TX to RX). "
+                  "Then Reset and ORG. Console: 'mio'.",
+    };
+    machine_alarm_update(&spec, active);
+}
+
+/* Sends the outputs, reads the inputs; declares the board lost or back. */
+static void link_cycle(void)
+{
+    uint16_t regs[IOB_READ_N];
+    uint16_t out = 0;
+    taskENTER_CRITICAL(&s_mux);
+    for (int o = 0; o < PANEL_OUT_COUNT; o++) {
+        out |= s_p.out[o] ? (uint16_t)(1u << s_out_ch[o]) : 0;
+    }
+    taskEXIT_CRITICAL(&s_mux);
+    const mbm_result_t r = iob_request(out, regs);
+    if (r == MBM_OK) {
+        s_fails = 0;
+    } else if (s_fails < UINT8_MAX) {
+        s_fails++;
+    }
+    const bool lost = s_fails >= CONFIG_PANEL_IOB_FAIL_LIMIT;
+    taskENTER_CRITICAL(&s_mux);
+    s_link.requests++;
+    s_link.outputs = out;
+    if (r == MBM_OK) {
+        s_link.inputs = regs[0];
+        s_link.wdt_trips = regs[1];
+        s_link.version = regs[2];
+        s_link.frames = regs[3];
+        s_link.errors = regs[4];
+        s_link.ok = true;
+    } else {
+        s_link.failures++;
+        s_link.last_error = mbm_result_text(r);
+        if (lost) {
+            s_link.ok = false;
+        }
+    }
+    if (lost && !s_lost) {
+        s_link.losses++;
+    }
+    taskEXIT_CRITICAL(&s_mux);
+    if (lost != s_lost) {
+        static const char *why = ""; /* failure that lost the board, kept for the cleared alarm */
+        s_lost = lost;
+        if (lost) {
+            why = mbm_result_text(r);
+            ESP_LOGE(TAG, "IO board not answering (%s): every input reads as open, emergency stop", why);
+        } else {
+            ESP_LOGI(TAG, "IO board answers again");
+        }
+        lost_alarm(lost, why);
     }
 }
 
@@ -118,7 +234,7 @@ static void two_hand(void)
         return;
     }
     if (s_p.active[PANEL_IN_STOP] || s_p.active[PANEL_IN_EMG]) {
-        ESP_LOGW(TAG, "start refused: STOP or EMG STOP is open");
+        ESP_LOGW(TAG, "start refused: STOP or EMG STOP is open%s", s_link.ok ? "" : " (IO board not answering)");
         return;
     }
     if (s_p.force) {
@@ -169,22 +285,34 @@ static void outputs(int64_t now)
 static void panel_task(void *arg)
 {
     (void)arg;
-    /* Start from the inputs as they are: an open E-stop at power-up is an emergency at once. */
+    /* Give the board a few requests to answer, then start from the inputs as they are: an open
+     * E-stop (or no board) at power-up is an emergency at once. */
+    for (int k = 0; k < CONFIG_PANEL_IOB_FAIL_LIMIT && !s_link.ok; k++) {
+        link_cycle();
+        if (!s_link.ok) {
+            vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+        }
+    }
+    if (s_link.ok) {
+        ESP_LOGI(TAG, "IO board firmware %u.%02u answers", s_link.version >> 8, s_link.version & 0xFF);
+    }
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
         s_p.active[i] = raw_active(i);
     }
     s_p.armed = !s_p.active[PANEL_IN_START1] && !s_p.active[PANEL_IN_START2];
     inspect_emergency(s_p.active[PANEL_IN_EMG]);
-    if (s_p.active[PANEL_IN_EMG] || s_p.active[PANEL_IN_STOP]) {
+    if (s_link.ok && (s_p.active[PANEL_IN_EMG] || s_p.active[PANEL_IN_STOP])) {
         const char *what = s_p.active[PANEL_IN_EMG] && s_p.active[PANEL_IN_STOP] ? "EMG STOP and STOP"
                            : s_p.active[PANEL_IN_EMG]                            ? "EMG STOP"
                                                                                  : "STOP";
-        ESP_LOGW(TAG, "%s open at start-up (NC contacts: not wired reads as open; on the bench link GPIO%d and "
-                 "GPIO%d to GND)", what, BOARD_IN_STOP_GPIO, BOARD_IN_EMG_GPIO);
+        ESP_LOGW(TAG, "%s open at start-up (NC contacts: not wired reads as open; on the bench wire 24 V to IN%d "
+                 "and IN%d of the IO board)", what, BOARD_IOB_IN_STOP, BOARD_IOB_IN_EMG);
     }
     TickType_t wake = xTaskGetTickCount();
     for (;;) {
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(POLL_MS));
+        outputs(esp_timer_get_time()); /* the lamps and vacuum as the machine wants them now ... */
+        link_cycle();                  /* ... go out with this request, which brings the inputs */
         for (int i = 0; i < PANEL_IN_COUNT; i++) {
             const bool raw = raw_active(i);
             if (raw == s_p.active[i]) {
@@ -196,7 +324,6 @@ static void panel_task(void *arg)
             }
         }
         two_hand();
-        outputs(esp_timer_get_time());
     }
 }
 
@@ -208,10 +335,18 @@ void panel_status(panel_status_t *out)
     memcpy(out->active, s_p.active, sizeof(out->active));
     memcpy(out->out, s_p.out, sizeof(out->out));
     out->force = s_p.force;
+    out->link_ok = s_link.ok;
     taskEXIT_CRITICAL(&s_mux);
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
         out->closed[i] = s_in_nc[i] ? !out->active[i] : out->active[i];
     }
+}
+
+void panel_link(panel_link_t *out)
+{
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_link;
+    taskEXIT_CRITICAL(&s_mux);
 }
 
 esp_err_t panel_force_mode(bool on)
@@ -251,14 +386,12 @@ esp_err_t panel_force_set(panel_out_t o, bool on)
 
 panel_io_info_t panel_in_info(panel_in_t i)
 {
-    return i < PANEL_IN_COUNT ? (panel_io_info_t){.gpio = s_in_gpio[i], .pin = s_in_pin[i], .nc = s_in_nc[i]}
-                              : (panel_io_info_t){.gpio = -1};
+    return i < PANEL_IN_COUNT ? (panel_io_info_t){.ch = s_in_ch[i], .nc = s_in_nc[i]} : (panel_io_info_t){.ch = -1};
 }
 
 panel_io_info_t panel_out_info(panel_out_t o)
 {
-    return o < PANEL_OUT_COUNT ? (panel_io_info_t){.gpio = s_out_gpio[o], .pin = s_out_pin[o]}
-                               : (panel_io_info_t){.gpio = -1};
+    return o < PANEL_OUT_COUNT ? (panel_io_info_t){.ch = s_out_ch[o]} : (panel_io_info_t){.ch = -1};
 }
 
 void panel_lamp_test(unsigned ms)
@@ -301,15 +434,33 @@ static int cmd_mio(int argc, char **argv)
         return 1;
     }
     panel_status_t p;
+    panel_link_t l;
     panel_status(&p);
+    panel_link(&l);
+    printf("IO board: %s, Modbus address %d, UART1 TX GPIO%d RX GPIO%d, %d baud\n",
+           l.ok ? "answering" : "NOT ANSWERING", IOB_ID, BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO, CONFIG_PANEL_IOB_BAUD);
+    printf("  this side: %" PRIu32 " requests, %" PRIu32 " failed%s%s%s, lost %" PRIu32 " times\n", l.requests,
+           l.failures, *l.last_error ? " (last: " : "", l.last_error, *l.last_error ? ")" : "", l.losses);
+    if (l.version) {
+        printf("  board: firmware %u.%02u, %u requests received, %u dropped, watchdog tripped %u times\n",
+               l.version >> 8, l.version & 0xFF, l.frames, l.errors, l.wdt_trips);
+    }
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
-        printf("  in  GPIO%-2d %-9s %s (pin %s)\n", s_in_gpio[i], panel_in_name(i),
-               p.active[i] ? (s_in_nc[i] ? "OPEN" : "pressed") : (s_in_nc[i] ? "closed" : "-"),
-               gpio_get_level(s_in_gpio[i]) ? "high" : "low");
+        printf("  in  IN%-2d  %-12s %s\n", s_in_ch[i], panel_in_name(i),
+               p.active[i] ? (s_in_nc[i] ? "OPEN" : "pressed") : (s_in_nc[i] ? "closed" : "-"));
     }
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-        printf("  out GPIO%-2d %-12s %s\n", s_out_gpio[o], panel_out_name(o), p.out[o] ? "ON" : "off");
+        printf("  out OUT%-2d %-12s %s\n", s_out_ch[o], panel_out_name(o), p.out[o] ? "ON" : "off");
     }
+    printf("  all inputs  IN15..0:  ");
+    for (int b = IOB_BITS - 1; b >= 0; b--) {
+        printf("%d%s", (l.inputs >> b) & 1, b % 4 == 0 && b ? " " : "");
+    }
+    printf("%s\n  all outputs OUT15..0: ", l.ok ? "" : " (old)");
+    for (int b = IOB_BITS - 1; b >= 0; b--) {
+        printf("%d%s", (l.outputs >> b) & 1, b % 4 == 0 && b ? " " : "");
+    }
+    printf("\n");
     return 0;
 }
 
@@ -317,8 +468,8 @@ static void console_register(void)
 {
     static const esp_console_cmd_t cmd = {
         .command = "mio",
-        .help = "Machine IO (operator panel): buttons and outputs; 'mio lamps 5' lights every lamp 5 s; "
-                "'mio vac on|off'",
+        .help = "Machine IO (operator panel on the IO board): link, buttons and outputs; 'mio lamps 5' lights "
+                "every lamp 5 s; 'mio vac on|off'",
         .func = cmd_mio,
     };
     (void)esp_console_cmd_register(&cmd);
@@ -328,29 +479,31 @@ static void console_register(void)
 esp_err_t panel_start(void)
 {
     ESP_RETURN_ON_FALSE(s_task == NULL, ESP_ERR_INVALID_STATE, TAG, "already started");
-    uint64_t out_mask = 0, in_mask = 0;
-    for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-        gpio_set_level(s_out_gpio[o], 0); /* off from the moment the pin becomes an output */
-        out_mask |= 1ULL << s_out_gpio[o];
-    }
-    for (int i = 0; i < PANEL_IN_COUNT; i++) {
-        in_mask |= 1ULL << s_in_gpio[i];
-    }
-    const gpio_config_t out = {.pin_bit_mask = out_mask, .mode = GPIO_MODE_OUTPUT};
-    ESP_RETURN_ON_ERROR(gpio_config(&out), TAG, "outputs");
-    const gpio_config_t in = {.pin_bit_mask = in_mask, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
-    ESP_RETURN_ON_ERROR(gpio_config(&in), TAG, "inputs");
-    for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-        gpio_set_level(s_out_gpio[o], 0);
-    }
+    const uart_config_t cfg = {
+        .baud_rate = CONFIG_PANEL_IOB_BAUD,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+    ESP_RETURN_ON_ERROR(uart_driver_install(IOB_PORT, IOB_RX_BUF, 0, 0, NULL, 0), TAG, "UART driver");
+    ESP_RETURN_ON_ERROR(uart_param_config(IOB_PORT, &cfg), TAG, "UART config");
+    ESP_RETURN_ON_ERROR(uart_set_pin(IOB_PORT, BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO, UART_PIN_NO_CHANGE,
+                                     UART_PIN_NO_CHANGE), TAG, "UART pins");
+    /* Hand received bytes over after 2 idle character times, not the default 10: the reply is
+     * read about 0.2 ms after its last byte. */
+    ESP_RETURN_ON_ERROR(uart_set_rx_timeout(IOB_PORT, 2), TAG, "UART rx timeout");
     if (xTaskCreatePinnedToCore(panel_task, "panel", TASK_STACK, NULL, TASK_PRIO, &s_task, 0) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
 #if CONFIG_APP_ECAT_CONSOLE
     console_register();
 #endif
-    ESP_LOGI(TAG, "inputs START1 GPIO%d, START2 GPIO%d, STOP GPIO%d (NC), EMG GPIO%d (NC); outputs lamps GPIO%d/%d/%d, "
-             "vacuum GPIO%d", BOARD_IN_START1_GPIO, BOARD_IN_START2_GPIO, BOARD_IN_STOP_GPIO, BOARD_IN_EMG_GPIO,
-             BOARD_OUT_START1_LAMP_GPIO, BOARD_OUT_START2_LAMP_GPIO, BOARD_OUT_STOP_LAMP_GPIO, BOARD_OUT_VACUUM_GPIO);
+    ESP_LOGI(TAG, "IO board: Modbus address %d on UART1 (TX GPIO%d, RX GPIO%d, %d baud); START1 IN%d, START2 IN%d, "
+             "STOP IN%d (NC), EMG IN%d (NC); lamps OUT%d/%d/%d, vacuum OUT%d", IOB_ID, BOARD_IOB_TX_GPIO,
+             BOARD_IOB_RX_GPIO, CONFIG_PANEL_IOB_BAUD, BOARD_IOB_IN_START1, BOARD_IOB_IN_START2, BOARD_IOB_IN_STOP,
+             BOARD_IOB_IN_EMG, BOARD_IOB_OUT_START1_LAMP, BOARD_IOB_OUT_START2_LAMP, BOARD_IOB_OUT_STOP_LAMP,
+             BOARD_IOB_OUT_VACUUM);
     return ESP_OK;
 }

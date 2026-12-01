@@ -1,0 +1,38 @@
+menu "Machine IO board (panel)"
+
+    config PANEL_IOB_BAUD
+        int "UART baud rate"
+        default 115200
+        help
+            Must match the IO board firmware (stm32/io_board, MX_USART1_UART_Init): 8 data bits,
+            no parity, 1 stop bit.
+
+    config PANEL_IOB_SLAVE_ID
+        int "Modbus address of the IO board"
+        range 1 247
+        default 1
+
+    config PANEL_IOB_TIMEOUT_MS
+        int "Reply timeout (ms)"
+        range 5 200
+        default 20
+        help
+            One request and its reply take about 3 ms at 115200 baud.
+
+    config PANEL_IOB_FAIL_LIMIT
+        int "Failed requests in a row before the IO board counts as lost"
+        range 1 20
+        default 3
+        help
+            Requests go every 10 ms. Lost, the machine treats it as the emergency stop (every
+            input reads as open) and raises alarm M201.
+
+    config PANEL_IOB_WDT_MS
+        int "IO board watchdog (ms)"
+        range 0 10000
+        default 200
+        help
+            Written to the board with every request: when no request reaches it for this long,
+            the board switches all its outputs off (lamps, vacuum). 0 switches the watchdog off.
+
+endmenu
