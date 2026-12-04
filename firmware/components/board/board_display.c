@@ -218,7 +218,11 @@ esp_err_t board_lcd_init(board_lcd_panel_t panel, board_lcd_t *out)
         .dpi_clock_freq_mhz = DPI_CLOCK_MHZ,
         .in_color_format = LCD_COLOR_FMT_RGB565,  /* frame buffer */
         .out_color_format = LCD_COLOR_FMT_RGB565, /* COLMOD 0x55, sent by the driver for 16 bpp */
+#if CONFIG_BOARD_LCD_DOUBLE_FB
+        .num_fbs = 2, /* components/hmi/hmi_flip.c */
+#else
         .num_fbs = 1,
+#endif
         .video_timing = {
             .h_size = BOARD_LCD_NATIVE_H_RES,
             .v_size = BOARD_LCD_NATIVE_V_RES,
@@ -291,11 +295,14 @@ esp_err_t board_touch_init(esp_lcd_touch_handle_t *out)
     io_cfg.scl_speed_hz = TOUCH_I2C_HZ;
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(i2c, &io_cfg, &io), TAG, "touch io");
 
-#if CONFIG_BOARD_LCD_4_INCH_A
     /*
-     * The 4" glass's GT911 reports landscape 800 x 480 already, the right way up for the 90 deg turn.
-     * Measured 2026-11-26 by tapping the corners of the upright landscape picture: top left 31,30;
-     * top right 771,27; bottom right 765,465; bottom left 35,448 (raw). 270 deg: both mirrored.
+     * Both glasses' GT911 report landscape 800 x 480 already, the right way up for the 90 deg turn.
+     * 4": measured 2026-11-26 by tapping the corners of the upright landscape picture: top left
+     * 31,30; top right 771,27; bottom right 765,465; bottom left 35,448 (raw).
+     * 4.3" (GT911 ID "911", config version 65): taken as panel coordinates (480 x 800) before
+     * 2026-12-01, which put taps off the screen (y up to 720). Measured 2026-12-01 with this
+     * mapping: top left 30,22; top right 779,22; bottom right 769,461; bottom left 41,440.
+     * 270 deg: both mirrored.
      */
     const esp_lcd_touch_config_t cfg = {
         .x_max = BOARD_LCD_NATIVE_V_RES,
@@ -310,29 +317,6 @@ esp_err_t board_touch_init(esp_lcd_touch_handle_t *out)
         },
         .driver_data = &gt911,
     };
-#else
-    /*
-     * The 4.3" GT911 is taken to report panel coordinates (480 x 800; UNVERIFIED on that glass).
-     * esp_lcd_touch mirrors, then swaps, in
-     * software; this matches the PPA rotation of esp_lvgl_port (lvgl_port_rotate_area):
-     *   90 deg:  x = 800 - y_panel, y = x_panel   (mirror Y, swap)
-     *   270 deg: x = y_panel, y = 480 - x_panel   (mirror X, swap)
-     *   180 deg: x = 480 - x_panel, y = 800 - y_panel
-     */
-    const esp_lcd_touch_config_t cfg = {
-        .x_max = BOARD_LCD_NATIVE_H_RES,
-        .y_max = BOARD_LCD_NATIVE_V_RES,
-        .rst_gpio_num = GPIO_NUM_NC,
-        .int_gpio_num = GPIO_NUM_NC,
-        .levels = {.reset = 0, .interrupt = 0},
-        .flags = {
-            .swap_xy = BOARD_LCD_ROTATION_DEG == 90 || BOARD_LCD_ROTATION_DEG == 270,
-            .mirror_x = BOARD_LCD_ROTATION_DEG == 180 || BOARD_LCD_ROTATION_DEG == 270,
-            .mirror_y = BOARD_LCD_ROTATION_DEG == 90 || BOARD_LCD_ROTATION_DEG == 180,
-        },
-        .driver_data = &gt911,
-    };
-#endif
     esp_err_t ret = esp_lcd_touch_new_i2c_gt911(io, &cfg, out);
     if (ret != ESP_OK) {
         esp_lcd_panel_io_del(io);

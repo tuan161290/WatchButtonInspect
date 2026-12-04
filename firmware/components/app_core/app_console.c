@@ -80,6 +80,13 @@ static int cmd_cpu(int argc, char **argv)
         }
         printf("CPU core 0 %3u %%, core 1 %3u %%; LVGL %2u frames/s (0 = nothing changed on the screen)\n",
                c.load[0], c.load[1], c.fps);
+        hmi_flip_stats_t f;
+        if (hmi_flip_stats(&f) && f.frames) {
+            printf("  swap: %u frames, wait avg %.1f max %.1f ms, copy avg %.1f max %.1f ms, %u areas copied "
+                   "(%u kpx), %u skipped\n", (unsigned)f.frames, f.wait_us_avg / 1000.0, f.wait_us_max / 1000.0,
+                   f.sync_us_avg / 1000.0, f.sync_us_max / 1000.0, (unsigned)f.copied, (unsigned)f.copied_kpx,
+                   (unsigned)f.skipped);
+        }
     }
     return 0;
 }

@@ -126,6 +126,18 @@ bool hmi_cpu_get(hmi_cpu_t *out);
  *  window. Any task. */
 uint32_t hmi_cpu_refr_max_us(void);
 
+/** Frame buffer swap (hmi_flip.c) since the last call; the call starts a new window. */
+typedef struct {
+    uint32_t frames;
+    uint32_t wait_us_avg, wait_us_max; /*!< Waiting for the frame boundary before drawing */
+    uint32_t sync_us_avg, sync_us_max; /*!< Copying the last frame's changes into the hidden buffer */
+    uint32_t copied, skipped;          /*!< Areas copied / not copied (redrawn anyway) */
+    uint32_t copied_kpx;               /*!< Pixels copied, thousands */
+} hmi_flip_stats_t;
+
+/** @return false without CONFIG_BOARD_LCD_DOUBLE_FB. Any task. */
+bool hmi_flip_stats(hmi_flip_stats_t *out);
+
 /** Print the last touches (point, down/up, text of the widget hit) on the console. */
 void hmi_touchlog_print(void);
 

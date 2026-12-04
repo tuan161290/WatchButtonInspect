@@ -33,6 +33,15 @@ menu "Board: Waveshare ESP32-P4-Module-DEV-KIT + 4/4.3-DSI-TOUCH-A"
         default 270 if BOARD_LCD_ROTATION_270
         default 90
 
+    config BOARD_LCD_DOUBLE_FB
+        bool "Two frame buffers, swapped at the frame boundary (no tearing)"
+        default y
+        help
+            The HMI draws into the frame buffer that is not on screen and swaps them between two
+            scanned frames (components/hmi/hmi_flip.c). Costs a second 750 KB frame buffer in
+            PSRAM. Off: one frame buffer, written while it is scanned, so moving pictures can show
+            a tear line.
+
     config BOARD_LCD_DSI_LANE_MBPS
         int "MIPI-DSI lane bit rate (Mbps)"
         range 400 1500

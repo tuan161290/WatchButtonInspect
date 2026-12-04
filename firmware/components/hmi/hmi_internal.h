@@ -401,6 +401,13 @@ esp_err_t hmi_display_light(void);
 /** Frame buffer of `panel` for the console command 'screenshot' (hmi_screenshot.c). */
 void hmi_screenshot_init(esp_lcd_panel_handle_t panel);
 
+#if CONFIG_BOARD_LCD_DOUBLE_FB
+/** Tear-free flush on two frame buffers (hmi_flip.c); call with the LVGL lock held. */
+esp_err_t hmi_flip_start(lv_display_t *disp, esp_lcd_panel_handle_t panel);
+/** The frame buffer on screen (or about to be, at the next frame boundary). */
+const void *hmi_flip_front(void);
+#endif
+
 /** Start measuring CPU load and frames of `disp` (hmi_cpu.c); LVGL lock held. */
 void hmi_cpu_start(lv_display_t *disp);
 

@@ -38,7 +38,7 @@ W, H = 800, 480
 
 # Firmware HMI files that need the real board (display start, frame buffer, touch log, PSRAM heap):
 # sim_main.c and sim_fake.c stand in for what the pages use from them.
-HMI_SKIP = {"hmi.c", "hmi_cpu.c", "hmi_screenshot.c", "hmi_touchlog.c", "hmi_lv_mem.c"}
+HMI_SKIP = {"hmi.c", "hmi_cpu.c", "hmi_flip.c", "hmi_screenshot.c", "hmi_touchlog.c", "hmi_lv_mem.c"}
 
 # Machine code that runs unchanged in the simulator (catalog, topology rules, parameters, alarms).
 REAL = [os.path.join(FW, "components", c) for c in (

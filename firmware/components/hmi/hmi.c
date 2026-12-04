@@ -4,10 +4,12 @@
  * LVGL runs in the esp_lvgl_port task pinned to core 0 with one software draw unit, so nothing
  * of the HMI runs on core 1 (EthercatHMI CLAUDE.md, architecture rules).
  *
- * The 4.3" panel is portrait (480 x 800) and the HMI landscape (800 x 480): LVGL renders strips of
- * 800 x DRAW_BUF_LINES into internal RAM, the PPA turns each strip into a second buffer
- * (esp_lvgl_port, CONFIG_LVGL_PORT_ENABLE_PPA), and DMA2D copies that into the DPI frame buffer in
- * PSRAM. The touch points are turned by the board component.
+ * The panel is portrait (480 x 800) and the HMI landscape (800 x 480): LVGL renders strips of
+ * 800 x DRAW_BUF_LINES into internal RAM and the PPA turns each strip into a DPI frame buffer in
+ * PSRAM. With CONFIG_BOARD_LCD_DOUBLE_FB (default) hmi_flip.c does it into the buffer that is not
+ * on screen and swaps the two at the frame boundary (no tearing); without it esp_lvgl_port turns
+ * the strip into its own buffer (CONFIG_LVGL_PORT_ENABLE_PPA) and the CPU copies that into the one
+ * frame buffer. The touch points are turned by the board component.
  */
 
 #include <stdatomic.h>
@@ -121,7 +123,13 @@ esp_err_t hmi_start(const hmi_config_t *cfg)
                                   : BOARD_LCD_ROTATION_DEG == 180 ? LV_DISPLAY_ROTATION_180
                                   : BOARD_LCD_ROTATION_DEG == 270 ? LV_DISPLAY_ROTATION_270
                                                                   : LV_DISPLAY_ROTATION_0);
+#if CONFIG_BOARD_LCD_DOUBLE_FB
+    const esp_err_t flip = hmi_flip_start(disp, lcd.panel); /* replaces the port's flush */
+#endif
     lvgl_port_unlock();
+#if CONFIG_BOARD_LCD_DOUBLE_FB
+    ESP_RETURN_ON_ERROR(flip, TAG, "frame buffer swap");
+#endif
     ESP_RETURN_ON_FALSE(lv_display_get_horizontal_resolution(disp) == BOARD_LCD_H_RES, ESP_FAIL, TAG,
                         "display turned to %d x %d, expected %d x %d", (int)lv_display_get_horizontal_resolution(disp),
                         (int)lv_display_get_vertical_resolution(disp), BOARD_LCD_H_RES, BOARD_LCD_V_RES);
