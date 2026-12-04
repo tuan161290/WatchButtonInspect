@@ -11,7 +11,7 @@
  *
  * Checked on every tick, whatever the scenario:
  *   - X and A never move while Impact is away from the safe position;
- *   - Impact never goes past the taught End of the point.
+ *   - Impact never goes past End of the point (stroke_mm past Start).
  */
 
 #include <math.h>
@@ -306,6 +306,7 @@ static bool at_load(void)
 }
 
 static bool in_press(void) { return g_seq.st.state == INSPECT_ST_PRESS; }
+static bool in_check2(void) { return g_seq.st.state == INSPECT_ST_CHECK && g_seq.leg == 1; }
 static bool in_move_xa(void) { return g_seq.st.state == INSPECT_ST_MOVE_XA; }
 static bool in_approach(void) { return g_seq.st.state == INSPECT_ST_APPROACH; }
 
@@ -316,7 +317,8 @@ static int add_button(int b)
     const int32_t pos[3] = {g_btn[b].x, g_btn[b].a, (int32_t)g_btn[b].surface};
     const int i = inspect_recipe_add(&g_r, -1, NULL, pos);
     if (i >= 0) {
-        g_r.pt[i].end = (int32_t)g_btn[b].surface + 500;
+        g_r.pt[i].press.stroke_mm = 0.5f;
+        g_r.pt[i].press.stop = 0;
     }
     return i;
 }
@@ -363,7 +365,7 @@ static void setup(void)
 
 static double point_limit(int i)
 {
-    return g_r.pt[i].end + 1; /* rounding of the simulated position */
+    return g_r.pt[i].pos[INSPECT_AX_IMPACT] + g_r.pt[i].press.stroke_mm * UPM + 1; /* rounding of the simulated position */
 }
 
 static double standby_of(int i)
@@ -403,12 +405,23 @@ static void test_recipe_edit(void)
     inspect_recipe_init(&r, "T");
     check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "an empty recipe may not run");
     inspect_recipe_add(&r, -1, NULL, p0);
-    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "a new point may not run before End is taught");
-    r.pt[0].end = p0[2] + 400;
-    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL, "one point with Start and End may run");
-    r.pt[0].end = p0[2] - 400;
-    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "End behind Start is refused");
-    r.pt[0].end = p0[2] + 400;
+    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL, "one point with Start may run (limits not set)");
+    r.pt[0].press.stroke_mm = 0;
+    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "a press distance of 0 is refused");
+    r.pt[0].press.stroke_mm = 0.3f;
+    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "a check position past the press distance is refused");
+    r.pt[0].press.stroke_mm = 0.4f;
+    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL, "a check position at End is fine");
+    r.pt[0].press.chk[1].at_mm = 0;
+    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "check positions that do not rise are refused");
+    r.pt[0].press.chk[1] = (inspect_check_t){.at_mm = 0.2f, .min_gf = 100, .max_gf = 90};
+    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "Max below Min is refused");
+    r.pt[0].press.chk[1].max_gf = r.pt[0].press.limit_gf;
+    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "Max not below the limit force is refused");
+    r.pt[0].press.chk[1].max_gf = 200;
+    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL && inspect_recipe_add(&r, -1, NULL, p0) == 1 &&
+          r.pt[1].press.chk[1].at_mm == 0.2f && !inspect_check_set(&r.pt[1].press.chk[1]) && inspect_recipe_remove(&r, 1),
+          "a new point copies the check positions, not the limits");
     r.pt[0].press.limit_gf = r.pt[0].press.contact_gf;
     check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "limit force not above the contact force is refused");
     r.pt[0].enabled = 0;
@@ -533,21 +546,144 @@ static void test_trace_click(void)
     g_noise_gf = 0;
 }
 
+/* 600 gf/mm from Start: 0, 120 and 240 gf at 0, 0.2 and 0.4 mm. */
+static void limits(int i, float lo2, float hi2)
+{
+    inspect_press_t *q = &g_r.pt[i].press;
+    q->chk[0] = (inspect_check_t){.at_mm = 0.0f, .min_gf = 0, .max_gf = 10};
+    q->chk[1] = (inspect_check_t){.at_mm = 0.2f, .min_gf = 110, .max_gf = 130};
+    q->chk[2] = (inspect_check_t){.at_mm = 0.4f, .min_gf = lo2, .max_gf = hi2};
+}
+
+static bool forces_ok(const inspect_result_t *r, double tol)
+{
+    return r->chk_have == 7 && fabs(r->chk_gf[0]) < tol && fabs(r->chk_gf[1] - 120) < tol && fabs(r->chk_gf[2] - 240) < tol;
+}
+
+static uint32_t g_t_check;
+static bool count_check(void)
+{
+    g_t_check += g_seq.st.state == INSPECT_ST_CHECK ? STEP_MS : 0;
+    return false;
+}
+
+static void test_checks(void)
+{
+    const inspect_result_t *res = g_seq.st.res;
+    const int n = g_r.n_points;
+    printf("Force at three positions, one move\n");
+    for (int i = 0; i < n; i++) {
+        limits(i, 230, 250);
+    }
+    g_noise_gf = 0.5;
+    uint32_t ok = g_seq.st.n_ok;
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(120000, NULL) && g_seq.st.done, "cycle ends");
+    printf("    %.2f  %.2f  %.2f gf\n", (double)res[0].chk_gf[0], (double)res[0].chk_gf[1], (double)res[0].chk_gf[2]);
+    bool all = true;
+    for (int i = 0; i < n; i++) {
+        all = all && forces_ok(&res[i], 1.5) && res[i].verdict == INSPECT_V_OK && res[i].chk_bad == 0;
+    }
+    check(all, "0, 120 and 240 gf within 1.5 gf at every point, all OK");
+    check(g_seq.st.verdict == INSPECT_V_OK && g_seq.st.n_ok == ok + 1, "cycle OK and counted");
+
+    printf("One position out of range\n");
+    limits(1, 250, 260);
+    uint32_t ng = g_seq.st.n_ng;
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(120000, NULL) && g_seq.st.done, "cycle ends");
+    check(res[1].verdict == INSPECT_V_NG && res[1].chk_bad == 4 && res[0].verdict == INSPECT_V_OK,
+          "point 2 NG at position 3 (below Min), point 1 OK");
+    check(res[n - 1].verdict == INSPECT_V_OK && g_seq.st.verdict == INSPECT_V_NG && g_seq.st.n_ng == ng + 1,
+          "the points after it were still measured, cycle NG");
+    limits(1, 200, 235);
+    check(start(INSPECT_RUN_CYCLE, 1, false) == INSPECT_ERR_NONE && run(60000, NULL) && res[1].chk_bad == 4 &&
+          g_seq.st.n_ng == ng + 1, "above Max: NG too; a point run alone is not counted");
+    limits(1, 0, 250);
+    check(start(INSPECT_RUN_CYCLE, 1, false) == INSPECT_ERR_NONE && run(60000, NULL) && res[1].verdict == INSPECT_V_OK,
+          "Min 0 is no lower limit");
+    limits(1, 0, 0);
+    check(start(INSPECT_RUN_CYCLE, 1, false) == INSPECT_ERR_NONE && run(60000, NULL) && res[1].verdict == INSPECT_V_MEASURED &&
+          g_seq.st.verdict == INSPECT_V_MEASURED && forces_ok(&res[1], 1.5), "limits not set: measured, not judged OK");
+    limits(1, 230, 250);
+
+    printf("The positions count from the taught Start, not from the contact\n");
+    g_btn[0].surface += 100;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
+          fabs(res[0].chk_gf[1] - 60) < 1.5 && fabs(res[0].chk_gf[2] - 180) < 1.5 && res[0].chk_bad == 6,
+          "watch 0.1 mm deeper: 60 gf less at 0.2 and 0.4 mm, NG");
+    g_btn[0].surface -= 100;
+
+    printf("Stop at each position\n");
+    for (int i = 0; i < n; i++) {
+        g_r.pt[i].press.stop = 1;
+        g_r.pt[i].press.stop_ms = 200;
+    }
+    g_t_check = 0;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, count_check) && g_seq.st.done &&
+          forces_ok(&res[0], 1.0) && res[0].verdict == INSPECT_V_OK, "0, 120 and 240 gf within 1 gf, OK");
+    check(g_t_check >= 3 * 220 && g_t_check < 3 * 235, "stood 200 ms + 20 ms reading three times");
+    check(fabs(res[0].chk_mm[2] - 0.4) < 0.002 && fabs(res[0].peak_gf - 300) < 3 && fabs(res[0].travel_mm - 0.492) < 0.004 &&
+          g_impact_max < point_limit(0) && g_impact_max > point_limit(0) - 3, "then pressed on to End (300 gf)");
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(200000, NULL) && g_seq.st.done &&
+          g_seq.st.verdict == INSPECT_V_OK && !g_xa_moved_unsafe && at_load(), "whole cycle with stops OK");
+    g_r.pt[0].press.stroke_mm = 0.4f;
+    g_r.pt[0].press.stop_ms = 0;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
+          forces_ok(&res[0], 1.0), "last position at End, no delay");
+    g_r.pt[0].press.stop = 0;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
+          forces_ok(&res[0], 2.0), "the same in one move");
+    const float approach = g_m.approach_mm;
+    g_m.approach_mm = 0;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
+          forces_ok(&res[0], 2.0), "standby on Start itself (approach 0)");
+    g_r.pt[0].press.stop = 1;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
+          forces_ok(&res[0], 1.0), "and with stops");
+    g_m.approach_mm = approach;
+
+    printf("Force limit and stop while standing at a position\n");
+    g_r.pt[0].press.stop_ms = 1000;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_check2), "standing at position 2");
+    const double off = g_force_offset;
+    g_force_offset += 600;
+    check(run(60000, NULL) && g_seq.st.error == INSPECT_ERR_OVERLOAD, "overload seen while standing");
+    g_force_offset = off;
+    reset();
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_check2), "standing again");
+    inspect_seq_stop(&g_seq);
+    check(run(60000, NULL) && g_seq.st.error == INSPECT_ERR_NONE && !g_seq.st.done && g_seq.st.verdict == INSPECT_V_NONE &&
+          impact_at(g_m.safe_impact), "stopped by the operator: no verdict, Impact at safe");
+
+    printf("No sample stream: the filtered force is used\n");
+    inspect_seq_set_trace(&g_seq, NULL, 0);
+    g_r.pt[0].press.stop = 0;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
+          forces_ok(&res[0], 2.0), "three forces without a trace");
+    inspect_seq_set_trace(&g_seq, g_trace, sizeof(g_trace) / sizeof(g_trace[0]));
+
+    g_noise_gf = 0;
+    for (int i = 0; i < n; i++) {
+        inspect_press_t *q = &g_r.pt[i].press;
+        q->stroke_mm = 0.5f;
+        q->stop = 0;
+        for (int k = 0; k < INSPECT_CHECKS; k++) {
+            q->chk[k].min_gf = q->chk[k].max_gf = 0;
+        }
+    }
+}
+
 static void test_no_part(void)
 {
     printf("No watch loaded\n");
     g_btn[0].present = false;
-    const uint32_t cycles = g_seq.st.cycles;
-    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE, "cycle starts");
-    check(run(60000, NULL) && g_seq.st.state == INSPECT_ST_ERROR && g_seq.st.error == INSPECT_ERR_NO_CONTACT,
-          "stops with 'button not found'");
-    check(g_seq.st.res[0].status == INSPECT_RES_FAILED && g_seq.st.cycles == cycles,
-          "point 1 marked failed, cycle not counted");
-    check(impact_at(g_m.safe_impact), "Impact went back to safe");
-    check(g_impact_max < point_limit(0), "Impact went no further than End");
-    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_BUSY, "no new start before reset");
-    reset();
-    check(g_seq.st.state == INSPECT_ST_IDLE && g_seq.st.error == INSPECT_ERR_NONE, "reset returns to idle");
+    const uint32_t ng = g_seq.st.n_ng;
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(120000, NULL) && g_seq.st.done &&
+          g_seq.st.error == INSPECT_ERR_NONE, "the button of point 1 is missing: the cycle still ends");
+    check(g_seq.st.res[0].verdict == INSPECT_V_NG && g_seq.st.res[0].no_contact && g_seq.st.verdict == INSPECT_V_NG &&
+          g_seq.st.n_ng == ng + 1, "point 1 NG (not touched), cycle NG");
+    check(g_seq.st.res[1].status == INSPECT_RES_DONE && g_seq.st.res[1].verdict == INSPECT_V_MEASURED &&
+          !g_seq.st.res[1].no_contact, "the other points were measured (no limits: not judged)");
+    check(at_load() && !g_xa_moved_unsafe, "ends at the load position");
     g_btn[0].present = true;
 }
 
@@ -724,6 +860,7 @@ int main(void)
     test_four_points();
     test_contact_offset();
     test_trace_click();
+    test_checks();
     test_no_part();
     test_collision();
     test_overload();

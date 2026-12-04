@@ -11,9 +11,20 @@
  * Cycle: vacuum on (holds the watch) and wait machine.vacuum_ms, then for every enabled point in
  * recipe order:
  *   Impact to safe -> X and A to the point -> settle -> Impact to standby (approach_mm before the
- *   taught Start) -> settle, tare -> press: one move at measuring speed from standby to the taught
- *   End; the contact is where the force first reaches contact_gf -> dwell at End -> release to
- *   standby at measuring speed -> [next press of the same point from there]
+ *   taught Start) -> settle, tare -> press at measuring speed from standby to End (stroke_mm past
+ *   Start) -> dwell at End -> release to standby at measuring speed -> [next press of the same point
+ *   from there]
+ *
+ * Judgement (user, 2026-12-04): the force at each of the INSPECT_CHECKS positions, given from the
+ * taught Start (not from where the probe touched), must lie in that position's own range. Two ways,
+ * per point:
+ *   press.stop = 0  one move to End; the forces are read from the press trace in passing;
+ *   press.stop = 1  Impact stops at each position, waits stop_ms, and the force is the average of the
+ *                   next INSPECT_STOP_READ_MS; then it goes on to the next one and to End.
+ * A point out of range is NG and the cycle goes on with the next one; so does a button that was never
+ * touched (contact_gf not reached by End: NG). With several presses the first NG one is kept.
+ * The cycle is NG if any point is. A point with a check whose limits are not set is only measured.
+ * Force above limit_gf is not a judgement: it still stops the cycle with an error.
  * then Impact to safe and X/A to the load position, and the vacuum off. After a stop or an error the
  * vacuum stays on (the watch stays held) until inspect_seq_vacuum(false).
  *
@@ -128,7 +139,8 @@ typedef enum {
     INSPECT_ST_XA_SETTLE,
     INSPECT_ST_APPROACH,       /*!< Impact to standby */
     INSPECT_ST_TARE,           /*!< Settle at standby, then zero the force */
-    INSPECT_ST_PRESS,          /*!< Standby to End at measuring speed */
+    INSPECT_ST_PRESS,          /*!< Standby to End at measuring speed (or to the next check position) */
+    INSPECT_ST_CHECK,          /*!< press.stop: standing at a check position, reading the force */
     INSPECT_ST_DWELL,          /*!< Hold at End */
     INSPECT_ST_RELEASE,        /*!< End back to standby at measuring speed */
     INSPECT_ST_END_RETRACT,
@@ -153,11 +165,12 @@ typedef enum {
     INSPECT_ERR_SCALE,        /*!< Impact axis has no mm scale */
     INSPECT_ERR_NO_FORCE,     /*!< No load cell reading */
     INSPECT_ERR_COLLISION,    /*!< Force on the probe during a move */
-    INSPECT_ERR_NO_CONTACT,   /*!< The contact force was not reached by End */
+    INSPECT_ERR_NO_CONTACT,   /*!< Not raised since 2026-12-04: no contact by End is an NG point */
     INSPECT_ERR_OVERLOAD,     /*!< Force above the point's limit */
     INSPECT_ERR_XA_MOVED,     /*!< X or A left the point while the probe was on the button */
     INSPECT_ERR_BUSY,         /*!< A run was asked while another runs or an error waits for reset */
     INSPECT_ERR_EMERGENCY,    /*!< Emergency stop pressed */
+    INSPECT_ERR_NO_CODE,      /*!< A QR code is required and none was scanned (inspect_run only) */
     INSPECT_ERR_COUNT,
 } inspect_err_t;
 
@@ -167,11 +180,26 @@ typedef enum {
     INSPECT_RES_FAILED,   /*!< The cycle stopped at this point */
 } inspect_res_status_t;
 
-/** Result of the last press of a point. The force curve and its judgement come later. */
+typedef enum {
+    INSPECT_V_NONE,       /*!< Not judged yet */
+    INSPECT_V_OK,
+    INSPECT_V_NG,
+    INSPECT_V_MEASURED,   /*!< Measured and nothing out of range, but not every limit is set */
+} inspect_verdict_t;
+
+#define INSPECT_STOP_READ_MS 20 /*!< Force average at a stop: one period of 50 Hz */
+
+/** Result of the last press of a point (chk_*: of the first NG press, if there was one). */
 typedef struct {
     uint8_t status;      /*!< inspect_res_status_t */
     uint8_t presses;     /*!< Presses done */
+    uint8_t verdict;     /*!< inspect_verdict_t */
+    bool no_contact;     /*!< The contact force was not reached by End */
+    uint8_t chk_have;    /*!< Bit per check: chk_gf is measured */
+    uint8_t chk_bad;     /*!< Bit per check: out of its range (or not measured although limits are set) */
     uint8_t reserved[2];
+    float chk_gf[INSPECT_CHECKS]; /*!< Force at the check positions */
+    float chk_mm[INSPECT_CHECKS]; /*!< Where it was taken, from Start (a stop: the actual position) */
     int32_t contact_pos; /*!< Impact position where the contact force was reached */
     float contact_mm;    /*!< Contact minus the taught Start, + = deeper (the button sits lower) */
     float travel_mm;     /*!< Contact to End */
@@ -204,7 +232,10 @@ typedef struct {
     bool busy;           /*!< A run is in progress */
     bool done;           /*!< The last run reached its end */
     bool vacuum;         /*!< Vacuum solenoid wanted on (the caller drives the output) */
+    uint8_t verdict;     /*!< inspect_verdict_t of the last run, if it was a finished cycle */
     uint32_t cycles;     /*!< Completed measuring cycles */
+    uint32_t n_ok;       /*!< Cycles over all points that ended OK / NG, since start-up */
+    uint32_t n_ng;
     uint32_t run_ms;     /*!< Duration of the running or last run */
     inspect_result_t res[INSPECT_MAX_POINTS];
 } inspect_status_t;
@@ -258,6 +289,13 @@ typedef struct {
     bool contact;        /*!< The contact force was reached in this press */
     int32_t contact_pos;
     float peak_gf;
+    bool press_on;       /*!< The press has begun (PRESS is entered again after every stop) */
+    uint8_t leg;         /*!< press.stop: check position Impact goes to; INSPECT_CHECKS: End */
+    uint8_t ck_have;     /*!< Checks of the press in progress: as in inspect_result_t */
+    float ck_gf[INSPECT_CHECKS];
+    float ck_mm[INSPECT_CHECKS];
+    double ck_sum;       /*!< Average at a stop */
+    uint32_t ck_n;
     int32_t curve_from;  /*!< Impact position of bin 0 (standby) and of the last bin (End) */
     int32_t curve_to;
     inspect_curve_t curve[INSPECT_MAX_POINTS]; /*!< Cleared when a cycle starts */
@@ -302,6 +340,7 @@ void inspect_seq_step(inspect_seq_t *s, const inspect_in_t *in, uint32_t now_ms)
 const char *inspect_state_text(uint8_t state);
 const char *inspect_err_text(uint8_t err);
 const char *inspect_run_text(uint8_t run);
+const char *inspect_verdict_text(uint8_t verdict); /*!< "" for none */
 const char *inspect_axis_role_text(int role);
 
 #ifdef __cplusplus

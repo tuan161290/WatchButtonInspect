@@ -1,6 +1,6 @@
 # Bàn giao: Máy kiểm tra lực nút Samsung Watch (WatchButtonInspect)
 
-Cập nhật: 2026-12-01. Dự án độc lập: firmware ESP32 chỉ cần ESP-IDF 6.1 (mục 3), firmware board IO STM32 cần STM32CubeIDE 1.18 (mục 5). Cả hai build được; test trên PC qua 98/98 (trình tự) và 86/86 (Modbus). Màn hình, cảm ứng và loadcell đã chạy trên board. **Chưa chạy với servo EtherCAT thật lần nào**, nên chu trình đo mới chỉ được kiểm trên PC và trong simulator. **Board IO (STM32, Modbus RTU) mới viết ngày 2026-12-01, chưa nối thử với ESP32.**
+Cập nhật: 2026-12-04. Dự án độc lập: firmware ESP32 chỉ cần ESP-IDF 6.1 (mục 3), firmware board IO STM32 cần STM32CubeIDE 1.18 (mục 5). Cả hai build được; test trên PC qua 123/123 (trình tự), 14/14 (file kết quả) và 86/86 (Modbus). Màn hình, cảm ứng và loadcell đã chạy trên board. **Chưa chạy với servo EtherCAT thật lần nào**, nên chu trình đo mới chỉ được kiểm trên PC và trong simulator. **Board IO (STM32, Modbus RTU) mới viết ngày 2026-12-01, chưa nối thử với ESP32.**
 
 Người tiếp nhận nên đọc theo thứ tự:
 1. File này.
@@ -27,7 +27,7 @@ Người tiếp nhận nên đọc theo thứ tự:
 |---|---|
 | Chuyển động **Profile Position (PP)**, không dùng CSP | Chốt 2026-11-18. Vị trí Impact (0x6064) vẫn được đọc mỗi chu kỳ 1 ms. |
 | Encoder **tương đối** | Phải về gốc (ORG) cả 3 trục trước mọi chuyển động. |
-| Bỏ Wi-Fi và đồng hồ thời gian thực | Chốt 2026-11-26 để tiết kiệm bộ nhớ. Thời điểm của alarm tính từ lúc khởi động. |
+| Bỏ Wi-Fi | Chốt 2026-11-26 để tiết kiệm bộ nhớ. Đồng hồ cũng từng bị bỏ, có lại từ 2026-12-04 để ghi ngày giờ vào file kết quả. |
 | Tốc độ nhấn dưới 1 mm/s, khoảng 0,5 s mỗi lần nhấn | Đề xuất 0,8 mm/s, `approach` 0,1 mm, với hành trình khoảng 0,3 mm. Hành trình thật chưa teach, khi có thì tính lại. |
 | Spec khách hàng "1,3 kgf ± 20 gf" | **Tạm gác lại** theo ý chủ dự án. Chưa rõ đây là lực kích hoạt hay lực tải thử. Các giới hạn khác do mình tự đặt. |
 
@@ -36,9 +36,9 @@ Người tiếp nhận nên đọc theo thứ tự:
 | Thành phần | Chi tiết |
 |---|---|
 | Board | Waveshare **ESP32-P4-Module-DEV-KIT**. Chip P4 **v3.2**, flash 16 MB, PSRAM 32 MB. |
-| Màn hình | Waveshare **4-DSI-TOUCH-A** (4", không phải 4,3"): ST7701S 480×800 xoay ngang thành 800×480, cảm ứng GT911. Bản 4,3" vẫn chọn được trong Kconfig (`BOARD_LCD_GLASS`). |
-| Loadcell | 3 kgf, 0,973 mV/V. Dây: đỏ EXC+, trắng EXC−, xanh lá SIG+, xanh dương SIG−, dây trần là shield. |
-| ADC | **ADS1220** trên SPI2, chạy 1000 SPS, gain 128, đo tỉ lệ với AVDD. Hệ số lý thuyết 348,25 counts/gf. |
+| Màn hình | Waveshare **4-DSI-TOUCH-A** (4", không phải 4,3"): ST7701S 480×800 xoay ngang thành 800×480, cảm ứng GT911. Bản 4,3" vẫn chọn được trong Kconfig (`BOARD_LCD_GLASS`); màn, cảm ứng và 4 góc đã thử trên board ngày 2026-12-01. |
+| Loadcell | Từ 2026-12-03: **K101-5-20**, 20 N (2039,4 gf), 2,0 mV/V ±10 %, quá tải an toàn 150 % (3059 gf), giới hạn 200 %, nguồn cầu khuyến nghị 5–12 V (máy đang cấp 3,3 V). Dây theo sơ đồ của hãng (SiRON): **đỏ EXC+, đen EXC−, xanh lá SIG+, trắng SIG−, vàng shield** (khác loại cũ: ở đây trắng là tín hiệu). Loại cũ: 3 kgf, 0,973 mV/V, 348,25 counts/gf; đỏ EXC+, trắng EXC−, xanh lá SIG+, xanh dương SIG−, dây trần là shield. |
+| ADC | **ADS1220** trên SPI2, chạy 1000 SPS, gain 128, đo tỉ lệ với AVDD. Hệ số lý thuyết với K101-5-20: 1053 counts/gf (±10 %). |
 | Servo | EtherCAT, hãng Leadshine theo dự án gốc. Tên trục AX1/AX2/AX3, gán vai trò bằng lệnh `insp machine axis`. |
 | Board IO | Mạch **STM32F100C8T6** của chủ dự án (cùng mạch với các máy press, template `PRESS_STM32F100`): 14 đầu vào, 16 đầu ra. Firmware trong `stm32/io_board/`, là Modbus RTU slave trên USART1. Mọi IO của máy đi qua board này (chốt 2026-12-01). |
 
@@ -166,7 +166,7 @@ python -m esptool --chip esp32p4 -p COM6 -b 460800 --before default-reset --afte
 - **Console** qua cùng cổng USB, 115200 baud. Gõ `help` để xem lệnh. Mở bằng `idf.py -p COM6 monitor`, hoặc dùng `python firmware\tools\serial_cmd.py COM6 2 "lc" "insp"` (cần pyserial, có sẵn trong Python env của IDF).
 - **Test trên PC** (cần Visual Studio có MSVC), chạy từ thư mục `firmware`:
   `python -I test/run_test.py`. Kết quả hiện tại:
-  - Trình tự: 98 check, 0 lỗi. Test mô phỏng trục, nút có click và nhiễu loadcell.
+  - Trình tự: 123 check, 0 lỗi. Test mô phỏng trục, nút có click và nhiễu loadcell.
   - Modbus: 86 check, 0 lỗi. Master (`components/panel/mb_master.c`) nói chuyện trực tiếp với slave (`stm32/io_board/Src/mb_slave.c`) theo từng frame: chu kỳ FC23, mọi function code, exception, CRC sai, broadcast, watchdog. Test cũng kiểm bảng thanh ghi hai bên có khớp nhau không.
 - **Simulator HMI** (MSVC): chạy `python tools/hmi_sim/sim_build.py run [page ...]`. Ảnh ra `D:\esp\build\watchbtn_sim\shots`. Simulator dùng `sdkconfig.h` của bản build firmware, nên phải build firmware trước. Mọi thay đổi giao diện nên xem trên simulator trước khi nạp.
 
@@ -205,7 +205,7 @@ Chi tiết ở đầu file `inspect_seq.h`.
      - Impact về an toàn.
      - X, A đến điểm.
      - Impact đến standby (cách Start `approach_mm`), chờ ổn định, tare.
-     - **Nhấn:** một lệnh chạy từ standby đến End ở tốc độ đo.
+     - **Nhấn:** từ standby đến End ở tốc độ đo. End = Start + khoảng nhấn (`stroke`, mm). Lấy lực tại 3 vị trí tính từ Start (mục "Đánh giá OK/NG").
      - Giữ (dwell) tại End.
      - Nhả về standby.
      - Lặp lại nếu điểm đặt `repeat`.
@@ -253,13 +253,40 @@ Mô tả đầy đủ nằm ở đầu `stm32/io_board/Inc/mb_slave.h` (bảng t
   - Từ trace đã làm mượt tính ra: điểm tiếp xúc (chỗ cắt `contact_gf`), lực đỉnh, hành trình, và đường cong lực theo vị trí.
   - Không có trace hoặc bộ đệm đầy (16384 điểm) thì dùng giá trị từng bước làm dự phòng.
 - **Nhiễu đo được** (2026-11-27, servo chưa chạy): khoảng 0,9 gf rms mỗi mẫu, chủ yếu do giới hạn của ADC; còn khoảng 0,35 gf sau lọc 10 mẫu. Khi tay chạm vào đầu đo, nhiễu lên 2–3 gf, chủ yếu ở 50 Hz.
-- **Hiệu chuẩn:** lưu ở key `lc_cal` trong machine store. Hiện đang hiệu chuẩn theo datasheet (`lc sheet 3000 0.973`) vì chưa có quả cân. Khi có quả cân thì làm `lc zero` rồi `lc cal <gf>`, hoặc dùng Settings › Load cell › Known weight.
+- **Kiểm tra dây loadcell:** `lc diag` đo điện áp ngay tại chân ADS1220. Đấu đúng thì AIN0 và AIN1 đều khoảng 50 % AVDD. Một chân 67 %, chân kia 33 % là hai dây của hai cặp E và S bị lẫn nhau (gặp ngày 2026-12-03). Trong khoảng 0,2 s đo, máy không có số đọc lực, nên không chạy lệnh này giữa chu trình.
+- **ADC bão hoà** (dây hở hoặc đấu sai): lực bị coi là không hợp lệ, màn hình báo "No signal", không cho tare hay hiệu chuẩn, chu trình đo bị từ chối.
+- **Hiệu chuẩn:** lưu ở key `lc_cal` trong machine store. Ngày 2026-12-03, K101-5-20 đã hiệu chuẩn bằng quả cân 100 g: 1235,4 counts/gf, cao hơn datasheet 17 % (ngoài dung sai ±10 %, chưa rõ lý do). Cần kiểm tra lại bằng quả cân 1–1,5 kg. Không có quả cân thì dùng `lc sheet 2039.4 2.0`. Độ nhạy của nó có dung sai ±10 % (tới ±130 gf ở 1300 gf), nên **bắt buộc dùng quả cân** hoặc số mV/V trên phiếu kiểm của chính con đó trước khi đánh giá OK/NG. Khi có quả cân thì làm `lc zero` rồi `lc cal <gf>`, hoặc dùng Settings › Load cell › Weight.
+
+### Đánh giá OK/NG (chủ dự án chốt 2026-12-04)
+
+- Mỗi điểm đo có bộ cài đặt riêng: khoảng nhấn, 3 vị trí tính từ **Start đã teach** (không phải từ chỗ chạm thật), và Min–Max của lực tại từng vị trí.
+- Hai cách lấy lực, chọn theo từng điểm:
+  - **Moving** (`stop 0`): nhấn một mạch, đọc lực từ trace lúc đi qua từng vị trí.
+  - **With stops** (`stop 1`): dừng ở từng vị trí, chờ `delay` ms, rồi lấy trung bình lực trong 20 ms.
+- Một vị trí ra ngoài khoảng thì điểm đó NG. Không chạm được nút cũng là NG (trước đây là lỗi dừng máy). Máy **vẫn đo hết các điểm còn lại**; có một điểm NG thì cả sản phẩm NG.
+- Min = 0: không có giới hạn dưới. Max = 0: chỉ đo, không đánh giá. Điểm có vị trí chưa đặt giới hạn thì hiện "No limits", không bao giờ được tính là OK.
+- Lực vượt `limit` vẫn dừng máy và báo lỗi (bảo vệ loadcell và sản phẩm). `limit` phải lớn hơn mọi Max.
+- `presses` > 1: có một lần nhấn NG thì điểm NG, và giữ số liệu của lần NG đầu tiên.
+
+### Kết quả, QR và file trên USB (`components/result`, từ 2026-12-04)
+
+- **Máy quét QR** gửi mã qua RS232, kết thúc bằng LF, 8N1, mặc định 9600 baud. Nối qua module **MAX3232** (cấp 3,3 V) vào UART2: RX = GPIO27 (P6-37), TX = GPIO26 (P6-32, hiện chưa dùng).
+  - Mã thuộc về chu trình tiếp theo và bị xoá khi chu trình đó xong. Chu trình bị dừng giữa chừng thì mã vẫn còn. Mã quét trong lúc máy đang chạy là của sản phẩm sau.
+  - Bật **QR code required** thì chưa có mã là không chạy được, kể cả nhấn nút START ngoài.
+- **File:** bật **Save to USB** thì mỗi sản phẩm ghi một dòng vào `<ngày>_<model>.csv` ở thư mục gốc của USB (FAT32):
+  `Date,Time,QR,Model,Result,P1,P2,...,Counter`, trong đó mỗi P là `F1-F2-F3-OK/NG`, ví dụ `0.4-144.0-129.5-NG`. Lực âm ghi là 0.0, vị trí không đo được ghi `x`. Chỉ ghi chu trình chạy đủ mọi điểm và chạy xong.
+  - Mỗi dòng đều mở file, ghi rồi đóng. Không có USB thì máy vẫn chạy, báo W301 và giữ tối đa 500 dòng trong RAM (mất khi tắt nguồn), cắm USB vào là ghi bù.
+  - Số điểm đo thay đổi trong ngày thì ghi thêm một dòng tiêu đề mới.
+- **Cổng USB:** jumper **H3** trên board chọn cổng USB-A nối thẳng (tháo jumper) hay ba cổng qua hub CH334F (jumper kéo SEL xuống GND). Firmware bật hỗ trợ hub nên cả hai đều dùng được.
+- **Đồng hồ:** module **DS3231** trên I2C (P6-4 SDA, P6-6 SCL, 3,3 V, GND), tự nhận khi khởi động. Không có module thì giờ mất khi tắt nguồn (báo W303). Chỉnh giờ ở Settings › Results.
+- **Bộ đếm** (Counter, OK, NG) lưu trong machine store key `res_cnt`, cài đặt ở `res_cfg`. Khi kho lưu đầy quá 3/4, bộ đếm chỉ lưu 5 phút một lần cho đến lần khởi động sau.
+- **Console `res`:** `res save|needqr on|off`, `res qr <mã>` (giả lập quét), `res test` (ghi thử một dòng), `res eject`, `res reset`, `res clock YYYY-MM-DD HH:MM`.
 
 ### HMI (800×480)
 
 - **Thanh điều hướng:** Main, Teaching, Jog, Alarms, Settings.
 - **Main:** trạng thái, kết quả, các nút ORG / RESET / START / STOP ở hàng dưới.
-- **Teaching:** danh sách điểm của recipe, teach X/A/Start/End, thông số nhấn từng điểm.
+- **Teaching:** danh sách điểm của recipe, teach X/A/Start (teach End = đặt khoảng nhấn theo vị trí Impact hiện tại), nút **Press** (thông số nhấn, Moving hay With stops) và **Limits** (3 vị trí, Min, Max, lực đo lần cuối).
 - **Settings:**
   - Load cell: đồ thị lực theo thời gian, bảng số, hiệu chuẩn theo datasheet hoặc bằng quả cân, số mẫu lọc.
   - IO monitor: các IO của bàn phím trên board IO, kèm đèn báo board có đang trả lời không. Force mode bật/tắt từng đầu ra.
@@ -281,7 +308,7 @@ Topology EtherCAT (NVS, namespace `ecat`) và thông số trục của Settings 
 
 - `insp`: trạng thái máy.
 - `insp home | start [n] | dry [n] | goto <n|load> | stop | reset | vac on|off`
-- `insp list | add | ins | del | mv | teach <n> [x|a|start|end] | pos | set <n|all> <key> <v>`
+- `insp list | add | ins | del | mv | teach <n> [x|a|start|end] | pos | set <n|all> <key> <v> | check <n|all> <1..3> <mm> <min> <max>`
 - `insp machine [axis|safe|load|dir|approach|...]`
 - `insp recipe [n]`
 - `lc`: trạng thái loadcell.
@@ -298,9 +325,10 @@ Gõ lệnh không kèm tham số để xem hướng dẫn đầy đủ.
 | Màn hình 4", cảm ứng, giao diện 800×480 | Chạy trên board (2026-11-26). |
 | Loadcell: đọc, hiệu chuẩn theo datasheet, đo nhiễu, lưu số mẫu lọc qua reset | Chạy trên board (2026-11-27). |
 | Đồ thị lực trên trang Load cell | Mới xem trên simulator, **chưa xem trên màn thật**. |
-| Trình tự ORG, đo, an toàn, trace có click và nhiễu | Chỉ có test trên PC (98/98) và simulator. |
+| Trình tự ORG, đo, an toàn, trace có click và nhiễu | Chỉ có test trên PC (123/123) và simulator. |
 | EtherCAT với servo thật | **Chưa.** Board chưa nối slave nào (log báo "no Ethernet link yet"). |
 | Bàn phím, đèn, van chân không | Từ 2026-12-01 đi qua board IO STM32. Có code hai phía, test Modbus trên PC (86/86) và trang IO monitor trên simulator. **Chưa nạp vào STM32, chưa nối với ESP32, chưa thử với nút và van thật.** |
+| USB flash, máy quét QR, DS3231 | **Chưa.** Chỉ có test trên PC cho nội dung file và cách tách mã; driver USB, MAX3232 và DS3231 chưa chạy trên board. |
 | Nhiễu loadcell khi servo đang chạy | **Chưa đo.** |
 
 ## 8. Việc tiếp theo (theo thứ tự đề xuất)
@@ -317,12 +345,9 @@ Gõ lệnh không kèm tham số để xem hướng dẫn đầy đủ.
    - Kiểm tra chiều nhấn bằng `insp machine dir`.
    - Teach `insp machine safe` và `load`, rồi thử `insp home`.
 2. **Đo nhiễu khi servo đang chạy:** `python firmware\tools\lc_noise.py COM6 4096`. Nếu nhiễu cao hơn nhiều so với 0,9 gf rms thì xử lý nối đất, đi dây và lọc RC trước khi nghĩ đến đổi ADC.
-3. **Teach recipe thật:** teach Start và End cho từng nút. Đặt `insp set all vpress 0.8` và `insp machine approach 0.1`, sau đó tính lại tốc độ theo hành trình thật. Chạy `insp dry` trước rồi mới `insp start`.
-4. **Đánh giá OK/NG: chưa có.** Hiện máy chỉ đo và hiển thị (tiếp xúc, đỉnh, hành trình, đường cong); mỗi điểm chỉ có trạng thái DONE hoặc FAILED. Cần:
-   - Chạy thử nhiều nút tốt để lấy đường cong chuẩn. Dạng đường cong khác nhau với nút linear, tactile và click.
-   - Thống nhất tiêu chí với chủ dự án, kể cả cách hiểu spec 1,3 kgf ± 20 gf.
-   - Thêm giới hạn vào `inspect_press_t` và phần đánh giá vào `trace_analyze`.
-5. Lưu hoặc xuất kết quả theo từng sản phẩm (bộ đếm, log). Chưa có.
+3. **Teach recipe thật:** teach Start cho từng nút, đặt khoảng nhấn và giới hạn lực (`insp check` hoặc Teaching › Limits). Đặt `insp set all vpress 0.8` và `insp machine approach 0.1`, sau đó tính lại tốc độ theo hành trình thật. Chạy `insp dry` trước rồi mới `insp start`.
+4. **Đặt giới hạn lực thật:** phần đánh giá đã có (mục 6), nhưng chưa có số liệu từ nút thật. Để trống giới hạn, chạy nhiều sản phẩm tốt, xem cột Last trong Teaching › Limits rồi mới đặt Min–Max. Cách hiểu spec 1,3 kgf ± 20 gf vẫn cần thống nhất với chủ dự án.
+5. **Thử file kết quả trên board:** cắm USB FAT32, `res save on`, `res clock ...`, `res test`, rồi mở file trên PC. Sau đó thử máy quét và DS3231.
 6. Hiệu chuẩn lại bằng quả cân khi có.
 
 Các hướng đã bàn nhưng chưa làm:
@@ -335,6 +360,7 @@ Các hướng đã bàn nhưng chưa làm:
 
 - **Bootloader của P4 v3.x quá cỡ** ở log level INFO, vì phân vùng phía trước chỉ có 0x6000 byte. Vì vậy `sdkconfig.defaults` đặt `CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y`. Đừng bỏ dòng này.
 - Màn 4" là màn dọc. LVGL vẽ ngang, rồi PPA xoay từng dải ảnh (`CONFIG_LVGL_PORT_ENABLE_PPA=y`).
+- **Xé hình khi kéo card** (báo ngày 2026-12-01): trước đây chỉ có một frame buffer, bị ghi trong lúc DSI đang quét. Từ 2026-12-01 dùng hai frame buffer (`CONFIG_BOARD_LCD_DOUBLE_FB`, mặc định bật, tốn thêm 750 KB PSRAM). `components/hmi/hmi_flip.c` cho PPA xoay từng dải thẳng vào buffer đang ẩn, rồi đổi buffer ở ranh giới khung hình. Lệnh `bench` cho thấy bản này còn nhanh hơn bản cũ khoảng 15–20% (ví dụ trang Alarms: refresh lâu nhất 86 ms so với 104 ms), vì bỏ được bước CPU chép dải ảnh vào PSRAM. Nếu có lỗi hiển thị lạ, tắt option này để quay về cách cũ.
 - Console không có lệnh `restart`. Muốn reset mà không dùng esptool: mở cổng COM với dtr=False, kéo rts=True khoảng 0,2 s rồi thả.
 - **GPIO35 vừa là TXD1 của Ethernet vừa là nút BOOT.** Nhấn BOOT khi đang chạy sẽ làm hỏng khung EtherCAT.
 - Khi có lỗi lạ sau lúc đổi Kconfig, xoá `D:\esp\build\ehmi_watchbtn\sdkconfig` rồi build lại.

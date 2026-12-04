@@ -71,8 +71,14 @@ CONFIG_SOEM_MBXPOOLSIZE=6
 # Keep the GPTimer alarm (precise cycle sleep) out of flash
 CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=y
 
-# No Wi-Fi and no clock on this machine (user, 2026-11-26): components/app_core and hmi leave them
-# out, and there is no net component.
+# No Wi-Fi on this machine (user, 2026-11-26): components/app_core and hmi leave it out, and there is
+# no net component. The clock is back since 2026-12-04, for the result files (components/result).
+
+# USB flash disk (components/result). The board's jumper H3 puts the P4's port on the single USB-A
+# socket or on the hub CH334F with the three others: hub support makes both work.
+CONFIG_USB_HOST_HUBS_SUPPORTED=y
+# File names longer than 8.3, e.g. 20261204_Watch_7.csv
+CONFIG_FATFS_LFN_HEAP=y
 
 # The 4" panel is portrait: the PPA turns each LVGL strip into the frame buffer (hmi.c).
 CONFIG_LVGL_PORT_ENABLE_PPA=y

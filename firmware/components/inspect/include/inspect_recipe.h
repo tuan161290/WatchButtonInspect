@@ -2,9 +2,10 @@
  * Inspection data: the measuring points of a watch model (recipe) and the machine setup.
  *
  * A recipe is a list of points, in the order they are measured. A point is one button: where X and
- * A put the watch, two taught Impact positions - Start, where the probe just touches the button,
- * and End, where the button is fully pressed - and how the button is pressed. The measuring move
- * runs from a little before Start (the standby, machine approach_mm in front of it) to End.
+ * A put the watch, the taught Impact position Start (the probe just touches the button), and how the
+ * button is pressed: from a little before Start (the standby, machine approach_mm in front of it) to
+ * End, which is stroke_mm past Start. The force is taken at INSPECT_CHECKS positions given from
+ * Start and judged against a range of its own at each (user, 2026-12-04).
  * Points are added, inserted, removed and reordered freely, up to INSPECT_MAX_POINTS; a 2-button
  * and a 4-button watch are two recipes.
  *
@@ -36,15 +37,30 @@ enum {
     INSPECT_AX_COUNT,
 };
 
-/** How one button is pressed (from standby to End and back). */
+#define INSPECT_CHECKS 3
+
+/** Force wanted at one position of the press. */
+typedef struct {
+    float at_mm;         /*!< From Start, 0..stroke_mm */
+    float min_gf;        /*!< 0: no lower limit */
+    float max_gf;        /*!< min and max both 0: not set, the force is measured but not judged */
+} inspect_check_t;
+
+/** How one button is pressed (from standby to End and back) and judged. */
 typedef struct {
     float press_mm_s;    /*!< Measuring speed, pressing and releasing */
     float contact_gf;    /*!< Force that counts as touching: the measured contact (travel 0) is there */
     float limit_gf;      /*!< Above this force the cycle stops with an error */
+    float stroke_mm;     /*!< Start to End */
     uint16_t dwell_ms;   /*!< Hold at End */
+    uint16_t stop_ms;    /*!< With `stop`: wait at each check position before its force is read */
     uint8_t repeat;      /*!< Presses per cycle, 1..INSPECT_REPEAT_MAX */
-    uint8_t reserved;
+    uint8_t stop;        /*!< 1: stop at each check position; 0: press in one move, read in passing */
+    uint8_t reserved[2];
+    inspect_check_t chk[INSPECT_CHECKS]; /*!< In the order of the press (at_mm rising) */
 } inspect_press_t;
+
+#define INSPECT_STROKE_MM_MAX 10.0f
 
 #define INSPECT_REPEAT_MAX    10
 #define INSPECT_SPEED_MM_S_MAX 10.0f
@@ -57,7 +73,6 @@ typedef struct {
     uint8_t enabled;                /*!< 0: skipped by the cycle */
     uint8_t reserved[3];
     int32_t pos[INSPECT_AX_COUNT];  /*!< X, A, and Impact at Start (the probe just touches the button) */
-    int32_t end;                    /*!< Impact at End (the button fully pressed) */
     inspect_press_t press;
 } inspect_point_t;
 
@@ -95,8 +110,8 @@ void inspect_recipe_init(inspect_recipe_t *r, const char *name);
 /**
  * Add a point before index `at` (-1 or n_points: at the end). The press settings are copied from
  * the point that was last before it (the defaults for the first point), so a new button only
- * needs its positions. pos[] is X, A and Start; End starts equal to Start, i.e. not taught: the
- * check refuses the point until End is taught.
+ * needs its positions and force limits (they are each button's own and start unset). pos[] is X, A
+ * and Start.
  * @param name NULL: "P<n>"
  * @return its index, or -1 if the recipe is full or `at` is out of range
  */
@@ -106,6 +121,9 @@ bool inspect_recipe_remove(inspect_recipe_t *r, int i);
 
 /** Move point `from` so that it becomes point `to`; the others keep their order. */
 bool inspect_recipe_move(inspect_recipe_t *r, int from, int to);
+
+/** The force limits of a check are set. */
+bool inspect_check_set(const inspect_check_t *c);
 
 /** Bring every value of a stored recipe / machine setup into its range (after loading). */
 void inspect_recipe_sanitize(inspect_recipe_t *r);

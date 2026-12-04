@@ -79,6 +79,47 @@ dependencies:
     - esp32p4
     - esp32s31
     version: 1.1.0
+  espressif/usb:
+    component_hash: 5bcbf1bde509faef0750bbae5595b38e91cbbbd9aa0e3d308be64f9279b78aa0
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.5.3'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    targets:
+    - esp32s2
+    - esp32s3
+    - esp32s31
+    - esp32p4
+    - esp32h4
+    - linux
+    version: 1.6.1
+  espressif/usb_host_msc:
+    component_hash: 12d4b70d213c927f55539eeda42ef2e957be7ab0fdc127a3dfa394c40af19ec8
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    - name: espressif/usb
+      registry_url: https://components.espressif.com
+      require: public
+      rules:
+      - if: idf_version >=6.0
+      - if: target not in ["linux"]
+      version: ^1.6.1
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    targets:
+    - esp32s2
+    - esp32s3
+    - esp32p4
+    - esp32h4
+    - esp32s31
+    - linux
+    version: 1.3.1
   idf:
     source:
       type: idf
@@ -120,8 +161,10 @@ direct_dependencies:
 - espressif/esp_lcd_touch_gt911
 - espressif/esp_lvgl_port
 - espressif/ip101
+- espressif/usb
+- espressif/usb_host_msc
 - idf
 - lvgl/lvgl
-manifest_hash: 32ea43546baeabb76fc451770dea6e2bda7e6c4ffed1e31d431b7bde72bbee48
+manifest_hash: df5a6ba5bb172cd014cac78e2a633b345d33f1ef8f32a0e7dd8f99d90f7938ec
 target: esp32p4
 version: 3.0.0

@@ -385,6 +385,7 @@ static const struct {
     {"system", HMI_PAGE_SETTINGS, HMI_SET_SYSTEM},
     {"info", HMI_PAGE_SETTINGS, HMI_SET_INFO},
     {"loadcell", HMI_PAGE_SETTINGS, HMI_SET_LOADCELL},
+    {"result", HMI_PAGE_SETTINGS, HMI_SET_RESULT},
 };
 
 bool hmi_open_page(const char *name)

@@ -62,8 +62,8 @@
  *   GND                          -- IO board GND
  * GPIO32/33 also have the pull-ups R50/R49 to 3.3 V and go to the 4-pin connector J9 (SCH): the
  * idle level of a UART, and RX does not float with the board unplugged. Until 2026-12-01 the panel
- * sat on GPIOs (START 1/2 on GPIO32/33, STOP 26, EMG 27, lamps 46/47/48, vacuum 1); GPIO1, 26, 27,
- * 46, 47 and 48 are free now.
+ * sat on GPIOs (START 1/2 on GPIO32/33, STOP 26, EMG 27, lamps 46/47/48, vacuum 1); GPIO1, 46, 47
+ * and 48 are free now (26 and 27: the scanner below).
  * Not used: GPIO36-38 and 34/35 (strapping; 37/38 also UART0 to the USB bridge), GPIO45 (Q1 on
  * the board), GPIO53 (R52, speaker amplifier in the BSP), GPIO54 (ESP32-C6 reset in the module),
  * GPIO2-5 (JTAG pads), GPIO0 kept spare.
@@ -95,3 +95,12 @@
 #define BOARD_IOB_OUT_START2_LAMP 1
 #define BOARD_IOB_OUT_STOP_LAMP   2
 #define BOARD_IOB_OUT_VACUUM      3
+
+/* ---- QR code scanner (components/result; user, 2026-12-04) ----
+ * RS232 scanner through a MAX3232 module (3.3 V supply) on UART2:
+ *   P6 pin 37  GPIO27  UART2 RX  <- MAX3232 R1OUT  (scanner TXD -> R1IN)
+ *   P6 pin 32  GPIO26  UART2 TX  -> MAX3232 T1IN   (T1OUT -> scanner RXD; not needed so far)
+ * The DS3231 clock module goes to the I2C bus: P6 pin 4 SDA, pin 6 SCL (board_rtc.c). */
+#define BOARD_QR_UART_PORT        2
+#define BOARD_QR_TX_GPIO          26
+#define BOARD_QR_RX_GPIO          27

@@ -1,0 +1,6 @@
+# USB flash disk on the P4's high-speed port. The USB Host Library is a registry component since
+# IDF 6.0; usb 1.6.1 fixes a P4 assert when a device is unplugged (esp-usb CHANGELOG).
+dependencies:
+  idf: ">=6.1,<7.0"
+  espressif/usb: "1.6.1"
+  espressif/usb_host_msc: "1.3.1"

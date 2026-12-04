@@ -6,6 +6,7 @@
  */
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "inspect.h"
 #include "loadcell.h"
@@ -28,7 +29,14 @@ static void init(void)
     static const char *const names[4] = {"HOME", "BACK", "TOP", "BOTTOM"};
     for (int i = 0; i < 4; i++) {
         inspect_recipe_add(&s_r, -1, names[i], pts[i]);
-        s_r.pt[i].end = i < 3 ? pts[i][2] + 480 : pts[i][2]; /* the last one: End not taught */
+        inspect_press_t *q = &s_r.pt[i].press;
+        q->stroke_mm = 0.48f;
+        q->limit_gf = 1800;
+        if (i < 3) { /* the last one: limits not set */
+            q->chk[0] = (inspect_check_t){.at_mm = 0.0f, .min_gf = 0, .max_gf = 30};
+            q->chk[1] = (inspect_check_t){.at_mm = 0.2f, .min_gf = 120, .max_gf = 170};
+            q->chk[2] = (inspect_check_t){.at_mm = 0.4f, .min_gf = 140, .max_gf = 200};
+        }
     }
     s_r.pt[3].enabled = 0;
 }
@@ -56,7 +64,18 @@ void inspect_view(inspect_view_t *out)
     st->cycles = 128;
     st->run_ms = 2300;
     st->res[0] = (inspect_result_t){.status = INSPECT_RES_DONE, .presses = 1,
-                                    .contact_pos = 12008, .contact_mm = 0.008f, .travel_mm = 0.492f, .peak_gf = 301.2f};
+                                    .contact_pos = 12008, .contact_mm = 0.008f, .travel_mm = 0.492f, .peak_gf = 301.2f,
+                                    .verdict = INSPECT_V_NG, .chk_have = 7, .chk_bad = 4,
+                                    .chk_gf = {0.4f, 144.0f, 129.5f}, .chk_mm = {0, 0.2f, 0.4f}};
+    st->n_ok = 121;
+    st->n_ng = 7;
+    if (getenv("SIM_NG")) { /* the cycle ended NG, idle */
+        st->state = INSPECT_ST_IDLE;
+        st->busy = false;
+        st->done = true;
+        st->point = -1;
+        st->verdict = INSPECT_V_NG;
+    }
 }
 
 void inspect_axis_scale(int role, double *units_per_pos, const char **unit)
@@ -330,4 +349,48 @@ void loadcell_sheet(float *capacity_gf, float *mv_per_v)
 {
     *capacity_gf = 3000.0f;
     *mv_per_v = 0.973f;
+}
+
+/* ---- Results (result.h) ---- */
+
+#include <stdio.h>
+#include "result.h"
+
+static result_cfg_t s_rcfg = {.save_usb = true, .need_qr = true, .baud = 9600};
+
+void result_status(result_status_t *out)
+{
+    const bool no_disk = getenv("SIM_NG") != NULL;
+    *out = (result_status_t){.disk = no_disk ? RESULT_DISK_NONE : RESULT_DISK_OK, .total_mb = 29800, .free_mb = 29120,
+                             .file = "20261204_Watch_7_44mm.csv", .written = 128, .waiting = no_disk ? 3 : 0,
+                             .qr = "R9XT70A1B2C3", .total = 128, .ok = 121, .ng = 7};
+}
+
+void result_cfg_get(result_cfg_t *out)
+{
+    *out = s_rcfg;
+}
+
+esp_err_t result_cfg_set(const result_cfg_t *cfg)
+{
+    s_rcfg = *cfg;
+    return ESP_OK;
+}
+
+void result_qr_set(const char *qr)
+{
+    (void)qr;
+}
+
+void result_eject(void)
+{
+}
+
+void result_counter_reset(void)
+{
+}
+
+bool result_disk_missing(const result_cfg_t *cfg, const result_status_t *st)
+{
+    return cfg->save_usb && (st->disk != RESULT_DISK_OK || st->write_error);
 }

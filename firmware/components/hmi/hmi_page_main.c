@@ -10,11 +10,12 @@
  * 4" layout (user, 2026-11-26): a header line with the state, the live force and the recipe; three
  * charts side by side, force (gf) against the Impact position from the standby to End, drawn while
  * the cycle presses (inspect_curve(): pressing in the accent colour, releasing in grey), each with
- * its point, result, travel and peak force; a line for the last message and the cycle count; the
- * four operator buttons along the bottom. The charts show the first three enabled points of the
- * recipe. Dry run and Unload are left out for now (console 'insp dry', 'insp goto load').
- *
- * The OK/NG judgement of the curve is not part of the sequence yet.
+ * its point, OK or NG and the force at the three check positions (2026-12-04: an upright bar on the
+ * chart spans the allowed range at each position; a force out of range is red); a line for the last
+ * message, the scanned QR code or the missing USB disk, and the counter; the four operator buttons along the bottom. The result of the last
+ * cycle stands in the header until the next start. The charts show three enabled points at a time:
+ * they follow the cycle, and a tap on one shows the next three. Dry run and Unload are left out for
+ * now (console 'insp dry', 'insp goto load').
  */
 
 #include <math.h>
@@ -24,22 +25,27 @@
 #include "hmi_internal.h"
 #include "inspect.h"
 #include "loadcell.h"
+#include "result.h"
 
 #define POLL_MS     200
 #define N_CHARTS    3
 #define BTN_H       68 /* bottom row */
 #define DISC        36
+#define MESSAGE_MS  6000 /* then the line shows the QR code or the missing disk again */
 #define NONE        "\xE2\x80\x94"
 
 typedef struct {
-    lv_obj_t *name, *tag, *chart, *empty, *ymax, *x0, *x1, *travel, *peak;
+    lv_obj_t *name, *tag, *chart, *empty, *ymax, *x0, *x1;
+    lv_obj_t *gate[INSPECT_CHECKS], *gf[INSPECT_CHECKS];
     lv_chart_series_t *press, *release;
     int point;      /* recipe index shown, -1: none */
     uint32_t seq;   /* curve drawn, 0: redraw */
+    uint8_t verdict; /* drawn with this result: it colours the bars */
 } chart_t;
 
 static EXT_RAM_BSS_ATTR inspect_view_t s_v;
 static EXT_RAM_BSS_ATTR inspect_recipe_t s_r;
+static EXT_RAM_BSS_ATTR result_status_t s_res;
 static EXT_RAM_BSS_ATTR inspect_curve_t s_curve;
 static EXT_RAM_BSS_ATTR int32_t s_ys[INSPECT_CURVE_BINS];
 
@@ -52,6 +58,9 @@ static EXT_RAM_BSS_ATTR struct {
     lv_obj_t *message, *info;
     lv_obj_t *start_btn;
     chart_t ch[N_CHARTS];
+    uint32_t msg_at; /* when the last action wrote the message line, 0: long ago */
+    int group;    /* which three enabled points the charts show */
+    int followed; /* point the charts last jumped to */
     lv_timer_t *poll;
 } s_m;
 
@@ -90,6 +99,12 @@ static state_t state_of(void)
     if (!all_homed()) {
         return (state_t){"Not homed", HMI_STATUS_CAUTION};
     }
+    if (st->verdict == INSPECT_V_OK) {
+        return (state_t){"OK", HMI_STATUS_SUCCESS};
+    }
+    if (st->verdict == INSPECT_V_NG) {
+        return (state_t){"NG", HMI_STATUS_CRITICAL};
+    }
     return (state_t){"Ready", HMI_STATUS_NEUTRAL};
 }
 
@@ -111,6 +126,7 @@ static void show_result(inspect_err_t err, const char *why, const char *started)
         snprintf(t, sizeof(t), "%s%s%s", inspect_err_text(err), why && *why ? ": " : "", why ? why : "");
     }
     hmi_set_text(s_m.message, t);
+    s_m.msg_at = lv_tick_get() | 1;
     lv_obj_set_style_text_color(s_m.message, HMI_C(err == INSPECT_ERR_NONE ? HMI_TEXT_2 : HMI_CRITICAL), 0);
 }
 
@@ -221,6 +237,12 @@ static void build_header(lv_obj_t *row)
     lv_obj_add_event_cb(recipe, recipe_cb, LV_EVENT_CLICKED, NULL);
 }
 
+static void next_group_cb(lv_event_t *e)
+{
+    (void)e;
+    s_m.group++; /* update() wraps it */
+}
+
 static lv_obj_t *corner_label(lv_obj_t *parent, lv_align_t align)
 {
     lv_obj_t *l = hmi_label(parent, "", HMI_FS_TINY, HMI_REGULAR, HMI_TEXT_2);
@@ -234,6 +256,8 @@ static void build_chart(lv_obj_t *row, chart_t *c)
     lv_obj_set_width(card, 0);
     lv_obj_set_height(card, LV_PCT(100));
     lv_obj_set_flex_grow(card, 1);
+    lv_obj_set_clickable(card, true);
+    lv_obj_add_event_cb(card, next_group_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *t = hmi_box(card, LV_FLEX_FLOW_ROW, 6);
     lv_obj_set_width(t, LV_PCT(100));
@@ -269,6 +293,12 @@ static void build_chart(lv_obj_t *row, chart_t *c)
     c->press = lv_chart_add_series(c->chart, HMI_C(HMI_ACCENT), LV_CHART_AXIS_PRIMARY_Y);
     lv_chart_set_all_values(c->chart, c->release, LV_CHART_POINT_NONE);
     lv_chart_set_all_values(c->chart, c->press, LV_CHART_POINT_NONE);
+    for (int i = 0; i < INSPECT_CHECKS; i++) {
+        c->gate[i] = hmi_box(area, -1, 0);
+        lv_obj_set_style_bg_opa(c->gate[i], LV_OPA_60, 0);
+        lv_obj_set_style_radius(c->gate[i], 2, 0);
+        lv_obj_set_hidden(c->gate[i], true);
+    }
     c->ymax = corner_label(area, LV_ALIGN_TOP_LEFT);
     c->x0 = corner_label(area, LV_ALIGN_BOTTOM_LEFT);
     c->x1 = corner_label(area, LV_ALIGN_BOTTOM_RIGHT);
@@ -278,8 +308,13 @@ static void build_chart(lv_obj_t *row, chart_t *c)
     lv_obj_t *b = hmi_box(card, LV_FLEX_FLOW_ROW, 6);
     lv_obj_set_width(b, LV_PCT(100));
     lv_obj_set_flex_align(b, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    c->travel = hmi_label(b, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
-    c->peak = hmi_label(b, "", HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT);
+    static const lv_text_align_t align[INSPECT_CHECKS] = {LV_TEXT_ALIGN_LEFT, LV_TEXT_ALIGN_CENTER, LV_TEXT_ALIGN_RIGHT};
+    for (int i = 0; i < INSPECT_CHECKS; i++) {
+        c->gf[i] = hmi_label(b, "", HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT);
+        lv_obj_set_width(c->gf[i], 0);
+        lv_obj_set_flex_grow(c->gf[i], 1);
+        lv_obj_set_style_text_align(c->gf[i], align[i], 0);
+    }
     c->point = -2; /* set on the first update */
 }
 
@@ -327,7 +362,33 @@ static float nice_max(float v)
     return 10000.0f;
 }
 
-static void chart_draw(chart_t *c)
+/* The allowed range at each check position, on the chart of a pressed point. */
+static void gates_draw(chart_t *c, const inspect_press_t *q, const inspect_result_t *r, bool any, float ymax)
+{
+    lv_obj_update_layout(c->chart);
+    const int32_t w = lv_obj_get_width(c->chart), h = lv_obj_get_height(c->chart) - 18 /* position labels */;
+    const float span = s_curve.x1_mm - s_curve.x0_mm;
+    for (int i = 0; i < INSPECT_CHECKS; i++) {
+        const inspect_check_t *k = &q->chk[i];
+        const bool show = any && span > 0.0f && inspect_check_set(k);
+        lv_obj_set_hidden(c->gate[i], !show);
+        if (!show) {
+            continue;
+        }
+        /* the axis runs from -0.05 ymax to ymax (chart_draw) */
+        const float lo = fminf(k->min_gf, ymax), hi = fminf(k->max_gf, ymax);
+        const int32_t y1 = (int32_t)lroundf((ymax - hi) / (1.05f * ymax) * (float)h);
+        const int32_t y0 = (int32_t)lroundf((ymax - lo) / (1.05f * ymax) * (float)h);
+        int32_t x = (int32_t)lroundf((k->at_mm - s_curve.x0_mm) / span * (float)w) - 3;
+        x = x < 0 ? 0 : x > w - 6 ? w - 6 : x;
+        lv_obj_set_pos(c->gate[i], x, y1);
+        lv_obj_set_size(c->gate[i], 6, y0 - y1 < 4 ? 4 : y0 - y1);
+        const uint32_t color = r->verdict == INSPECT_V_NONE ? HMI_TEXT_2 : r->chk_bad & (1u << i) ? HMI_CRITICAL : HMI_SUCCESS;
+        lv_obj_set_style_bg_color(c->gate[i], HMI_C(color), 0);
+    }
+}
+
+static void chart_draw(chart_t *c, const inspect_press_t *q, const inspect_result_t *r)
 {
     float top = 0.0f;
     bool any = false;
@@ -339,6 +400,9 @@ static void chart_draw(chart_t *c)
         if (!isnan(s_curve.release[b])) {
             top = fmaxf(top, s_curve.release[b]);
         }
+    }
+    for (int i = 0; i < INSPECT_CHECKS; i++) {
+        top = fmaxf(top, q->chk[i].max_gf);
     }
     /* gf x 10 on the chart; a little room under 0 for the noise of the load cell */
     const float ymax = nice_max(top * 1.08f);
@@ -359,6 +423,7 @@ static void chart_draw(chart_t *c)
     snprintf(t, sizeof(t), "%.2f mm", (double)s_curve.x1_mm);
     hmi_set_text(c->x1, any ? t : "");
     hmi_set_text(c->empty, any ? "" : "Waiting for the press");
+    gates_draw(c, q, r, any, ymax);
 }
 
 static void chart_update(chart_t *c, int point)
@@ -378,8 +443,10 @@ static void chart_update(chart_t *c, int point)
         hmi_set_text(c->ymax, "");
         hmi_set_text(c->x0, "");
         hmi_set_text(c->x1, "");
-        hmi_set_text(c->travel, "");
-        hmi_set_text(c->peak, "");
+        for (int i = 0; i < INSPECT_CHECKS; i++) {
+            hmi_set_text(c->gf[i], "");
+            lv_obj_set_hidden(c->gate[i], true);
+        }
         return;
     }
     snprintf(t, sizeof(t), "%d  %s", point + 1, s_r.pt[point].name);
@@ -388,22 +455,29 @@ static void chart_update(chart_t *c, int point)
     const bool cur = st->busy && st->point == point;
     if (cur) {
         hmi_tag_set(c->tag, "Now", HMI_SUCCESS_BG, HMI_SUCCESS);
+    } else if (r->status == INSPECT_RES_DONE && r->verdict == INSPECT_V_NG) {
+        hmi_tag_set(c->tag, "NG", HMI_CRITICAL, HMI_WHITE);
+    } else if (r->status == INSPECT_RES_DONE && r->verdict == INSPECT_V_MEASURED) {
+        hmi_tag_set(c->tag, "No limits", HMI_CAUTION_BG, HMI_CAUTION);
     } else if (r->status == INSPECT_RES_DONE) {
-        hmi_tag_set(c->tag, "Done", HMI_SUCCESS_BG, HMI_SUCCESS);
+        hmi_tag_set(c->tag, "OK", HMI_SUCCESS_BG, HMI_SUCCESS);
     } else if (r->status == INSPECT_RES_FAILED) {
         hmi_tag_set(c->tag, "Failed", HMI_CRITICAL_BG, HMI_CRITICAL);
     } else {
         hmi_tag_set(c->tag, NONE, 0xEFEFEF, HMI_TEXT_2);
     }
-    const bool have = r->status != INSPECT_RES_NONE && r->presses > 0;
-    snprintf(t, sizeof(t), "%.3f mm", (double)r->travel_mm);
-    hmi_set_text(c->travel, have ? t : "");
-    snprintf(t, sizeof(t), "%.1f gf", (double)r->peak_gf);
-    hmi_set_text(c->peak, have ? t : "");
+    for (int i = 0; i < INSPECT_CHECKS; i++) {
+        const bool judged = r->verdict != INSPECT_V_NONE;
+        const bool have = judged && (r->chk_have & (1u << i));
+        snprintf(t, sizeof(t), fabsf(r->chk_gf[i]) < 99.95f ? "%.1f" : "%.0f", (double)r->chk_gf[i]);
+        hmi_set_text(c->gf[i], have ? t : judged ? NONE : "");
+        lv_obj_set_style_text_color(c->gf[i], HMI_C(judged && (r->chk_bad & (1u << i)) ? HMI_CRITICAL : HMI_TEXT), 0);
+    }
 
-    if (inspect_curve(point, &s_curve) && s_curve.seq != c->seq) {
+    if (inspect_curve(point, &s_curve) && (s_curve.seq != c->seq || r->verdict != c->verdict)) {
         c->seq = s_curve.seq;
-        chart_draw(c);
+        c->verdict = r->verdict;
+        chart_draw(c, &s_r.pt[point].press, r);
     }
 }
 
@@ -416,16 +490,32 @@ static void update(void)
     hmi_shell_set_status(s.title, s.kind);
     hmi_set_text(s_m.recipe_label, s_r.name);
 
-    const bool err = st->state == INSPECT_ST_ERROR;
+    const bool ng = strcmp(s.title, "NG") == 0, ok = strcmp(s.title, "OK") == 0;
+    const bool err = st->state == INSPECT_ST_ERROR || ng;
+    lv_obj_set_style_text_color(s_m.state_label, HMI_C(ng ? HMI_CRITICAL : ok ? HMI_SUCCESS : HMI_TEXT), 0);
     lv_obj_set_style_bg_color(s_m.state_disc, HMI_C(err ? HMI_CRITICAL_BG : st->busy ? HMI_SUCCESS_BG : 0xEFEFEF), 0);
     lv_obj_set_hidden(s_m.state_play, !st->busy);
     lv_obj_set_hidden(s_m.state_stop, st->busy || err);
     lv_obj_set_hidden(s_m.state_err, !err);
 
-    char t[128];
+    char t[192];
+    result_cfg_t cfg;
+    result_status(&s_res);
+    result_cfg_get(&cfg);
+    const bool need_code = cfg.need_qr && s_res.qr[0] == '\0';
     hmi_set_text(s_m.state_label, s.title);
     if (s_v.emergency) {
         snprintf(t, sizeof(t), "Release the emergency stop, then press Reset");
+    } else if (ng) {
+        size_t n = 0;
+        t[0] = '\0';
+        for (int i = 0; i < s_r.n_points && n < sizeof(t) - 1; i++) {
+            const inspect_result_t *r = &st->res[i];
+            if (r->verdict == INSPECT_V_NG) {
+                n += (size_t)snprintf(t + n, sizeof(t) - n, "%sP%d %s%s", n ? ", " : "", i + 1, s_r.pt[i].name,
+                                      r->no_contact ? " (not touched)" : "");
+            }
+        }
     } else if (err) {
         if (st->point >= 0 && st->point < s_r.n_points) {
             snprintf(t, sizeof(t), "%s \xC2\xB7 P%d %s", inspect_err_text(st->error), st->point + 1,
@@ -442,27 +532,61 @@ static void update(void)
         snprintf(t, sizeof(t), "EtherCAT is not running");
     } else if (!all_homed()) {
         snprintf(t, sizeof(t), "Press ORG before the first cycle");
+    } else if (st->verdict == INSPECT_V_MEASURED) {
+        snprintf(t, sizeof(t), "Measured, not judged: set Limits in Teaching");
     } else {
-        snprintf(t, sizeof(t), "Load a watch and press Start");
+        snprintf(t, sizeof(t), need_code ? "Scan the QR code" : "Load a watch and press Start");
     }
     hmi_set_text(s_m.step_label, t);
     lv_obj_set_style_text_color(s_m.step_label, HMI_C(err ? HMI_CRITICAL : HMI_TEXT_2), 0);
 
-    if (st->run_ms) {
-        snprintf(t, sizeof(t), "%lu cycles \xC2\xB7 %s %.1f s", (unsigned long)st->cycles, st->busy ? "now" : "last",
-                 st->run_ms / 1000.0);
-    } else {
-        snprintf(t, sizeof(t), "%lu cycles", (unsigned long)st->cycles);
+    /* The charts: three enabled points in recipe order, those around the point being worked on */
+    int n_on = 0, cur = -1;
+    for (int i = 0; i < s_r.n_points; i++) {
+        if (i == st->point) {
+            cur = n_on;
+        }
+        n_on += s_r.pt[i].enabled;
     }
-    hmi_set_text(s_m.info, t);
-
-    /* The charts: the first enabled points in recipe order */
-    int k = 0;
+    if (st->busy && st->point != s_m.followed && cur >= 0) {
+        s_m.group = cur / N_CHARTS;
+    }
+    s_m.followed = st->busy ? st->point : -1;
+    const int groups = n_on > N_CHARTS ? (n_on + N_CHARTS - 1) / N_CHARTS : 1;
+    s_m.group %= groups;
+    int k = 0, on = 0;
     for (int i = 0; i < s_r.n_points && k < N_CHARTS; i++) {
-        if (s_r.pt[i].enabled) {
+        if (s_r.pt[i].enabled && on++ >= s_m.group * N_CHARTS) {
             chart_update(&s_m.ch[k++], i);
         }
     }
+
+    size_t len = 0;
+    if (groups > 1) {
+        len = (size_t)snprintf(t, sizeof(t), "Page %d of %d \xC2\xB7 ", s_m.group + 1, groups);
+    }
+    len += (size_t)snprintf(t + len, sizeof(t) - len, "OK %lu \xC2\xB7 NG %lu \xC2\xB7 Counter %lu",
+                            (unsigned long)s_res.ok, (unsigned long)s_res.ng, (unsigned long)s_res.total);
+    hmi_set_text(s_m.info, t);
+
+    /* Message line: what a button said, for a moment; else the missing disk, else the QR code */
+    if (s_m.msg_at && lv_tick_elaps(s_m.msg_at) > MESSAGE_MS) {
+        s_m.msg_at = 0;
+    }
+    if (!s_m.msg_at) {
+        const bool missing = result_disk_missing(&cfg, &s_res);
+        if (missing) {
+            snprintf(t, sizeof(t), "No USB disk (%lu not saved) \xC2\xB7 %s%s", (unsigned long)s_res.waiting,
+                     s_res.qr[0] ? "QR " : "", s_res.qr[0] ? s_res.qr : need_code ? "Scan the QR code" : "No QR code");
+        } else if (s_res.qr[0]) {
+            snprintf(t, sizeof(t), "QR %s", s_res.qr);
+        } else {
+            snprintf(t, sizeof(t), "%s", need_code ? "Scan the QR code" : "");
+        }
+        hmi_set_text(s_m.message, t);
+        lv_obj_set_style_text_color(s_m.message, HMI_C(missing ? HMI_CRITICAL : s_res.qr[0] ? HMI_TEXT : HMI_CAUTION), 0);
+    }
+
     while (k < N_CHARTS) {
         chart_update(&s_m.ch[k++], -1);
     }
@@ -477,6 +601,7 @@ static void update(void)
         hmi_set_text(s_m.force_value, NONE);
         hmi_set_text(s_m.force_name, !lc.found        ? "No ADS1220"
                                      : !lc.running    ? "No samples"
+                                     : lc.saturated   ? "No signal"
                                      : !lc.calibrated ? "Not calibrated"
                                                       : "No reading");
     }

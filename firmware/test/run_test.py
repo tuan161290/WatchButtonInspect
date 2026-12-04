@@ -3,6 +3,7 @@
     seq_test  the inspection sequence (components/inspect)
     mb_test   the Modbus link to the IO board: the master of components/panel against the slave
               of stm32/io_board
+    result_test  the result file's lines and the scanner input (components/result)
 
     python firmware/test/run_test.py
 
@@ -21,6 +22,7 @@ BUILD = os.path.join(tempfile.gettempdir(), "watchbtn_test")
 
 INSPECT = os.path.join(COMPS, "inspect")
 PANEL = os.path.join(COMPS, "panel")
+RESULT = os.path.join(COMPS, "result")
 TESTS = [
     ("seq_test", [os.path.join(HERE, "seq_test.c"), os.path.join(INSPECT, "inspect_seq.c"),
                   os.path.join(INSPECT, "inspect_recipe.c")],
@@ -28,6 +30,9 @@ TESTS = [
     ("mb_test", [os.path.join(HERE, "mb_test.c"), os.path.join(PANEL, "mb_master.c"),
                  os.path.join(IO_BOARD, "Src", "mb_slave.c")],
      [PANEL, os.path.join(IO_BOARD, "Inc")]),
+    ("result_test", [os.path.join(HERE, "result_test.c"), os.path.join(RESULT, "result_csv.c"),
+                     os.path.join(INSPECT, "inspect_recipe.c")],
+     [os.path.join(RESULT, "include"), os.path.join(INSPECT, "include")]),
 ]
 
 

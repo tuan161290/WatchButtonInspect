@@ -6,14 +6,14 @@
  * 4" layout (user, 2026-11-26: bare hands, 64 px buttons). Header: recipe and point count, Add (at
  * the current axis positions, after the selected point). Left: the points in measuring order
  * (number, name, in the cycle or not). Right: the selected point's X, A, Impact Start and Impact
- * End next to the current positions, and the stroke between Start and End; Teach (asks Start or
- * End), Go to (Impact to safe, then X and A) and To Start (also Impact, to the standby just before
+ * End (Start + press distance) next to the current positions; Teach (asks Start or End), Go to (Impact to safe, then X and A) and To Start (also Impact, to the standby just before
  * Start), and step-jog buttons for X, A and Impact with the step and speed of the Jog page. Press
- * opens the press settings; Edit holds rename, in the cycle, order and delete.
+ * opens the press settings, Limits the force range at the three check positions; Edit holds rename,
+ * in the cycle, order and delete.
  *
  * Teaching a point (user, 2026-11-26): Start = X, A and Impact with the probe just touching the
- * button; End = Impact with the button fully pressed (X and A must still stand on the point). The
- * cycle measures from just before Start to End.
+ * button. How far the cycle presses from there is a setting in mm (Press, 2026-12-04); teaching End
+ * sets that distance from where Impact stands (X and A must still stand on the point).
  *
  * Every change is saved at once (inspect_recipe_put, machine store). A run in progress keeps the
  * recipe it started with; while a cycle or homing runs the editing buttons are refused.
@@ -60,8 +60,16 @@ static EXT_RAM_BSS_ATTR struct {
 /* Press settings dialog */
 static struct {
     lv_obj_t *ov;
-    lv_obj_t *val[5];
+    lv_obj_t *val[8];
 } s_d;
+
+/* Force limits dialog: position, min and max of each check, and what the last press measured */
+static struct {
+    lv_obj_t *ov;
+    lv_obj_t *val[INSPECT_CHECKS][3];
+    lv_obj_t *last[INSPECT_CHECKS];
+    lv_obj_t *note;
+} s_l;
 
 static lv_obj_t *s_edit_ov;  /* Edit dialog */
 static lv_obj_t *s_teach_ov; /* Teach: Start or End */
@@ -87,6 +95,17 @@ static bool editable(void)
         return false;
     }
     return true;
+}
+
+/* Drive units per mm of Impact, with the sign towards the button; 0: its unit is not mm. */
+static double impact_upmm(void)
+{
+    double upp;
+    const char *unit;
+    inspect_machine_t m;
+    inspect_axis_scale(INSPECT_AX_IMPACT, &upp, &unit);
+    inspect_machine_get(&m);
+    return strcmp(unit, "mm") != 0 ? 0.0 : m.impact_dir < 0 ? -upp : upp;
 }
 
 static void fmt_pos(int role, int32_t units, char *out, size_t len)
@@ -162,7 +181,7 @@ static void add_cb(lv_event_t *e)
     }
     s_sel = at;
     save();
-    message("Added: X, A and Start are the current positions. Teach End next.", false);
+    message("Added at the current X, A and Start. Set its force limits next.", false);
     build_list();
     update();
 }
@@ -205,9 +224,7 @@ static void teach_do(int what)
             p->pos[role] = s_v.ax[role].pos;
         }
         save();
-        message(past(p->pos[INSPECT_AX_IMPACT], p->end) ? "Start taught (X, A, Impact)."
-                                                        : "Start taught. Now press the button down with I and teach End.",
-                false);
+        message("Start taught (X, A, Impact).", false);
     } else {
         if (!near_pos(INSPECT_AX_X, s_v.ax[INSPECT_AX_X].pos, p->pos[INSPECT_AX_X]) ||
             !near_pos(INSPECT_AX_A, s_v.ax[INSPECT_AX_A].pos, p->pos[INSPECT_AX_A])) {
@@ -218,9 +235,17 @@ static void teach_do(int what)
             message("End must be past Start: press the button further with I.", true);
             return;
         }
-        p->end = now;
+        const double k = impact_upmm();
+        const double mm = k != 0.0 ? ((double)now - p->pos[INSPECT_AX_IMPACT]) / k : 0.0;
+        if (k == 0.0 || mm > (double)INSPECT_STROKE_MM_MAX) {
+            message(k == 0.0 ? "Set Unit mm of Impact in Settings > Servo first." : "Too far from Start.", true);
+            return;
+        }
+        p->press.stroke_mm = (float)mm;
         save();
-        message("End taught (Impact).", false);
+        char t[64];
+        snprintf(t, sizeof(t), "Press distance %.3f mm.", mm);
+        message(t, false);
     }
     build_list();
     update();
@@ -275,7 +300,7 @@ static void teach_cb(lv_event_t *e)
     lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_GAP);
     lv_obj_set_width(row, LV_PCT(100));
     teach_option(row, "Start", "X, A and Impact.\nProbe just touching the button.", TEACH_START);
-    teach_option(row, "End", "Impact only.\nButton fully pressed.", TEACH_END);
+    teach_option(row, "End", "Press distance: from Start\nto where Impact is now.", TEACH_END);
     row = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_GAP);
     lv_obj_set_width(row, LV_PCT(100));
     lv_obj_set_style_pad_top(row, 4, 0);
@@ -420,10 +445,15 @@ typedef struct {
     double min, max;
 } field_t;
 
-#define N_FIELDS 5
+#define N_FIELDS 8
+#define F_MODE   2 /* tap toggles */
+#define F_DELAY  3
 
 static const field_t s_fields[N_FIELDS] = {
+    {"Press distance", "mm", 3, 0.01, INSPECT_STROKE_MM_MAX},
     {"Press speed", "mm/s", 2, INSPECT_SPEED_MM_S_MIN, INSPECT_SPEED_MM_S_MAX},
+    {"Force read", "", 0, 0, 1},
+    {"Delay at a stop", "ms", 0, 0, INSPECT_DWELL_MS_MAX},
     {"Contact force", "gf", 1, 0.5, INSPECT_FORCE_GF_MAX},
     {"Limit force", "gf", 1, 1, INSPECT_FORCE_GF_MAX},
     {"Dwell at End", "ms", 0, 0, INSPECT_DWELL_MS_MAX},
@@ -433,10 +463,13 @@ static const field_t s_fields[N_FIELDS] = {
 static double field_get(const inspect_press_t *q, int f)
 {
     switch (f) {
-    case 0: return q->press_mm_s;
-    case 1: return q->contact_gf;
-    case 2: return q->limit_gf;
-    case 3: return q->dwell_ms;
+    case 0: return q->stroke_mm;
+    case 1: return q->press_mm_s;
+    case F_MODE: return q->stop;
+    case F_DELAY: return q->stop_ms;
+    case 4: return q->contact_gf;
+    case 5: return q->limit_gf;
+    case 6: return q->dwell_ms;
     default: return q->repeat;
     }
 }
@@ -444,10 +477,13 @@ static double field_get(const inspect_press_t *q, int f)
 static void field_set(inspect_press_t *q, int f, double v)
 {
     switch (f) {
-    case 0: q->press_mm_s = (float)v; break;
-    case 1: q->contact_gf = (float)v; break;
-    case 2: q->limit_gf = (float)v; break;
-    case 3: q->dwell_ms = (uint16_t)lround(v); break;
+    case 0: q->stroke_mm = (float)v; break;
+    case 1: q->press_mm_s = (float)v; break;
+    case F_MODE: q->stop = v != 0; break;
+    case F_DELAY: q->stop_ms = (uint16_t)lround(v); break;
+    case 4: q->contact_gf = (float)v; break;
+    case 5: q->limit_gf = (float)v; break;
+    case 6: q->dwell_ms = (uint16_t)lround(v); break;
     default: q->repeat = (uint8_t)lround(v); break;
     }
 }
@@ -460,8 +496,10 @@ static void dialog_show(void)
     for (int f = 0; f < N_FIELDS; f++) {
         char t[32];
         snprintf(t, sizeof(t), "%.*f %s", s_fields[f].decimals, field_get(&s_r.pt[s_sel].press, f), s_fields[f].unit);
-        hmi_set_text(s_d.val[f], t);
+        hmi_set_text(s_d.val[f], f != F_MODE ? t : s_r.pt[s_sel].press.stop ? "With stops" : "Moving");
     }
+    /* The delay only counts with stops */
+    lv_obj_set_style_text_color(s_d.val[F_DELAY], HMI_C(s_r.pt[s_sel].press.stop ? HMI_TEXT : HMI_TEXT_OFF), 0);
 }
 
 static void field_done_cb(double value, void *user)
@@ -483,7 +521,9 @@ static void field_done_cb(double value, void *user)
 static void field_cb(lv_event_t *e)
 {
     const int f = (int)(intptr_t)lv_event_get_user_data(e);
-    if (s_sel < s_r.n_points) {
+    if (f == F_MODE && s_sel < s_r.n_points) {
+        field_done_cb(!s_r.pt[s_sel].press.stop, (void *)(intptr_t)f);
+    } else if (s_sel < s_r.n_points) {
         hmi_keypad(s_fields[f].name, s_fields[f].unit, field_get(&s_r.pt[s_sel].press, f), s_fields[f].min,
                    s_fields[f].max, s_fields[f].decimals, field_done_cb, (void *)(intptr_t)f);
     }
@@ -491,23 +531,28 @@ static void field_cb(lv_event_t *e)
 
 static void copy_all_confirm_cb(bool ok, void *user)
 {
-    (void)user;
     if (!ok || s_sel >= s_r.n_points || !editable()) {
         return;
     }
+    const bool limits = user != NULL;
     for (int i = 0; i < s_r.n_points; i++) {
-        s_r.pt[i].press = s_r.pt[s_sel].press;
+        inspect_press_t q = s_r.pt[limits ? i : s_sel].press; /* each button keeps the other half */
+        memcpy(q.chk, s_r.pt[limits ? s_sel : i].press.chk, sizeof(q.chk));
+        s_r.pt[i].press = q;
     }
     save();
-    message("Press settings copied to every point.", false);
+    message(limits ? "Force limits copied to every point." : "Press settings copied to every point.", false);
     update();
 }
 
 static void copy_all_cb(lv_event_t *e)
 {
-    (void)e;
-    hmi_confirm("Copy to every point?", "All points take the press settings of this point. This is saved at once.",
-                "Copy", false, copy_all_confirm_cb, NULL);
+    void *limits = lv_event_get_user_data(e);
+    hmi_confirm("Copy to every point?",
+                limits ? "All points take the check positions and force limits of this point. This is saved at once."
+                       : "All points take the press settings of this point, but keep their force limits. This is "
+                         "saved at once.",
+                "Copy", false, copy_all_confirm_cb, limits);
 }
 
 static void dialog_close_cb(lv_event_t *e)
@@ -540,7 +585,7 @@ static void press_cb(lv_event_t *e)
     snprintf(t, sizeof(t), "P%d %s \xC2\xB7 press", s_sel + 1, s_r.pt[s_sel].name);
     hmi_label(card, t, HMI_FS_HEAD, HMI_SEMIBOLD, HMI_TEXT);
 
-    static const int32_t cols[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
+    static const int32_t cols[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
     static const int32_t rows[] = {LV_GRID_CONTENT, LV_GRID_CONTENT, LV_GRID_TEMPLATE_LAST};
     lv_obj_t *grid = hmi_box(card, -1, 0);
     lv_obj_set_size(grid, LV_PCT(100), LV_SIZE_CONTENT);
@@ -550,7 +595,7 @@ static void press_cb(lv_event_t *e)
     lv_obj_set_style_pad_column(grid, 12, 0);
     for (int f = 0; f < N_FIELDS; f++) {
         lv_obj_t *cell = hmi_box(grid, LV_FLEX_FLOW_COLUMN, 2);
-        lv_obj_set_grid_cell(cell, LV_GRID_ALIGN_STRETCH, f % 3, 1, LV_GRID_ALIGN_START, f / 3, 1);
+        lv_obj_set_grid_cell(cell, LV_GRID_ALIGN_STRETCH, f % 4, 1, LV_GRID_ALIGN_START, f / 4, 1);
         hmi_label(cell, s_fields[f].name, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
         lv_obj_t *box = hmi_control(cell, LV_PCT(100), HMI_TOUCH_H);
         lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -563,8 +608,8 @@ static void press_cb(lv_event_t *e)
     inspect_machine_get(&m);
     char note_t[160];
     snprintf(note_t, sizeof(note_t),
-             "Impact stops %.2f mm before Start, presses at the press speed to End, holds, and goes back. "
-             "Contact < limit.", (double)m.approach_mm);
+             "Impact goes from %.2f mm before Start to the press distance past it. Forces are read in "
+             "passing (Moving) or after the delay (With stops).", (double)m.approach_mm);
     lv_obj_t *note = hmi_label(card, note_t, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(note, LV_PCT(100));
 
@@ -581,6 +626,148 @@ static void press_cb(lv_event_t *e)
     hmi_label(b, "Close", HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
     lv_obj_add_event_cb(b, dialog_close_cb, LV_EVENT_CLICKED, NULL);
     dialog_show();
+}
+
+/* ---- Force limits dialog ---- */
+
+static const field_t s_lim_fields[3] = {
+    {"position from Start", "mm", 3, 0, INSPECT_STROKE_MM_MAX},
+    {"min force (0 = none)", "gf", 1, 0, INSPECT_FORCE_GF_MAX},
+    {"max force (0 = not judged)", "gf", 1, 0, INSPECT_FORCE_GF_MAX},
+};
+
+static float *lim_value(int i, int f)
+{
+    inspect_check_t *c = &s_r.pt[s_sel].press.chk[i];
+    return f == 0 ? &c->at_mm : f == 1 ? &c->min_gf : &c->max_gf;
+}
+
+static void limits_show(void)
+{
+    if (s_l.ov == NULL || s_sel >= s_r.n_points) {
+        return;
+    }
+    const inspect_result_t *res = &s_v.seq.res[s_sel];
+    for (int i = 0; i < INSPECT_CHECKS; i++) {
+        char t[32];
+        const bool set = inspect_check_set(&s_r.pt[s_sel].press.chk[i]);
+        for (int f = 0; f < 3; f++) {
+            const double v = *lim_value(i, f);
+            snprintf(t, sizeof(t), "%.*f", s_lim_fields[f].decimals, v);
+            hmi_set_text(s_l.val[i][f], f > 0 && !(v > 0.0) && !(f == 1 && set) ? "\xE2\x80\x94" : t);
+        }
+        const bool have = res->verdict != INSPECT_V_NONE && (res->chk_have & (1u << i));
+        snprintf(t, sizeof(t), "%.1f", (double)res->chk_gf[i]);
+        hmi_set_text(s_l.last[i], have ? t : "\xE2\x80\x94");
+        const uint32_t color = !have || !set ? HMI_TEXT_2 : res->chk_bad & (1u << i) ? HMI_CRITICAL : HMI_SUCCESS;
+        lv_obj_set_style_text_color(s_l.last[i], HMI_C(color), 0);
+    }
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    const char *why = inspect_recipe_check(&s_r, &m, s_sel, NULL);
+    hmi_set_text(s_l.note, why ? why : "Positions count from Start. Last: the force of the last press.");
+    lv_obj_set_style_text_color(s_l.note, HMI_C(why ? HMI_CRITICAL : HMI_TEXT_2), 0);
+}
+
+static void lim_done_cb(double value, void *user)
+{
+    const int v = (int)(intptr_t)user;
+    if (s_sel >= s_r.n_points || !editable()) {
+        return;
+    }
+    *lim_value(v / 3, v % 3) = (float)value;
+    save();
+    limits_show();
+    update();
+}
+
+static void lim_cb(lv_event_t *e)
+{
+    const int v = (int)(intptr_t)lv_event_get_user_data(e);
+    if (s_sel < s_r.n_points) {
+        const field_t *f = &s_lim_fields[v % 3];
+        char t[64];
+        snprintf(t, sizeof(t), "Check %d: %s", v / 3 + 1, f->name);
+        hmi_keypad(t, f->unit, *lim_value(v / 3, v % 3), f->min, f->max, f->decimals, lim_done_cb, (void *)(intptr_t)v);
+    }
+}
+
+static void limits_close_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_l.ov) {
+        lv_obj_delete(s_l.ov);
+        s_l.ov = NULL;
+    }
+}
+
+static void limits_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_sel >= s_r.n_points || s_l.ov) {
+        return;
+    }
+    inspect_view(&s_v);
+    s_l.ov = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_l.ov);
+    lv_obj_set_size(s_l.ov, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_scrollable(s_l.ov, false);
+    lv_obj_set_clickable(s_l.ov, true);
+    lv_obj_set_style_bg_color(s_l.ov, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_l.ov, LV_OPA_30, 0);
+
+    lv_obj_t *card = hmi_card(s_l.ov, 10, 16, 6);
+    lv_obj_set_width(card, 770);
+    lv_obj_center(card);
+    char t[48];
+    snprintf(t, sizeof(t), "P%d %s \xC2\xB7 force limits", s_sel + 1, s_r.pt[s_sel].name);
+    hmi_label(card, t, HMI_FS_HEAD, HMI_SEMIBOLD, HMI_TEXT);
+
+    /* A header row, then a row per check: number, three fields, the force last measured */
+    static const char *const heads[4] = {"Position, mm", "Min, gf", "Max, gf", "Last, gf"};
+    for (int i = -1; i < INSPECT_CHECKS; i++) {
+        lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, 12);
+        lv_obj_set_width(r, LV_PCT(100));
+        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        snprintf(t, sizeof(t), "%d", i + 1);
+        lv_obj_set_width(hmi_label(r, i < 0 ? "" : t, HMI_FS_LARGE, HMI_SEMIBOLD, HMI_TEXT), 24);
+        for (int f = 0; f < 4; f++) {
+            if (i < 0 || f == 3) {
+                lv_obj_t *l = hmi_label(r, i < 0 ? heads[f] : "", i < 0 ? HMI_FS_SMALL : HMI_FS_LARGE,
+                                        i < 0 ? HMI_REGULAR : HMI_SEMIBOLD, HMI_TEXT_2);
+                lv_obj_set_width(l, 0);
+                lv_obj_set_flex_grow(l, 1);
+                lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0);
+                lv_obj_set_style_pad_right(l, 12, 0);
+                if (i >= 0) {
+                    s_l.last[i] = l;
+                }
+                continue;
+            }
+            lv_obj_t *box = hmi_control(r, 0, HMI_TOUCH_H);
+            lv_obj_set_flex_grow(box, 1);
+            lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_style_pad_hor(box, 12, 0);
+            s_l.val[i][f] = hmi_label(box, "", HMI_FS_LARGE, HMI_REGULAR, HMI_TEXT);
+            hmi_field_style(box, s_l.val[i][f], HMI_FIELD_EDIT);
+            lv_obj_add_event_cb(box, lim_cb, LV_EVENT_CLICKED, (void *)(intptr_t)(i * 3 + f));
+        }
+    }
+    s_l.note = hmi_label(card, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_width(s_l.note, LV_PCT(100));
+
+    lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_t *b = hmi_control(row, LV_SIZE_CONTENT, HMI_TOUCH_H);
+    lv_obj_set_style_pad_hor(b, 16, 0);
+    hmi_label(b, "Copy to every point", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(b, copy_all_cb, LV_EVENT_CLICKED, (void *)(intptr_t)1);
+    hmi_spacer(row);
+    b = hmi_filled_button(row, HMI_TOUCH_H, HMI_ACCENT, 4);
+    lv_obj_set_width(b, 170);
+    hmi_label(b, "Close", HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
+    lv_obj_add_event_cb(b, limits_close_cb, LV_EVENT_CLICKED, NULL);
+    limits_show();
 }
 
 /* ---- Edit dialog: the actions an operator rarely needs ---- */
@@ -738,7 +925,7 @@ static void build_right(lv_obj_t *col)
     lv_obj_set_size(c, LV_PCT(100), LV_PCT(100));
     s_t.detail = c;
 
-    /* Selected point (tap the name to rename), Press and Edit */
+    /* Selected point (tap the name to rename), Press, Limits and Edit */
     lv_obj_t *head = hmi_box(c, LV_FLEX_FLOW_ROW, HMI_GAP);
     lv_obj_set_width(head, LV_PCT(100));
     lv_obj_set_flex_align(head, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -757,6 +944,10 @@ static void build_right(lv_obj_t *col)
     lv_obj_set_style_pad_hor(b, 14, 0);
     hmi_label(b, "Press", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(b, press_cb, LV_EVENT_CLICKED, NULL);
+    b = hmi_control(head, LV_SIZE_CONTENT, TITLE_BTN_H);
+    lv_obj_set_style_pad_hor(b, 14, 0);
+    hmi_label(b, "Limits", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(b, limits_cb, LV_EVENT_CLICKED, NULL);
     b = hmi_control(head, LV_SIZE_CONTENT, TITLE_BTN_H);
     lv_obj_set_style_pad_hor(b, 14, 0);
     hmi_label(b, "Edit", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
@@ -832,6 +1023,7 @@ static void update(void)
     ecat_axes_read(&s_ax);
     const bool have = s_sel < s_r.n_points;
     const inspect_point_t *p = have ? &s_r.pt[s_sel] : NULL;
+    const double upmm = impact_upmm();
     char t[64];
     if (have) {
         snprintf(t, sizeof(t), "P%d \xC2\xB7 %s%s", s_sel + 1, p->name, p->enabled ? "" : " (off)");
@@ -841,8 +1033,9 @@ static void update(void)
     hmi_set_text(s_t.sel_title, t);
     for (int k = 0; k < POS_ROWS; k++) {
         const int role = k < INSPECT_AX_IMPACT ? k : INSPECT_AX_IMPACT;
-        const int32_t want = !have ? 0 : k == POS_ROWS - 1 ? p->end : p->pos[role];
-        if (have) {
+        const bool end = k == POS_ROWS - 1;
+        const int32_t want = !have ? 0 : p->pos[role] + (end ? (int32_t)lround((double)p->press.stroke_mm * upmm) : 0);
+        if (have && (!end || upmm != 0.0)) {
             fmt_pos(role, want, t, sizeof(t));
         } else {
             snprintf(t, sizeof(t), "\xE2\x80\x94");
@@ -859,17 +1052,20 @@ static void update(void)
     }
     if (!have) {
         t[0] = '\0';
-    } else if (!past(p->pos[INSPECT_AX_IMPACT], p->end)) {
-        snprintf(t, sizeof(t), "End not taught");
     } else {
-        double upp;
-        const char *unit;
-        inspect_axis_scale(INSPECT_AX_IMPACT, &upp, &unit);
-        snprintf(t, sizeof(t), "Stroke %.3f %s", fabs((double)p->end - p->pos[INSPECT_AX_IMPACT]) / upp, unit);
+        int set = 0;
+        for (int i = 0; i < INSPECT_CHECKS; i++) {
+            set += inspect_check_set(&p->press.chk[i]);
+        }
+        if (set == INSPECT_CHECKS) {
+            snprintf(t, sizeof(t), "Press %.3f mm", (double)p->press.stroke_mm);
+        } else {
+            snprintf(t, sizeof(t), "Limits not set");
+        }
+        lv_obj_set_style_text_color(s_t.stroke, HMI_C(set == INSPECT_CHECKS ? HMI_TEXT_2 : HMI_CRITICAL), 0);
     }
     hmi_set_text(s_t.stroke, t);
-    lv_obj_set_style_text_color(s_t.stroke, HMI_C(have && !past(p->pos[INSPECT_AX_IMPACT], p->end) ? HMI_CRITICAL
-                                                                                                   : HMI_TEXT_2), 0);
+    limits_show();
 }
 
 static void poll_cb(lv_timer_t *t)
@@ -896,6 +1092,7 @@ static void deleted_cb(lv_event_t *e)
         lv_obj_delete(s_teach_ov);
         s_teach_ov = NULL;
     }
+    limits_close_cb(NULL);
     memset(&s_t, 0, sizeof(s_t));
 }
 

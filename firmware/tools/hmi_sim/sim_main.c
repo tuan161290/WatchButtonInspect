@@ -103,7 +103,8 @@ static bool scene(const char *name)
     static const char *const scenes[][3] = {{"teach_teach", "teach", "Teach"},
                                             {"teach_press", "teach", "Press"},
                                             {"teach_edit", "teach", "Edit"},
-                                            {"loadcell_weight", "loadcell", "Known weight"}};
+                                            {"teach_limits", "teach", "Limits"},
+                                            {"loadcell_weight", "loadcell", "Weight"}};
     for (size_t i = 0; i < sizeof(scenes) / sizeof(scenes[0]); i++) {
         if (strcmp(name, scenes[i][0]) == 0) {
             hmi_open_page(scenes[i][1]);

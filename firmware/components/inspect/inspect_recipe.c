@@ -28,8 +28,18 @@ void inspect_press_defaults(inspect_press_t *p)
     p->press_mm_s = 0.5f;
     p->contact_gf = 5.0f;
     p->limit_gf = 500.0f;
+    p->stroke_mm = 0.5f;
     p->dwell_ms = 0;
+    p->stop_ms = 100;
     p->repeat = 1;
+    for (int i = 0; i < INSPECT_CHECKS; i++) {
+        p->chk[i].at_mm = 0.2f * (float)i; /* limits not set */
+    }
+}
+
+bool inspect_check_set(const inspect_check_t *c)
+{
+    return c->max_gf > 0.0f;
 }
 
 void inspect_machine_defaults(inspect_machine_t *m)
@@ -77,9 +87,11 @@ int inspect_recipe_add(inspect_recipe_t *r, int at, const char *name, const int3
     for (int i = 0; i < INSPECT_AX_COUNT; i++) {
         p.pos[i] = pos ? pos[i] : 0;
     }
-    p.end = p.pos[INSPECT_AX_IMPACT]; /* not taught yet */
     if (r->n_points > 0) {
         p.press = r->pt[at > 0 ? at - 1 : 0].press;
+        for (int i = 0; i < INSPECT_CHECKS; i++) {
+            p.press.chk[i].min_gf = p.press.chk[i].max_gf = 0.0f;
+        }
     } else {
         inspect_press_defaults(&p.press);
     }
@@ -123,8 +135,19 @@ static void press_sanitize(inspect_press_t *p)
     if (p->dwell_ms > INSPECT_DWELL_MS_MAX) {
         p->dwell_ms = INSPECT_DWELL_MS_MAX;
     }
+    if (p->stop_ms > INSPECT_DWELL_MS_MAX) {
+        p->stop_ms = INSPECT_DWELL_MS_MAX;
+    }
     p->repeat = p->repeat < 1 ? 1 : p->repeat > INSPECT_REPEAT_MAX ? INSPECT_REPEAT_MAX : p->repeat;
-    p->reserved = 0;
+    p->stop = p->stop ? 1 : 0;
+    memset(p->reserved, 0, sizeof(p->reserved));
+    p->stroke_mm = clampf(p->stroke_mm, 0.0f, INSPECT_STROKE_MM_MAX);
+    for (int i = 0; i < INSPECT_CHECKS; i++) {
+        inspect_check_t *c = &p->chk[i];
+        c->at_mm = clampf(c->at_mm, 0.0f, INSPECT_STROKE_MM_MAX);
+        c->min_gf = clampf(c->min_gf, 0.0f, INSPECT_FORCE_GF_MAX);
+        c->max_gf = clampf(c->max_gf, 0.0f, INSPECT_FORCE_GF_MAX);
+    }
 }
 
 void inspect_recipe_sanitize(inspect_recipe_t *r)
@@ -171,14 +194,29 @@ static const char *point_check(const inspect_point_t *p, const inspect_machine_t
     if (((int64_t)p->pos[INSPECT_AX_IMPACT] - m->safe_impact) * dir <= 0) {
         return "Start is not in front of the safe position (check the Impact direction)";
     }
-    if (((int64_t)p->end - p->pos[INSPECT_AX_IMPACT]) * dir <= 0) {
-        return "End is not past Start: teach Start and End";
+    if (!(q->stroke_mm >= 0.01f)) {
+        return "Press distance must be above 0";
     }
     if (!(q->contact_gf > 0.0f)) {
         return "Contact force must be above 0";
     }
     if (!(q->limit_gf > q->contact_gf)) {
         return "Limit force must be above the contact force";
+    }
+    for (int i = 0; i < INSPECT_CHECKS; i++) {
+        const inspect_check_t *c = &q->chk[i];
+        if (i > 0 && !(c->at_mm > q->chk[i - 1].at_mm)) {
+            return "The check positions must rise from 1 to 3";
+        }
+        if (c->at_mm > q->stroke_mm + 1e-4f) {
+            return "A check position is past the press distance";
+        }
+        if (c->min_gf > 0.0f && !(c->max_gf > c->min_gf)) {
+            return "Max force must be above Min";
+        }
+        if (inspect_check_set(c) && !(q->limit_gf > c->max_gf)) {
+            return "Limit force must be above every Max force";
+        }
     }
     return NULL;
 }

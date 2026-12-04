@@ -3,8 +3,8 @@
  * mockup's rows, user 2026-10-11: easier to hit on the touch screen). Built: Servo
  * (hmi_page_servo.c), EtherCAT (hmi_page_ethercat.c), System (display settings and screen
  * timeouts, here) and System info (hmi_page_info.c), and the IO monitor (hmi_page_io.c, off the
- * rail on the 4" layout). No Time and no Network on this machine (user, 2026-11-26: no clock, no
- * Wi-Fi). Recipe,
+ * rail on the 4" layout). No Network on this machine (user, 2026-11-26: no Wi-Fi); the clock
+ * is set in Results (hmi_page_result.c). Recipe,
  * User & password, Maintenance and Backup / restore have no page yet and get no tile on the 4"
  * screen (user, 2026-11-26: fewer, bigger tiles). Sub-pages keep Settings selected on the rail and
  * show the breadcrumb "Settings › Page" (docs/HMI_THEME.md section 1).
@@ -38,6 +38,7 @@ typedef enum {
     SUB_BACKUP = HMI_SET_BACKUP,
     SUB_IO = HMI_SET_IO,
     SUB_LOADCELL = HMI_SET_LOADCELL,
+    SUB_RESULT = HMI_SET_RESULT,
     SUB_COUNT = HMI_SET_COUNT,
 } sub_t;
 
@@ -58,10 +59,11 @@ static const struct {
     [SUB_BACKUP] = {"Backup", "Backup / restore", "Export and import (SD card)", "Admin", HMI_ICON_DOWNLOAD},
     [SUB_IO] = {"IO monitor", "IO monitor", "Buttons, lamps, vacuum", "Engineer", HMI_ICON_CHIP},
     [SUB_LOADCELL] = {"Load cell", "Load cell", "Live force, calibration", "Engineer", HMI_ICON_WRENCH},
+    [SUB_RESULT] = {"Results", "Results", "USB disk, QR code, clock, counter", "Engineer", HMI_ICON_DOWNLOAD},
 };
 
 /* Tiles of the 4" list, in this order */
-static const sub_t s_tiles[] = {SUB_SERVO, SUB_ETHERCAT, SUB_IO, SUB_LOADCELL, SUB_SYSTEM, SUB_INFO};
+static const sub_t s_tiles[] = {SUB_SERVO, SUB_ETHERCAT, SUB_IO, SUB_LOADCELL, SUB_RESULT, SUB_SYSTEM, SUB_INFO};
 #define N_TILES ((int)(sizeof(s_tiles) / sizeof(s_tiles[0])))
 
 typedef enum {
@@ -150,7 +152,7 @@ static lv_obj_t *crumb_create(lv_obj_t *root, sub_t sub)
 static bool built(sub_t sub)
 {
     return sub == SUB_SERVO || sub == SUB_SYSTEM || sub == SUB_ETHERCAT || sub == SUB_INFO || sub == SUB_IO ||
-           sub == SUB_LOADCELL;
+           sub == SUB_LOADCELL || sub == SUB_RESULT;
 }
 
 static void tile_create(lv_obj_t *grid, sub_t sub, int index)
@@ -547,6 +549,8 @@ static void show(sub_t sub)
         hmi_info_create(s_root, crumb_create(s_root, sub));
     } else if (sub == SUB_LOADCELL) {
         hmi_loadcell_create(s_root, crumb_create(s_root, sub));
+    } else if (sub == SUB_RESULT) {
+        hmi_result_create(s_root, crumb_create(s_root, sub));
     } else {
         crumb_create(s_root, sub);
         hmi_todo_card(s_root);

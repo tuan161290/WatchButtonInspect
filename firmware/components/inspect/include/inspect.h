@@ -48,6 +48,20 @@ typedef struct {
 /** Give the sequence its load cell (NULL: none). */
 void inspect_force_register(const inspect_force_source_t *src);
 
+/* ---- Hooks (components/result) ---- */
+
+typedef struct {
+    void *ctx;
+    /** Before a cycle over all points starts, from the caller of inspect_run().
+     *  @return false: refused with INSPECT_ERR_NO_CODE; `why` gets a static detail text */
+    bool (*may_start)(void *ctx, const char **why);
+    /** A cycle over all points has finished (not stopped, no error). From the sequence task: must not block. */
+    void (*finished)(void *ctx, const inspect_recipe_t *recipe, const inspect_status_t *st);
+} inspect_hooks_t;
+
+/** `hooks` must stay valid. */
+void inspect_hooks_register(const inspect_hooks_t *hooks);
+
 /* ---- Runs ---- */
 
 /**

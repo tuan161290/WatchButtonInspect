@@ -56,6 +56,7 @@ INCLUDES = [
     os.path.join(FW, "components", "inspect", "include"),
     os.path.join(FW, "components", "loadcell", "include"),
     os.path.join(FW, "components", "panel", "include"),
+    os.path.join(FW, "components", "result", "include"),
     LVGL,
     os.path.join(LVGL, "src"),
 ]

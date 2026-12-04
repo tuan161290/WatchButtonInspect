@@ -35,9 +35,10 @@ static const char *TAG = "inspect";
 #define STEP_SAMPLES     64     /* load-cell samples taken per step at most (2 per step at 1000 SPS) */
 /* 2 (2026-11-26): taught Start and End per point instead of standby + search; approach_mm in place
  * of release_mm. Version 1 data is converted when loaded (recipe_from_v1, machine load).
+ * Recipe 3 (2026-12-04): stroke_mm in place of the taught End, check positions with force limits.
  * Machine 3 (2026-11-26): vacuum_ms added at the end; versions 1 and 2 load into the front. */
 #define MACHINE_VERSION  3
-#define RECIPE_VERSION   2
+#define RECIPE_VERSION   3
 #define KEY_MACHINE      "insp_m"
 
 typedef struct {
@@ -60,6 +61,27 @@ typedef struct {
     uint16_t reserved;
     inspect_recipe_t r;
 } recipe_blob_t;
+
+/* Version 2 layout of a recipe, only to convert it. */
+typedef struct {
+    char name[INSPECT_NAME_LEN];
+    uint8_t enabled;
+    uint8_t reserved[3];
+    int32_t pos[INSPECT_AX_COUNT];
+    int32_t end;
+    float press_mm_s, contact_gf, limit_gf;
+    uint16_t dwell_ms;
+    uint8_t repeat, reserved2;
+} point_v2_t;
+
+typedef struct {
+    uint16_t version;
+    uint16_t reserved;
+    char name[INSPECT_NAME_LEN];
+    uint8_t n_points;
+    uint8_t reserved2[3];
+    point_v2_t pt[INSPECT_MAX_POINTS];
+} recipe_blob_v2_t;
 
 /* Version 1 layout of a recipe, only to convert it. */
 typedef struct {
@@ -87,6 +109,7 @@ static EXT_RAM_BSS_ATTR ecat_axes_status_t s_axes;
 static EXT_RAM_BSS_ATTR inspect_recipe_t s_recipe;
 static EXT_RAM_BSS_ATTR recipe_blob_t s_blob;
 static EXT_RAM_BSS_ATTR recipe_blob_v1_t s_blob_v1;
+static EXT_RAM_BSS_ATTR recipe_blob_v2_t s_blob_v2;
 static EXT_RAM_BSS_ATTR inspect_trace_pt_t s_trace[TRACE_CAP];
 static inspect_sample_t s_samples[STEP_SAMPLES];
 static inspect_machine_t s_machine;
@@ -95,6 +118,7 @@ static inspect_in_t s_in;
 static int s_idx[INSPECT_AX_COUNT]; /* role -> index into s_axes.axis[], -1 = not found */
 static inspect_force_source_t s_force;
 static bool s_has_force;
+static const inspect_hooks_t *s_hooks;
 static SemaphoreHandle_t s_lock;
 static StaticSemaphore_t s_lock_buf;
 static bool s_started;
@@ -318,7 +342,7 @@ static void inspect_task(void *arg)
     static EXT_RAM_BSS_ATTR inspect_status_t st;
     static EXT_RAM_BSS_ATTR inspect_recipe_t run_recipe;
     static inspect_machine_t run_machine;
-    bool was_error = false;
+    bool was_error = false, all_points = false;
     uint8_t last_state = INSPECT_ST_IDLE;
     TickType_t wake = xTaskGetTickCount();
 
@@ -333,6 +357,7 @@ static void inspect_task(void *arg)
             st = s_seq.st;
             run_recipe = s_seq.r;
             run_machine = s_seq.m;
+            all_points = s_seq.rq.point < 0;
         }
         unlock();
 
@@ -345,8 +370,11 @@ static void inspect_task(void *arg)
                 ESP_LOGE(TAG, "%s stopped: %s (point %d, axis %d, axis error %u)", inspect_run_text(st.run),
                          inspect_err_text(st.error), st.point + 1, st.err_axis, st.axis_error);
             } else {
-                ESP_LOGI(TAG, "%s %s in %" PRIu32 " ms", inspect_run_text(st.run), st.done ? "done" : "stopped",
-                         st.run_ms);
+                ESP_LOGI(TAG, "%s %s in %" PRIu32 " ms%s%s", inspect_run_text(st.run), st.done ? "done" : "stopped",
+                         st.run_ms, st.verdict ? ": " : "", inspect_verdict_text(st.verdict));
+                if (st.done && st.run == INSPECT_RUN_CYCLE && all_points && s_hooks) {
+                    s_hooks->finished(s_hooks->ctx, &run_recipe, &st);
+                }
             }
         }
         if (error != was_error) {
@@ -362,6 +390,13 @@ static void inspect_task(void *arg)
 inspect_err_t inspect_run(const inspect_request_t *rq, const char **why)
 {
     inspect_scale_t sc;
+    const char *detail = "";
+    if (rq->run == INSPECT_RUN_CYCLE && rq->point < 0 && s_hooks && !s_hooks->may_start(s_hooks->ctx, &detail)) {
+        if (why) {
+            *why = detail;
+        }
+        return INSPECT_ERR_NO_CODE;
+    }
     lock();
     read_inputs();
     make_scale(&sc);
@@ -479,6 +514,11 @@ bool inspect_curve(int point, inspect_curve_t *out)
     return true;
 }
 
+void inspect_hooks_register(const inspect_hooks_t *hooks)
+{
+    s_hooks = hooks;
+}
+
 void inspect_force_register(const inspect_force_source_t *src)
 {
     lock();
@@ -496,8 +536,30 @@ static void recipe_key(uint8_t slot, char *key, size_t len)
     snprintf(key, len, "insp_r%u", (unsigned)slot);
 }
 
-/* Names, X, A and the press speed, forces and repeats are kept; the old standby becomes Start and
- * End stays equal to it, so every point needs End taught before a cycle runs. */
+/* Everything but End is kept. The stroke is the default: End was in drive units, and their mm are not
+ * known for sure before the bus runs. The force limits start unset. */
+static void recipe_from_v2(const recipe_blob_v2_t *o, inspect_recipe_t *r)
+{
+    inspect_recipe_init(r, NULL);
+    memcpy(r->name, o->name, sizeof(r->name));
+    r->n_points = o->n_points > INSPECT_MAX_POINTS ? INSPECT_MAX_POINTS : o->n_points;
+    for (int i = 0; i < r->n_points; i++) {
+        const point_v2_t *a = &o->pt[i];
+        inspect_point_t *b = &r->pt[i];
+        memcpy(b->name, a->name, sizeof(b->name));
+        b->enabled = a->enabled;
+        memcpy(b->pos, a->pos, sizeof(b->pos));
+        inspect_press_defaults(&b->press);
+        b->press.press_mm_s = a->press_mm_s;
+        b->press.contact_gf = a->contact_gf;
+        b->press.limit_gf = a->limit_gf;
+        b->press.dwell_ms = a->dwell_ms;
+        b->press.repeat = a->repeat;
+    }
+}
+
+/* Names, X, A and the press speed, forces and repeats are kept; the old standby becomes Start: it
+ * has to be taught again. */
 static void recipe_from_v1(const recipe_blob_v1_t *o, inspect_recipe_t *r)
 {
     inspect_recipe_init(r, NULL);
@@ -509,7 +571,7 @@ static void recipe_from_v1(const recipe_blob_v1_t *o, inspect_recipe_t *r)
         memcpy(b->name, a->name, sizeof(b->name));
         b->enabled = a->enabled;
         memcpy(b->pos, a->pos, sizeof(b->pos));
-        b->end = b->pos[INSPECT_AX_IMPACT];
+        inspect_press_defaults(&b->press);
         b->press.press_mm_s = a->press_mm_s;
         b->press.contact_gf = a->contact_gf;
         b->press.limit_gf = a->limit_gf;
@@ -526,10 +588,15 @@ static void recipe_load_locked(uint8_t slot)
     if (machine_store_load(key, &s_blob, sizeof(s_blob)) == ESP_OK && s_blob.version == RECIPE_VERSION) {
         s_recipe = s_blob.r;
         inspect_recipe_sanitize(&s_recipe);
+    } else if (machine_store_load(key, &s_blob_v2, sizeof(s_blob_v2)) == ESP_OK && s_blob_v2.version == 2) {
+        recipe_from_v2(&s_blob_v2, &s_recipe);
+        inspect_recipe_sanitize(&s_recipe);
+        ESP_LOGW(TAG, "recipe %u converted from version 2: check the press distance, set the force limits",
+                 (unsigned)slot + 1);
     } else if (machine_store_load(key, &s_blob_v1, sizeof(s_blob_v1)) == ESP_OK && s_blob_v1.version == 1) {
         recipe_from_v1(&s_blob_v1, &s_recipe);
         inspect_recipe_sanitize(&s_recipe);
-        ESP_LOGW(TAG, "recipe %u converted from version 1: teach End of every point", (unsigned)slot + 1);
+        ESP_LOGW(TAG, "recipe %u converted from version 1: teach Start of every point, set the force limits", (unsigned)slot + 1);
     } else {
         char name[INSPECT_NAME_LEN];
         snprintf(name, sizeof(name), "Model %u", (unsigned)slot + 1);
