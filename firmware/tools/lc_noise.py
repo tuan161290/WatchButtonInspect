@@ -11,7 +11,7 @@ import serial
 
 port = sys.argv[1]
 n = int(sys.argv[2]) if len(sys.argv) > 2 else 4096
-scale = float(sys.argv[3]) if len(sys.argv) > 3 else 348.25
+scale = float(sys.argv[3]) if len(sys.argv) > 3 else 1053.0
 save = sys.argv[4] if len(sys.argv) > 4 else None
 
 s = serial.Serial()

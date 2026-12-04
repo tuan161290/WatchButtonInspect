@@ -29,6 +29,7 @@ typedef struct {
     bool running;          /*!< A sample arrived within the last LOADCELL_STALE_MS */
     bool calibrated;       /*!< counts_per_gf is set */
     bool taring;           /*!< A tare is collecting samples */
+    bool saturated;        /*!< `average` is at the ADC's limit: no bridge signal (open or wrong wire), no force */
     int32_t raw;           /*!< Last sample, ADC counts (24-bit, signed) */
     int32_t average;       /*!< Moving average of the last CONFIG_LOADCELL_FILTER_SAMPLES samples */
     int32_t zero;          /*!< Counts at zero force */
@@ -49,10 +50,11 @@ esp_err_t loadcell_start(void);
 
 void loadcell_status(loadcell_status_t *out);
 
-/** Force since the last tare. @return false if not running, stale or not calibrated */
+/** Force since the last tare. @return false if not running, stale, saturated or not calibrated */
 bool loadcell_read_gf(float *gf);
 
-/** Zero the reading with the next CONFIG_LOADCELL_TARE_SAMPLES samples (returns at once). */
+/** Zero the reading with the next CONFIG_LOADCELL_TARE_SAMPLES samples (returns at once). A
+ *  saturated average is not taken: the zero stays as it was. */
 void loadcell_tare(void);
 
 /**
@@ -83,6 +85,7 @@ float loadcell_scale_from_sheet(float capacity_gf, float mv_per_v);
 /**
  * Calibrate without a weight: scale from the data (negative: a push lowers the counts), zero =
  * the reading now (no load on the probe). Capacity and rated output are stored with it.
+ * @return ESP_ERR_INVALID_STATE (nothing changed) while the ADC is saturated
  */
 esp_err_t loadcell_calibrate_sheet(float capacity_gf, float mv_per_v, bool negative);
 
@@ -107,6 +110,17 @@ int loadcell_filter(void);
 
 /** Copy the next `n` raw samples into `buf` (blocks up to `timeout_ms`): noise analysis. */
 esp_err_t loadcell_capture(int32_t *buf, int n, uint32_t timeout_ms);
+
+/** Voltages at the ADS1220's pins, to find a wrong or open load-cell wire. */
+typedef struct {
+    float avdd;       /*!< AVDD - AVSS, V (internal reference) */
+    float ain0, ain1; /*!< To AVSS, V. Both about avdd / 2 with a bridge wired right */
+    float source_ohm; /*!< Between AIN0 and AIN1 as the 10 uA burn-out sources see it; >= 1e5: open */
+    float short_uv;   /*!< Inputs shorted inside the chip, gain of Kconfig: the ADC's own offset, uV */
+} loadcell_diag_t;
+
+/** Measure them: the force reading stops for about 0.2 s (no valid reading), so not during a cycle. */
+esp_err_t loadcell_diagnose(loadcell_diag_t *out, uint32_t timeout_ms);
 
 /** Capacity (gf) and rated output (mV/V) last stored, or those of the fitted cell. */
 void loadcell_sheet(float *capacity_gf, float *mv_per_v);

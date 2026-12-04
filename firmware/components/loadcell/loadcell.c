@@ -47,13 +47,14 @@ static const char *TAG = "loadcell";
 #define RETRY_US       1000000
 #define NOISE_BLOCK    512
 #define FILTER_MAX     64
+#define RAW_LIMIT      8388000 /* an average beyond it: the input is outside the ADC's range */
 #define CAL_KEY        "lc_cal"
 #define CAL_VERSION    2 /* 2 (2026-11-27): the cell's capacity and rated output added; 1 still loads */
 
-/* The load cell fitted (user, 2026-11-27): 3 kgf, 0.973 mV/V. Only the starting values of the
+/* The load cell fitted (user, 2026-12-03): K101-5-20, 20 N = 2039.4 gf, 2.0 mV/V +-10 %. Only the starting values of the
  * Settings > Load cell page; what the operator enters there is stored. */
-#define SHEET_CAPACITY_GF 3000.0f
-#define SHEET_MV_PER_V    0.973f
+#define SHEET_CAPACITY_GF 2039.4f
+#define SHEET_MV_PER_V    2.0f
 
 typedef struct {
     uint16_t version;
@@ -96,6 +97,11 @@ static struct {
 static uint32_t s_hist_n; /* samples written into s_hist since start-up */
 static int32_t *s_cap_buf; /* loadcell_capture(): raw samples go here until s_cap_i reaches s_cap_n */
 static int s_cap_n, s_cap_i;
+
+static SemaphoreHandle_t s_diag_done;
+static loadcell_diag_t s_diag;
+static esp_err_t s_diag_err;
+static volatile bool s_diag_req;
 
 /* Task only. */
 static uint32_t s_rate_count;
@@ -175,6 +181,72 @@ static esp_err_t configure(bool verbose)
     return command(CMD_START);
 }
 
+/* ---- Diagnosis (task only) ---- */
+
+#define R0_SINGLE(ain) (uint8_t)((0x8 + (ain)) << 4 | 0x01) /* AINn to AVSS, PGA bypassed, gain 1 */
+#define R0_PAIR        (uint8_t)(CONFIG_LOADCELL_MUX << 4 | 0x01)
+#define R0_AVDD        0xD1 /* (AVDD - AVSS) / 4, PGA bypassed */
+#define R0_SHORT       (uint8_t)(0xE << 4 | CONFIG_LOADCELL_GAIN_CODE << 1) /* inputs at (AVDD + AVSS) / 2 */
+#define R2_INTERNAL    0x00 /* 2.048 V */
+#define R2_AVDD        0xC0
+
+/* One input with other settings: average of 16 results as a fraction of full scale. */
+static esp_err_t diag_read(uint8_t r0, bool burnout, uint8_t r2, float *out)
+{
+    const uint8_t wr[5] = {CMD_WREG(0, 4), r0, (uint8_t)(6 << 5 | 0x04 | (burnout ? 1 : 0)), r2, 0x00};
+    esp_err_t err = xfer(wr, NULL, sizeof(wr)); /* writing registers restarts the conversion */
+    if (err != ESP_OK) {
+        return err;
+    }
+    vTaskDelay(pdMS_TO_TICKS(10)); /* reference and input settle */
+    (void)ulTaskNotifyTake(pdTRUE, 0);
+    int64_t sum = 0;
+    for (int i = 0; i < 18; i++) {
+        static const uint8_t zeros[3] = {0, 0, 0};
+        uint8_t rx[3];
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20)) == 0) {
+            return ESP_ERR_TIMEOUT;
+        }
+        if ((err = xfer(zeros, rx, sizeof(rx))) != ESP_OK) {
+            return err;
+        }
+        int32_t raw = (int32_t)((uint32_t)rx[0] << 16 | (uint32_t)rx[1] << 8 | rx[2]);
+        raw -= raw & 0x800000 ? 0x1000000 : 0;
+        sum += i >= 2 ? raw : 0;
+    }
+    *out = (float)((double)sum / 16 / 8388608.0);
+    return ESP_OK;
+}
+
+static esp_err_t diag_run(loadcell_diag_t *d)
+{
+    float v, off, on;
+    esp_err_t err;
+    if ((err = diag_read(R0_AVDD, false, R2_INTERNAL, &v)) != ESP_OK) {
+        return err;
+    }
+    d->avdd = v * 2.048f * 4.0f;
+    const uint8_t p = CONFIG_LOADCELL_MUX == 3 ? 1 : CONFIG_LOADCELL_MUX == 5 ? 2 : 0; /* positive input */
+    if ((err = diag_read(R0_SINGLE(p), false, R2_AVDD, &v)) != ESP_OK) {
+        return err;
+    }
+    d->ain0 = v * d->avdd;
+    if ((err = diag_read(R0_SINGLE(p + 1), false, R2_AVDD, &v)) != ESP_OK) {
+        return err;
+    }
+    d->ain1 = v * d->avdd;
+    if ((err = diag_read(R0_PAIR, false, R2_AVDD, &off)) != ESP_OK ||
+        (err = diag_read(R0_PAIR, true, R2_AVDD, &on)) != ESP_OK) {
+        return err;
+    }
+    d->source_ohm = fabsf(on - off) * d->avdd / 10e-6f;
+    if ((err = diag_read(R0_SHORT, false, R2_AVDD, &v)) != ESP_OK) {
+        return err;
+    }
+    d->short_uv = v * d->avdd / (float)(1u << CONFIG_LOADCELL_GAIN_CODE) * 1e6f;
+    return ESP_OK;
+}
+
 /* ---- Samples ---- */
 
 static void IRAM_ATTR drdy_isr(void *arg)
@@ -214,7 +286,9 @@ static void take_sample(int32_t raw, int64_t now)
         if (++s_acc_count >= s_acc_n) {
             const int32_t avg = (int32_t)(s_acc_sum / s_acc_count);
             if (s_acc == ACC_TARE) {
-                s_st.zero = avg;
+                if (avg < RAW_LIMIT && avg > -RAW_LIMIT) { /* never zero away a missing signal */
+                    s_st.zero = avg;
+                }
                 s_st.taring = false;
             } else {
                 s_acc_result = avg;
@@ -224,6 +298,7 @@ static void take_sample(int32_t raw, int64_t now)
             s_acc = ACC_NONE;
         }
     }
+    s_st.saturated = s_st.average >= RAW_LIMIT || s_st.average <= -RAW_LIMIT;
     s_st.gf = s_st.counts_per_gf != 0.0f ? (float)(s_st.average - s_st.zero) / s_st.counts_per_gf : 0.0f;
     taskEXIT_CRITICAL(&s_mux);
     if (measured) {
@@ -265,6 +340,16 @@ static void loadcell_task(void *arg)
     s_rate_t0 = esp_timer_get_time();
     int64_t last_retry = 0;
     for (;;) {
+        if (s_diag_req) {
+            s_diag_req = false;
+            s_diag_err = diag_run(&s_diag);
+            const bool ok = configure(false) == ESP_OK;
+            taskENTER_CRITICAL(&s_mux);
+            s_st.found = ok;
+            taskEXIT_CRITICAL(&s_mux);
+            (void)ulTaskNotifyTake(pdTRUE, 0); /* a result of the other settings */
+            xSemaphoreGive(s_diag_done);
+        }
         if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WAIT_MS)) == 0 && gpio_get_level(BOARD_ADC_DRDY_GPIO) != 0) {
             /* No result for a while and none waiting: the converter stopped (unplugged, brown-out,
              * not fitted). Set it up again once a second; meanwhile the reading is stale and refused. */
@@ -316,10 +401,22 @@ bool loadcell_read_gf(float *gf)
 {
     const int64_t now = esp_timer_get_time();
     taskENTER_CRITICAL(&s_mux);
-    const bool ok = s_st.counts_per_gf != 0.0f && s_last_us && now - s_last_us < LOADCELL_STALE_MS * 1000;
+    const bool ok = s_st.counts_per_gf != 0.0f && !s_st.saturated && s_last_us && now - s_last_us < LOADCELL_STALE_MS * 1000;
     *gf = s_st.gf;
     taskEXIT_CRITICAL(&s_mux);
     return ok;
+}
+
+esp_err_t loadcell_diagnose(loadcell_diag_t *out, uint32_t timeout_ms)
+{
+    ESP_RETURN_ON_FALSE(s_diag_done, ESP_ERR_INVALID_STATE, TAG, "not started");
+    (void)xSemaphoreTake(s_diag_done, 0);
+    s_diag_req = true;
+    if (xSemaphoreTake(s_diag_done, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    *out = s_diag;
+    return s_diag_err;
 }
 
 void loadcell_tare(void)
@@ -509,6 +606,10 @@ esp_err_t loadcell_calibrate_sheet(float capacity_gf, float mv_per_v, bool negat
     const float scale = loadcell_scale_from_sheet(capacity_gf, mv_per_v);
     ESP_RETURN_ON_FALSE(scale > 0.0f && isfinite(scale), ESP_ERR_INVALID_ARG, TAG, "capacity or rated output");
     taskENTER_CRITICAL(&s_mux);
+    if (s_st.saturated) {
+        taskEXIT_CRITICAL(&s_mux);
+        return ESP_ERR_INVALID_STATE;
+    }
     s_capacity_gf = capacity_gf;
     s_mv_per_v = mv_per_v;
     s_st.counts_per_gf = negative ? -scale : scale;
@@ -523,7 +624,8 @@ esp_err_t loadcell_start(void)
 {
     ESP_RETURN_ON_FALSE(s_task == NULL, ESP_ERR_INVALID_STATE, TAG, "already started");
     s_measured = xSemaphoreCreateBinary();
-    ESP_RETURN_ON_FALSE(s_measured, ESP_ERR_NO_MEM, TAG, "semaphore");
+    s_diag_done = xSemaphoreCreateBinary();
+    ESP_RETURN_ON_FALSE(s_measured && s_diag_done, ESP_ERR_NO_MEM, TAG, "semaphore");
 
     cal_blob_t b = {0};
     if (machine_store_load(CAL_KEY, &b, sizeof(b)) == ESP_OK && b.version == CAL_VERSION && isfinite(b.counts_per_gf)) {

@@ -42,6 +42,7 @@ static struct {
     int mode;
     int op;
     float cap_gf, mv_per_v, weight_gf;
+    float stored_cap, stored_mv; /* the stored data the two fields were last filled from */
     bool zero_set;
     int32_t zero;
 } s_lc = {.weight_gf = 500.0f};
@@ -64,6 +65,8 @@ static struct {
 
 static const char *const s_windows[] = {"1 s", "5 s", "30 s"};
 static const uint32_t s_window_ms[] = {1000, 5000, 30000};
+
+#define ZERO_WARN_GF 20.0 /* a new zero this far from the current one: probably a load on the probe */
 
 /* ---- Helpers ---- */
 
@@ -129,7 +132,7 @@ static void show_fields(void)
     if (s_lc.weight_val) {
         snprintf(t, sizeof(t), "%.1f gf", (double)s_lc.weight_gf);
         hmi_set_text(s_lc.weight_val, t);
-        hmi_set_text(s_lc.zero_state, s_lc.zero_set ? "Zero set â" : "Set zero");
+        hmi_set_text(s_lc.zero_state, s_lc.zero_set ? "Zero set" : "Set zero");
         lv_obj_set_style_text_color(s_lc.zero_state, HMI_C(s_lc.zero_set ? HMI_SUCCESS : HMI_TEXT), 0);
     }
 }
@@ -140,6 +143,10 @@ static bool ready(void)
     loadcell_status(&s);
     if (!s.running) {
         message(s.found ? "No samples from the ADS1220." : "ADS1220 not found: check the wiring.", true);
+        return false;
+    }
+    if (s.saturated) { /* zeroing now would show 0 gf and hide the fault */
+        message("No signal from the load cell: check its wires.", true);
         return false;
     }
     if (s_lc.op != OP_NONE) {
@@ -261,14 +268,22 @@ static void measured(int32_t avg)
         s_lc.zero = avg;
         s_lc.zero_set = true;
         show_fields();
-        message("Zero set. Put the known force on the probe, then Calibrate.", false);
+        loadcell_status_t z;
+        loadcell_status(&z);
+        const double off = z.calibrated ? fabs((double)(avg - z.zero) / z.counts_per_gf) : 0.0;
+        if (off > ZERO_WARN_GF) {
+            snprintf(t, sizeof(t), "Zero set with %.0f gf on it. Is the probe free? If not, take the load off and set it again.", off);
+            message(t, true);
+        } else {
+            message("Zero set. Put the known force on the probe, then Calibrate.", false);
+        }
         return;
     }
     const double scale = (double)(avg - s_lc.zero) / s_lc.weight_gf;
     loadcell_status_t s;
     loadcell_status(&s);
     if (fabs((double)(avg - s_lc.zero)) < 10.0 * fmax(s.noise_counts, 1.0f)) {
-        message("The reading hardly changed: is the force on the probe?", true);
+        message("Same reading as at zero. Take the load off, set zero, put the load on, then Calibrate.", true);
         return;
     }
     const esp_err_t err = loadcell_set_calibration((float)scale, s_lc.zero);
@@ -566,15 +581,14 @@ static void build_right(lv_obj_t *row)
     lv_obj_set_width(c, 0);
     lv_obj_set_flex_grow(c, 1);
     lv_obj_set_height(c, LV_PCT(100));
-    static const char *const modes[] = {"Graph", "Data sheet", "Known weight"};
+    static const char *const modes[] = {"Graph", "Data sheet", "Weight"};
     hmi_segmented(c, modes, 3, 0, 48, s_lc.mode, mode_cb, NULL);
     s_lc.body = hmi_box(c, LV_FLEX_FLOW_COLUMN, 4);
     lv_obj_set_width(s_lc.body, LV_PCT(100));
     lv_obj_set_flex_grow(s_lc.body, 1);
     s_lc.message = hmi_label(c, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(s_lc.message, LV_PCT(100));
-    lv_label_set_long_mode(s_lc.message, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(s_lc.message, lv_font_get_line_height(hmi_font(HMI_FS_SMALL, HMI_REGULAR)));
+    lv_label_set_long_mode(s_lc.message, LV_LABEL_LONG_MODE_WRAP); /* two lines for the longer ones */
     build_body();
 }
 
@@ -587,12 +601,14 @@ static void update(void)
     char t[48];
     if (!s.found || !s.running) {
         hmi_tag_set(s_lc.tag, s.found ? "No samples" : "No ADS1220", HMI_CRITICAL_BG, HMI_CRITICAL);
+    } else if (s.saturated) {
+        hmi_tag_set(s_lc.tag, "No signal", HMI_CRITICAL_BG, HMI_CRITICAL);
     } else if (!s.calibrated) {
         hmi_tag_set(s_lc.tag, "Not calibrated", HMI_CAUTION_BG, HMI_CAUTION);
     } else {
         hmi_tag_set(s_lc.tag, "Calibrated", HMI_SUCCESS_BG, HMI_SUCCESS);
     }
-    if (s.calibrated && s.running) {
+    if (s.calibrated && s.running && !s.saturated) {
         snprintf(t, sizeof(t), "%.1f", (double)s.gf);
     } else {
         snprintf(t, sizeof(t), "\xE2\x80\x94");
@@ -617,6 +633,16 @@ static void update(void)
     if (s_g.empty) {
         hmi_set_text(s_g.empty, !s.running ? "No samples" : !s.calibrated ? "Calibrate first: the graph is in gf" : "");
         show_filter();
+    }
+
+    /* Stored from somewhere else (console 'lc sheet') while the page is open: show it, or Apply
+     * would write the old values back. */
+    float cap, mv;
+    loadcell_sheet(&cap, &mv);
+    if (cap != s_lc.stored_cap || mv != s_lc.stored_mv) {
+        s_lc.cap_gf = s_lc.stored_cap = cap;
+        s_lc.mv_per_v = s_lc.stored_mv = mv;
+        show_fields();
     }
 
     int32_t avg;
@@ -648,6 +674,8 @@ void hmi_loadcell_create(lv_obj_t *root, lv_obj_t *head)
     (void)head;
     s_lc.op = OP_NONE;
     loadcell_sheet(&s_lc.cap_gf, &s_lc.mv_per_v);
+    s_lc.stored_cap = s_lc.cap_gf;
+    s_lc.stored_mv = s_lc.mv_per_v;
     s_lc.root = hmi_box(root, LV_FLEX_FLOW_ROW, HMI_GAP);
     lv_obj_set_width(s_lc.root, LV_PCT(100));
     lv_obj_set_flex_grow(s_lc.root, 1);

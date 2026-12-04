@@ -18,6 +18,7 @@ static void usage(void)
 {
     printf("lc                     status: raw counts, force, rate, noise, calibration\n"
            "lc watch [s]           print the force 10 times a second (default 5 s)\n"
+           "lc diag                voltages at the ADC pins: finds a wrong or open load-cell wire\n"
            "lc tare                zero the force now\n"
            "lc filter [n]          moving average of the live force, 1..64 samples (stored)\n"
            "lc dump [n]            print n raw samples, one per line (default 2048, max 8192)\n"
@@ -25,7 +26,7 @@ static void usage(void)
            "lc cal <gf>            a known force <gf> on the probe: compute and store the scale\n"
            "lc scale <counts/gf>   set the scale by hand (keeps the zero)\n"
            "lc sheet <gf> <mV/V>   no weight: scale from the cell's capacity and rated output, zero now\n"
-           "                       (e.g. lc sheet 3000 0.973); a negative mV/V flips the sign\n");
+           "                       (e.g. lc sheet 2039.4 2.0); a negative mV/V flips the sign\n");
 }
 
 static void print_status(void)
@@ -38,13 +39,35 @@ static void print_status(void)
     printf("raw %" PRId32 ", average %" PRId32 " (%d samples), zero %" PRId32 ", noise %.1f counts rms per sample, "
            "%.1f in the average\n",
            s.raw, s.average, loadcell_filter(), s.zero, (double)s.noise_counts, (double)s.noise_avg_counts);
-    if (s.calibrated) {
+    if (s.saturated) {
+        printf("NO BRIDGE SIGNAL: the ADC is at its limit (open or wrong load-cell wire). Type 'lc diag'.\n");
+    } else if (s.calibrated) {
         printf("force %.2f gf (scale %.4f counts/gf, noise %.3f gf rms, %.3f per sample)%s\n", (double)s.gf,
                (double)s.counts_per_gf, (double)fabsf(s.noise_avg_counts / s.counts_per_gf),
                (double)fabsf(s.noise_counts / s.counts_per_gf), s.taring ? ", taring" : "");
     } else {
         printf("NOT CALIBRATED: 'lc zero' with no load, then 'lc cal <gf>' with a known force.\n");
     }
+}
+
+static int diag(void)
+{
+    loadcell_diag_t d;
+    const esp_err_t err = loadcell_diagnose(&d, 1000);
+    if (err != ESP_OK) {
+        printf("Diagnosis failed (%s).\n", esp_err_to_name(err));
+        return 1;
+    }
+    const double a = d.avdd > 0.1f ? d.ain0 / d.avdd : 0, b = d.avdd > 0.1f ? d.ain1 / d.avdd : 0;
+    printf("AVDD %.3f V | AIN0 %.3f V (%.0f %% of AVDD) | AIN1 %.3f V (%.0f %%) | right: both about 50 %%\n",
+           (double)d.avdd, (double)d.ain0, a * 100, (double)d.ain1, b * 100);
+    if (d.source_ohm >= 1e5f) {
+        printf("AIN0 to AIN1: OPEN\n");
+    } else {
+        printf("AIN0 to AIN1: about %.0f ohm\n", (double)d.source_ohm);
+    }
+    printf("ADC offset with shorted inputs %.1f uV\n", (double)d.short_uv);
+    return 0;
 }
 
 static int cmd_lc(int argc, char **argv)
@@ -104,6 +127,14 @@ static int cmd_lc(int argc, char **argv)
         printf("END %s\n", esp_err_to_name(err));
         free(buf);
         return 0;
+    }
+    if (strcmp(op, "diag") == 0 && argc == 2) {
+        return diag();
+    }
+    if (s.saturated && (strcmp(op, "tare") == 0 || strcmp(op, "zero") == 0 || strcmp(op, "cal") == 0 ||
+                        strcmp(op, "sheet") == 0)) {
+        printf("Refused: the ADC is at its limit, there is no bridge signal. Type 'lc diag'.\n");
+        return 1;
     }
     if (strcmp(op, "tare") == 0 && argc == 2) {
         loadcell_tare();
