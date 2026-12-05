@@ -94,8 +94,8 @@ typedef struct {
     uint16_t tare_ms;      /*!< Time the load cell needs to zero itself */
     float collision_gf;    /*!< Force on the probe outside the press that stops the cycle */
     float approach_mm;     /*!< Standby: Impact stops this far before Start; the measuring move starts there */
-    uint16_t vacuum_ms;    /*!< Wait after the vacuum comes on before anything moves (version 3) */
-    uint16_t reserved2;
+    uint16_t clamp_ms;     /*!< Wait after the clamp solenoid switches, on or off (was vacuum_ms) */
+    uint16_t fix_ms;       /*!< The same for the fix solenoid (version 4) */
 } inspect_machine_t;
 
 #define INSPECT_SETTLE_MS_MAX   5000

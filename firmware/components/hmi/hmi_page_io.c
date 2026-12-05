@@ -3,13 +3,14 @@
  * over UART1, components/panel), not the EtherCAT remote IO of the EthercatHMI page (this machine
  * has none; user, 2026-11-27).
  *
- * Header: whether the IO board answers. Inputs: START 1, START 2, STOP, EMG STOP; the lamp shows
- * the contact closed (24 V on the board input), the text what it means for the machine; with the
- * board not answering every input reads as open. Outputs: the three button lamps and the vacuum.
+ * Header: whether the IO board answers. Inputs: the buttons, EMG STOP and the watch sensor; the lamp
+ * shows the contact closed (24 V on the board input); with the board not answering every input reads
+ * as open. A tap on STOP changes between NC and NO, a tap on WATCH whether a start needs it. Outputs in
+ * two cards: lamps, and buzzer with the solenoids.
  *
  * Force mode, for checking the wiring of the outputs:
  *   - refused while a run is in progress, confirmed in a dialog;
- *   - every output row then toggles its output, and the START buttons start nothing;
+ *   - every output row then toggles its output, the header says so, and the START buttons start nothing;
  *   - it ends when switched off or when the page is left; the outputs go back to the machine.
  */
 
@@ -19,18 +20,19 @@
 #include "panel.h"
 
 #define POLL_MS   100
-#define ROW_H     60
+#define ROW_H     58
+#define IN_ROW_H  48
 #define FORCE_BG  0x9D5D00
 
 typedef struct {
-    lv_obj_t *row, *lamp, *state;
+    lv_obj_t *row, *lamp, *state, *sub;
     int8_t shown; /* last state drawn, -1: none */
 } io_row_t;
 
 static struct {
     lv_obj_t *root;
     lv_timer_t *poll;
-    lv_obj_t *force_sw, *banner, *out_card;
+    lv_obj_t *force_sw, *out_card[2];
     lv_obj_t *link_lamp, *link_text;
     io_row_t in[PANEL_IN_COUNT];
     io_row_t out[PANEL_OUT_COUNT];
@@ -52,39 +54,72 @@ static void row_tappable(io_row_t *r, bool on)
     lv_obj_set_clickable(r->row, on);
 }
 
-static void io_row(lv_obj_t *card, io_row_t *r, const char *name, const char *kind, panel_io_info_t info)
+/* An output: name over its channel. An input (six of them): one line. */
+static void io_row(lv_obj_t *card, io_row_t *r, const char *name, int ch, bool input)
 {
-    r->row = hmi_box(card, LV_FLEX_FLOW_ROW, 12);
-    lv_obj_set_size(r->row, LV_PCT(100), ROW_H);
-    lv_obj_set_style_pad_hor(r->row, 10, 0);
+    r->row = hmi_box(card, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_set_size(r->row, LV_PCT(100), input ? IN_ROW_H : ROW_H);
+    lv_obj_set_style_pad_hor(r->row, 8, 0);
     lv_obj_set_style_radius(r->row, 6, 0);
     lv_obj_set_flex_align(r->row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     hmi_divider_top(r->row);
     r->lamp = hmi_lamp(r->row);
-    lv_obj_t *col = hmi_box(r->row, LV_FLEX_FLOW_COLUMN, 0);
+    lv_obj_t *col = hmi_box(r->row, input ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN, input ? 8 : 0);
     lv_obj_set_width(col, 0);
     lv_obj_set_flex_grow(col, 1);
+    if (input) {
+        lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    }
     hmi_label(col, name, HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT);
-    char t[48];
-    snprintf(t, sizeof(t), "IO board %s%d", kind, info.ch);
-    hmi_label(col, t, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
-    r->state = hmi_label(r->row, "", HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT_2);
+    char t[16];
+    snprintf(t, sizeof(t), "%s%d", input ? "IN" : "OUT", ch);
+    r->sub = hmi_label(col, t, input ? HMI_FS_TINY : HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    r->state = hmi_label(r->row, "", input ? HMI_FS_SMALL : HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT_2);
     r->shown = -1;
 }
 
-static lv_obj_t *io_card(lv_obj_t *body, const char *title, const char *note)
+static lv_obj_t *io_card(lv_obj_t *body, const char *title, int grow)
 {
-    lv_obj_t *card = hmi_card(body, 10, 12, 0);
+    lv_obj_t *card = hmi_card(body, 8, 8, 0);
     lv_obj_set_width(card, 0);
-    lv_obj_set_flex_grow(card, 1);
+    lv_obj_set_flex_grow(card, grow);
     lv_obj_set_height(card, LV_PCT(100));
-    lv_obj_t *t = hmi_box(card, LV_FLEX_FLOW_ROW, 8);
-    lv_obj_set_width(t, LV_PCT(100));
-    lv_obj_set_style_pad_bottom(t, 6, 0);
-    lv_obj_set_flex_align(t, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    hmi_card_title(t, title);
-    hmi_label(t, note, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_style_pad_bottom(hmi_card_title(card, title), 4, 0);
     return card;
+}
+
+/* ---- Settings behind two of the inputs ---- */
+
+static void cfg_done_cb(bool ok, void *user)
+{
+    if (!ok) {
+        return;
+    }
+    panel_cfg_t c;
+    panel_cfg_get(&c);
+    bool *v = user ? &c.use_watch : &c.stop_nc;
+    *v = !*v;
+    if (panel_cfg_set(&c) == ESP_ERR_INVALID_STATE) {
+        hmi_confirm("Not changed", "A run is in progress: stop it first.", "OK", false, NULL, NULL);
+    }
+}
+
+static void in_clicked_cb(lv_event_t *e)
+{
+    const bool watch = lv_event_get_user_data(e) != NULL;
+    panel_cfg_t c;
+    panel_cfg_get(&c);
+    if (watch) {
+        hmi_confirm(c.use_watch ? "Start without the watch sensor?" : "Use the watch sensor?",
+                    c.use_watch ? "A cycle will then start with an empty fixture too."
+                                : "A cycle then starts only with a watch on the sensor.",
+                    c.use_watch ? "Do not use" : "Use", c.use_watch, cfg_done_cb, (void *)1);
+    } else {
+        hmi_confirm(c.stop_nc ? "STOP is normally open?" : "STOP is normally closed?",
+                    c.stop_nc ? "Only if the button closes its contact when pressed. A broken wire is then not noticed."
+                              : "The button opens its contact when pressed. A broken wire reads as STOP.",
+                    c.stop_nc ? "Set to NO" : "Set to NC", c.stop_nc, cfg_done_cb, NULL);
+    }
 }
 
 static void out_clicked_cb(lv_event_t *e)
@@ -117,9 +152,8 @@ static void force_cb(lv_event_t *e)
         return;
     }
     hmi_confirm("Force outputs?",
-                "The lamps and the vacuum follow this page until force mode is switched off or you leave the "
-                "page; the START buttons start nothing meanwhile. Keep hands off the fixture: the vacuum may "
-                "release the watch.",
+                "The outputs follow this page until force mode is switched off or you leave the page; the START "
+                "buttons start nothing meanwhile. Keep hands out of the fixture: clamp and fix move at once.",
                 "Force outputs", true, force_confirm_cb, NULL);
 }
 
@@ -130,10 +164,12 @@ static void force_show(bool on)
     }
     s_io.force_shown = (int8_t)on;
     hmi_switch_set(s_io.force_sw, on);
-    hmi_show(s_io.banner, on);
-    lv_obj_set_style_border_width(s_io.out_card, on ? 2 : 1, 0);
-    lv_obj_set_style_border_color(s_io.out_card, on ? HMI_C(FORCE_BG) : lv_color_black(), 0);
-    lv_obj_set_style_border_opa(s_io.out_card, on ? LV_OPA_COVER : HMI_STROKE_OPA, 0);
+    s_io.link_shown = -1; /* the header line says it */
+    for (int k = 0; k < 2; k++) {
+        lv_obj_set_style_border_width(s_io.out_card[k], on ? 2 : 1, 0);
+        lv_obj_set_style_border_color(s_io.out_card[k], on ? HMI_C(FORCE_BG) : lv_color_black(), 0);
+        lv_obj_set_style_border_opa(s_io.out_card[k], on ? LV_OPA_COVER : HMI_STROKE_OPA, 0);
+    }
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
         row_tappable(&s_io.out[o], on);
     }
@@ -152,15 +188,15 @@ static void state_show(io_row_t *r, int code, bool lamp, const char *text, uint3
     lv_obj_set_style_text_color(r->state, HMI_C(color), 0);
 }
 
-static void link_show(bool ok)
+static void link_show(bool ok, bool force)
 {
     if (s_io.link_shown == (int8_t)ok) {
         return;
     }
     s_io.link_shown = (int8_t)ok;
     hmi_lamp_set(s_io.link_lamp, true, ok ? HMI_SUCCESS : HMI_CRITICAL);
-    hmi_set_text(s_io.link_text, ok ? "IO board online" : "IO board not answering");
-    lv_obj_set_style_text_color(s_io.link_text, HMI_C(ok ? HMI_TEXT_2 : HMI_CRITICAL), 0);
+    hmi_set_text(s_io.link_text, !ok ? "IO board not answering" : force ? "Force: tap an output" : "IO board online");
+    lv_obj_set_style_text_color(s_io.link_text, HMI_C(!ok ? HMI_CRITICAL : force ? HMI_CAUTION : HMI_TEXT_2), 0);
 }
 
 static void update(void)
@@ -168,14 +204,19 @@ static void update(void)
     panel_status_t p;
     panel_status(&p);
     force_show(p.force);
-    link_show(p.link_ok);
+    link_show(p.link_ok, p.force);
+    panel_cfg_t cfg;
+    panel_cfg_get(&cfg);
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
         const bool nc = panel_in_info(i).nc;
         const bool closed = p.closed[i];
-        if (!nc) {
-            state_show(&s_io.in[i], closed, closed, closed ? "Pressed" : "Released", closed ? HMI_TEXT : HMI_TEXT_2);
+        const int code = closed + 2 * nc + (i == PANEL_IN_WATCH ? 4 * cfg.use_watch : 0);
+        if (nc) {
+            state_show(&s_io.in[i], code, closed, closed ? "Closed" : "Open", closed ? HMI_TEXT_2 : HMI_CRITICAL);
+        } else if (i == PANEL_IN_WATCH && !cfg.use_watch) {
+            state_show(&s_io.in[i], code, closed, "Not used", HMI_TEXT_2);
         } else {
-            state_show(&s_io.in[i], closed, closed, closed ? "Closed" : "Open", closed ? HMI_TEXT_2 : HMI_CRITICAL);
+            state_show(&s_io.in[i], code, closed, closed ? "On" : "Off", closed ? HMI_TEXT : HMI_TEXT_2);
         }
     }
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
@@ -222,35 +263,29 @@ void hmi_page_io_create(lv_obj_t *page)
     s_io.force_sw = hmi_switch(force, false);
     lv_obj_add_event_cb(force, force_cb, LV_EVENT_CLICKED, NULL);
 
-    s_io.banner = hmi_box(s_io.root, LV_FLEX_FLOW_ROW, 10);
-    lv_obj_set_size(s_io.banner, LV_PCT(100), 44);
-    lv_obj_set_style_pad_hor(s_io.banner, 12, 0);
-    lv_obj_set_style_radius(s_io.banner, 8, 0);
-    lv_obj_set_style_bg_color(s_io.banner, HMI_C(HMI_CAUTION_BG), 0);
-    lv_obj_set_style_bg_opa(s_io.banner, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(s_io.banner, 1, 0);
-    lv_obj_set_style_border_color(s_io.banner, HMI_C(HMI_CAUTION), 0);
-    lv_obj_set_style_border_opa(s_io.banner, LV_OPA_20, 0);
-    lv_obj_set_flex_align(s_io.banner, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    hmi_icon(s_io.banner, HMI_ICON_WARNING, 24, HMI_CAUTION);
-    hmi_label(s_io.banner, "Force active", HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT);
-    hmi_label(s_io.banner, "Tap an output to switch it.", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
-    hmi_show(s_io.banner, false);
-
     lv_obj_t *body = hmi_box(s_io.root, LV_FLEX_FLOW_ROW, HMI_GAP);
     lv_obj_set_width(body, LV_PCT(100));
     lv_obj_set_flex_grow(body, 1);
 
-    lv_obj_t *card = io_card(body, "Inputs", "lamp = contact closed");
+    lv_obj_t *card = io_card(body, "Inputs", 5);
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
-        const panel_io_info_t info = panel_in_info(i);
-        char name[32];
-        snprintf(name, sizeof(name), "%s (%s)", panel_in_name(i), info.nc ? "NC" : "NO");
-        io_row(card, &s_io.in[i], name, "IN", info);
+        io_row(card, &s_io.in[i], panel_in_name(i), panel_in_info(i).ch, true);
+        if (i == PANEL_IN_STOP || i == PANEL_IN_WATCH) {
+            lv_obj_add_event_cb(s_io.in[i].row, in_clicked_cb, LV_EVENT_CLICKED, i == PANEL_IN_WATCH ? (void *)1 : NULL);
+            lv_obj_add_style(s_io.in[i].row, &hmi_st_pressed, LV_STATE_PRESSED);
+            lv_obj_set_clickable(s_io.in[i].row, true);
+        }
     }
-    s_io.out_card = io_card(body, "Outputs", "24 V through the driver");
+    s_io.out_card[0] = io_card(body, "Lamps", 4);
+    s_io.out_card[1] = io_card(body, "Outputs", 4);
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-        io_row(s_io.out_card, &s_io.out[o], panel_out_name(o), "OUT", panel_out_info(o));
+        char name[16];
+        snprintf(name, sizeof(name), "%s", panel_out_name(o));
+        char *lamp = strstr(name, " lamp"); /* the card's title says it */
+        if (lamp) {
+            *lamp = '\0';
+        }
+        io_row(s_io.out_card[o <= PANEL_OUT_RESET_LAMP ? 0 : 1], &s_io.out[o], name, panel_out_info(o).ch, false);
         lv_obj_add_event_cb(s_io.out[o].row, out_clicked_cb, LV_EVENT_CLICKED, (void *)(intptr_t)o);
         row_tappable(&s_io.out[o], false);
     }

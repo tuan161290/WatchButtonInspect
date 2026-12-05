@@ -5,6 +5,11 @@
  * A frame ends when the line goes idle (USART IDLE flag, HAL_UARTEx_ReceiveToIdle_IT): at
  * 115200 baud the reply starts about 0.1 ms after the last byte of the request instead of
  * waiting for a timer tick.
+ *
+ * OUT13 and OUT15 show the serial line (user, 2026-12-05): OUT13 blinks while the board sends (TX),
+ * OUT15 while it receives (RX, valid or not), 10 times a second with the master running. They are not
+ * outputs of the master any more: bits 13 and 15 of OUTPUTS and coils 13 and 15 can be written and read
+ * back but do nothing.
  */
 
 #ifndef __MODBUS_H

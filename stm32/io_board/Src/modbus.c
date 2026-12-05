@@ -19,6 +19,30 @@ static uint8_t s_tx[MB_FRAME_MAX];
 static uint32_t s_last_valid; /* HAL_GetTick() of the last valid request */
 static uint8_t s_wdt_armed;   /* outputs not yet switched off by the watchdog since that request */
 
+/* Serial activity on two outputs (modbus.h): a blink per LED_MS while bytes pass, because a frame
+ * lasts 1 to 3 ms and the master sends one every 10 ms: the pin level itself would only glow. */
+#define LED_MS 50
+typedef struct {
+    volatile uint8_t act; /* bytes passed since the LED last came on */
+    uint8_t on;
+    uint32_t t;           /* HAL_GetTick() of its last change */
+} led_t;
+static led_t s_led_tx, s_led_rx;
+
+/* @return the LED changed */
+static uint8_t led_step(led_t *l, uint32_t now)
+{
+    if (now - l->t < LED_MS || (!l->on && !l->act)) {
+        return 0;
+    }
+    l->on = !l->on;
+    if (l->on) {
+        l->act = 0;
+    }
+    l->t = now;
+    return 1;
+}
+
 uint16_t Modbus_Get_Inputs(void)
 {
     uint16_t in = 0;
@@ -56,9 +80,9 @@ static void write_outputs(uint16_t b)
     OUT10((b >> 10) & 1);
     OUT11((b >> 11) & 1);
     OUT12((b >> 12) & 1);
-    OUT13((b >> 13) & 1);
+    /* OUT13: serial TX activity (led_step) */
     OUT14((b >> 14) & 1);
-    OUT15((b >> 15) & 1);
+    /* OUT15: serial RX activity */
 }
 
 static void rx_start(void)
@@ -91,7 +115,14 @@ void Modbus_Process(void)
         if (n > 0) {
             /* RS485: set the transceiver's DE pin here and clear it after the transmission. */
             (void)HAL_UART_Transmit(s_huart, s_tx, (uint16_t)n, 20);
+            s_led_tx.act = 1;
         }
+    }
+    if (led_step(&s_led_tx, HAL_GetTick())) {
+        OUT13(s_led_tx.on);
+    }
+    if (led_step(&s_led_rx, HAL_GetTick())) {
+        OUT15(s_led_rx.on);
     }
     if (s_wdt_armed && s_mb.wdt_ms != 0 && HAL_GetTick() - s_last_valid >= s_mb.wdt_ms) {
         s_wdt_armed = 0; /* once: the master may switch them on again */
@@ -104,6 +135,9 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t size)
 {
     if (huart != s_huart) {
         return;
+    }
+    if (size > 0) {
+        s_led_rx.act = 1; /* any bytes, also a frame for nobody or with a bad CRC */
     }
     if (!s_frame_ready && size > 0) {
         memcpy(s_frame, s_rx, size);
@@ -119,6 +153,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     if (huart != s_huart) {
         return;
     }
+    s_led_rx.act = 1; /* something arrives, at the wrong baud rate for example */
     if (huart->RxState == HAL_UART_STATE_READY) {
         rx_start();
     }

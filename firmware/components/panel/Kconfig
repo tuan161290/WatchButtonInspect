@@ -33,6 +33,6 @@ menu "Machine IO board (panel)"
         default 200
         help
             Written to the board with every request: when no request reaches it for this long,
-            the board switches all its outputs off (lamps, vacuum). 0 switches the watchdog off.
+            the board switches all its outputs off (lamps, solenoids). 0 switches the watchdog off.
 
 endmenu

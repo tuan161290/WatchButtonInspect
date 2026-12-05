@@ -388,7 +388,6 @@ static void finish(inspect_seq_t *s, bool done)
             s->st.n_ng += v == INSPECT_V_NG;
         }
         s->st.cycles++;
-        s->st.vacuum = false; /* the watch is back at the load position */
     }
     go(s, INSPECT_ST_IDLE);
 }
@@ -649,20 +648,24 @@ static mv_res_t home_axes(inspect_seq_t *s, const inspect_in_t *in, unsigned mas
     return all ? MV_DONE : MV_RUN;
 }
 
-/* Vacuum on; nothing moves until it holds (no wait if it was already on). */
-static void st_clamp(inspect_seq_t *s, const inspect_in_t *in)
+/* One solenoid of the fixture: switch it, wait, go on. No wait if it already stood that way. */
+static void st_fixture(inspect_seq_t *s, bool *out, bool on, uint16_t ms, uint8_t next)
 {
-    (void)in;
     if (!s->entered) {
         s->entered = true;
-        if (s->st.vacuum) {
-            s->t_state = s->now - s->m.vacuum_ms;
+        if (*out == on) {
+            s->t_state = s->now - ms;
         }
-        s->st.vacuum = true;
+        *out = on;
         return;
     }
-    if (since(s, s->t_state) >= s->m.vacuum_ms) {
-        go(s, INSPECT_ST_FIRST_TARE);
+    if (since(s, s->t_state) < ms) {
+        return;
+    }
+    if (next == INSPECT_ST_IDLE) {
+        finish(s, true);
+    } else {
+        go(s, next);
     }
 }
 
@@ -965,11 +968,22 @@ static void run_state(inspect_seq_t *s, const inspect_in_t *in)
         }
         break;
     case INSPECT_ST_HOME_LOAD:
-    case INSPECT_ST_UNLOAD:
         st_move_xa(s, in, true, INSPECT_ST_IDLE);
         break;
+    case INSPECT_ST_UNLOAD:
+        st_move_xa(s, in, true, s->st.run == INSPECT_RUN_CYCLE ? INSPECT_ST_UNFIX : INSPECT_ST_IDLE);
+        break;
     case INSPECT_ST_CLAMP:
-        st_clamp(s, in);
+        st_fixture(s, &s->st.clamp, true, s->m.clamp_ms, INSPECT_ST_FIX);
+        break;
+    case INSPECT_ST_FIX:
+        st_fixture(s, &s->st.fix, true, s->m.fix_ms, INSPECT_ST_FIRST_TARE);
+        break;
+    case INSPECT_ST_UNFIX:
+        st_fixture(s, &s->st.fix, false, s->m.fix_ms, INSPECT_ST_UNCLAMP);
+        break;
+    case INSPECT_ST_UNCLAMP:
+        st_fixture(s, &s->st.clamp, false, s->m.clamp_ms, INSPECT_ST_IDLE);
         break;
     case INSPECT_ST_FIRST_TARE:
         st_first_tare(s, in);
@@ -1163,12 +1177,12 @@ void inspect_seq_emergency(inspect_seq_t *s, const inspect_in_t *in)
     go(s, INSPECT_ST_STOPPING);
 }
 
-bool inspect_seq_vacuum(inspect_seq_t *s, bool on)
+bool inspect_seq_hold(inspect_seq_t *s, bool on)
 {
     if (s->st.busy) {
         return false;
     }
-    s->st.vacuum = on;
+    s->st.clamp = s->st.fix = on;
     return true;
 }
 
@@ -1226,7 +1240,10 @@ const char *inspect_state_text(uint8_t state)
         [INSPECT_ST_IDLE] = "Idle",
         [INSPECT_ST_ERROR] = "Error",
         [INSPECT_ST_PREPARE] = "Preparing",
-        [INSPECT_ST_CLAMP] = "Vacuum on",
+        [INSPECT_ST_CLAMP] = "Clamping the watch",
+        [INSPECT_ST_FIX] = "Fixing the watch",
+        [INSPECT_ST_UNFIX] = "Releasing the watch",
+        [INSPECT_ST_UNCLAMP] = "Releasing the watch",
         [INSPECT_ST_HOME_IMPACT] = "Homing Impact",
         [INSPECT_ST_HOME_IMPACT_SAFE] = "Impact to safe",
         [INSPECT_ST_HOME_XA] = "Homing X and A",
@@ -1272,6 +1289,7 @@ const char *inspect_err_text(uint8_t err)
         [INSPECT_ERR_BUSY] = "Busy, or an error waits for reset",
         [INSPECT_ERR_EMERGENCY] = "Emergency stop",
         [INSPECT_ERR_NO_CODE] = "Scan the QR code first",
+        [INSPECT_ERR_NO_WATCH] = "No watch in the fixture",
     };
     return err < INSPECT_ERR_COUNT && t[err] ? t[err] : "?";
 }

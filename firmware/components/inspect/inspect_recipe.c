@@ -54,7 +54,8 @@ void inspect_machine_defaults(inspect_machine_t *m)
     m->tare_ms = 100;
     m->collision_gf = 100.0f;
     m->approach_mm = 0.5f;
-    m->vacuum_ms = 300;
+    m->clamp_ms = 300;
+    m->fix_ms = 300;
 }
 
 void inspect_recipe_init(inspect_recipe_t *r, const char *name)
@@ -180,10 +181,12 @@ void inspect_machine_sanitize(inspect_machine_t *m)
     }
     m->collision_gf = clampf(m->collision_gf, 1.0f, INSPECT_FORCE_GF_MAX);
     m->approach_mm = clampf(m->approach_mm, 0.0f, INSPECT_APPROACH_MM_MAX);
-    if (m->vacuum_ms > INSPECT_SETTLE_MS_MAX) {
-        m->vacuum_ms = INSPECT_SETTLE_MS_MAX;
+    if (m->clamp_ms > INSPECT_SETTLE_MS_MAX) {
+        m->clamp_ms = INSPECT_SETTLE_MS_MAX;
     }
-    m->reserved2 = 0;
+    if (m->fix_ms > INSPECT_SETTLE_MS_MAX) {
+        m->fix_ms = INSPECT_SETTLE_MS_MAX;
+    }
 }
 
 static const char *point_check(const inspect_point_t *p, const inspect_machine_t *m)

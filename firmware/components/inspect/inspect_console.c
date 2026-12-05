@@ -32,7 +32,7 @@ static void usage(void)
            "insp goto <n|load> [standby]      Impact to safe, X/A to point n (then Impact to standby,\n"
            "                                  the approach before Start, if 'standby')\n"
            "insp stop | reset\n"
-           "insp vac <on|off>                 vacuum by hand (holds / releases the watch), not while running\n"
+           "insp hold <on|off>                clamp and fix by hand (holds / releases the watch), not while running\n"
            "insp list                         the points of the active recipe\n"
            "insp add [name]                   new point at the end, at the current axis positions\n"
            "insp ins <n> [name]               new point before point n\n"
@@ -50,7 +50,7 @@ static void usage(void)
            "insp machine axis <x|a|i> <name>  axis of a role (AX1 ...)\n"
            "insp machine safe | load          teach Impact safe / X-A load position from the current position\n"
            "insp machine dir <+|->            sign of the Impact position towards the button\n"
-           "insp machine <rapid_x|rapid_a|rapid_i (%%)|settle|tare (ms)|collision (gf)|approach (mm)|vacuum (ms)> <value>\n"
+           "insp machine <rapid_x|rapid_a|rapid_i (%%)|settle|tare (ms)|collision (gf)|approach (mm)|clamp|fix (ms)> <value>\n"
            "insp recipe [1..%d]               show or select the recipe slot\n"
            "insp recipe name <text>\n",
            INSPECT_RECIPE_SLOTS);
@@ -183,8 +183,8 @@ static int cmd_status(void)
         }
         printf(". 'insp reset' to continue.\n");
     }
-    printf("EtherCAT %s | vacuum %s%s\n", s_v.bus_ok ? "OK" : "NOT RUNNING", st->vacuum ? "on" : "off",
-           s_v.emergency ? " | EMERGENCY STOP PRESSED" : "");
+    printf("EtherCAT %s | clamp %s, fix %s%s%s\n", s_v.bus_ok ? "OK" : "NOT RUNNING", st->clamp ? "on" : "off",
+           st->fix ? "on" : "off", s_v.no_watch ? " | NO WATCH" : "", s_v.emergency ? " | EMERGENCY STOP PRESSED" : "");
     for (int role = 0; role < INSPECT_AX_COUNT; role++) {
         const inspect_axis_view_t *a = &s_v.ax[role];
         printf("  %-6s %-6s ", inspect_axis_role_text(role), a->name);
@@ -399,8 +399,8 @@ static void print_machine(void)
     print_pos(INSPECT_AX_A, s_m.load_pos[1]);
     printf("\nSpeed between points: X %u %%, A %u %%, Impact %u %% of Max speed (Settings > Servo)\n",
            s_m.rapid_pct[INSPECT_AX_X], s_m.rapid_pct[INSPECT_AX_A], s_m.rapid_pct[INSPECT_AX_IMPACT]);
-    printf("Settle %u ms, tare %u ms, collision %.0f gf, standby %.3f mm before Start, vacuum %u ms\n",
-           s_m.settle_ms, s_m.tare_ms, (double)s_m.collision_gf, (double)s_m.approach_mm, s_m.vacuum_ms);
+    printf("Settle %u ms, tare %u ms, collision %.0f gf, standby %.3f mm before Start, clamp %u ms, fix %u ms\n",
+           s_m.settle_ms, s_m.tare_ms, (double)s_m.collision_gf, (double)s_m.approach_mm, s_m.clamp_ms, s_m.fix_ms);
 }
 
 static int cmd_machine(int argc, char **argv)
@@ -450,8 +450,10 @@ static int cmd_machine(int argc, char **argv)
             s_m.collision_gf = (float)v;
         } else if (strcmp(op, "approach") == 0) {
             s_m.approach_mm = (float)v;
-        } else if (strcmp(op, "vacuum") == 0) {
-            s_m.vacuum_ms = v > INSPECT_SETTLE_MS_MAX ? INSPECT_SETTLE_MS_MAX : (uint16_t)v;
+        } else if (strcmp(op, "clamp") == 0) {
+            s_m.clamp_ms = v > INSPECT_SETTLE_MS_MAX ? INSPECT_SETTLE_MS_MAX : (uint16_t)v;
+        } else if (strcmp(op, "fix") == 0) {
+            s_m.fix_ms = v > INSPECT_SETTLE_MS_MAX ? INSPECT_SETTLE_MS_MAX : (uint16_t)v;
         } else {
             usage();
             return 1;
@@ -533,8 +535,8 @@ static int cmd_insp(int argc, char **argv)
         inspect_reset();
         return 0;
     }
-    if (strcmp(op, "vac") == 0 && argc == 3 && (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
-        if (inspect_vacuum(strcmp(argv[2], "on") == 0) != ESP_OK) {
+    if (strcmp(op, "hold") == 0 && argc == 3 && (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+        if (inspect_hold(strcmp(argv[2], "on") == 0) != ESP_OK) {
             printf("Not while a run is in progress.\n");
             return 1;
         }

@@ -86,8 +86,11 @@ void inspect_reset(void);
  */
 void inspect_emergency(bool pressed);
 
-/** Vacuum on or off by hand (releases or holds the watch). ESP_ERR_INVALID_STATE while running. */
-esp_err_t inspect_vacuum(bool on);
+/** Hold (clamp and fix on) or release the watch by hand. ESP_ERR_INVALID_STATE while running. */
+esp_err_t inspect_hold(bool on);
+
+/** The watch sensor (components/panel). used and not present: no cycle starts (INSPECT_ERR_NO_WATCH). */
+void inspect_watch_set(bool used, bool present);
 
 /* ---- Status ---- */
 
@@ -109,6 +112,7 @@ typedef struct {
     float force_gf;
     uint8_t slot;            /*!< Active recipe slot, from 0 */
     bool emergency;          /*!< Emergency stop pressed */
+    bool no_watch;           /*!< The sensor is used and sees no watch */
 } inspect_view_t;
 
 void inspect_view(inspect_view_t *out);

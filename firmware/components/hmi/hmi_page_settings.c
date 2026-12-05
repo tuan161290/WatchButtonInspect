@@ -57,7 +57,7 @@ static const struct {
     [SUB_SYSTEM] = {"Display", "Display", "Brightness, colours, screen off", "Admin", HMI_ICON_MONITOR},
     [SUB_INFO] = {"System info", "System info", "Memory, firmware, uptime", "Admin", HMI_ICON_INFO},
     [SUB_BACKUP] = {"Backup", "Backup / restore", "Export and import (SD card)", "Admin", HMI_ICON_DOWNLOAD},
-    [SUB_IO] = {"IO monitor", "IO monitor", "Buttons, lamps, vacuum", "Engineer", HMI_ICON_CHIP},
+    [SUB_IO] = {"IO monitor", "IO monitor", "Buttons, lamps, clamp, buzzer", "Engineer", HMI_ICON_CHIP},
     [SUB_LOADCELL] = {"Load cell", "Load cell", "Live force, calibration", "Engineer", HMI_ICON_WRENCH},
     [SUB_RESULT] = {"Results", "Results", "USB disk, QR code, clock, counter", "Engineer", HMI_ICON_DOWNLOAD},
 };

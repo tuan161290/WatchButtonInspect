@@ -809,14 +809,46 @@ static void test_dry_and_goto(void)
     g_force_ok = true;
 }
 
-static void test_vacuum_and_emergency(void)
+static bool in_first_tare(void) { return g_seq.st.state == INSPECT_ST_FIRST_TARE; }
+static bool fix_changed(void)
 {
-    printf("Vacuum and emergency stop\n");
+    static bool was;
+    const bool c = g_seq.st.fix != was;
+    was = g_seq.st.fix;
+    return c;
+}
+
+static void test_fixture(void)
+{
+    printf("Fixture: clamp, then fix; released the other way round\n");
+    inspect_seq_hold(&g_seq, false);
+    (void)fix_changed();
+    g_m.clamp_ms = 200;
+    g_m.fix_ms = 100;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE, "cycle starts");
+    const uint32_t t0 = g_now;
+    check(run(5000, fix_changed) && g_seq.st.clamp && g_seq.st.fix && g_now - t0 >= 200 && g_now - t0 < 230,
+          "fix comes on 200 ms after clamp");
+    const uint32_t t1 = g_now;
+    check(run(5000, in_first_tare) && g_now - t1 >= 100 && g_now - t1 < 110 && impact_at(g_m.safe_impact),
+          "the cycle goes on 100 ms after that");
+    check(run(60000, fix_changed) && g_seq.st.clamp && !g_seq.st.fix && at_load(), "at the load position: fix off first");
+    const uint32_t t2 = g_now;
+    check(run(5000, NULL) && g_seq.st.done && !g_seq.st.clamp && !g_seq.st.fix && g_now - t2 >= 300 && g_now - t2 < 320,
+          "then clamp off, then the cycle is done");
+    check(start(INSPECT_RUN_DRY, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done && !g_seq.st.clamp,
+          "a dry run leaves the fixture alone");
+    g_m.clamp_ms = g_m.fix_ms = 300;
+}
+
+static void test_hold_and_emergency(void)
+{
+    printf("Fixture and emergency stop\n");
     /* The tests before ended in errors, which keep the watch held. */
-    check(g_seq.st.vacuum && inspect_seq_vacuum(&g_seq, false) && !g_seq.st.vacuum,
-          "after an error the vacuum stays on until released by hand");
-    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(60000, in_move_xa) && g_seq.st.vacuum,
-          "vacuum on before X and A move");
+    check(g_seq.st.clamp && g_seq.st.fix && inspect_seq_hold(&g_seq, false) && !g_seq.st.clamp && !g_seq.st.fix,
+          "after an error the watch stays held until released by hand");
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(60000, in_move_xa) && g_seq.st.clamp && g_seq.st.fix,
+          "clamp and fix on before X and A move");
     run(60000, in_press);
     inspect_in_t in;
     read_in(&in);
@@ -825,8 +857,8 @@ static void test_vacuum_and_emergency(void)
     check(run(60000, NULL) && g_seq.st.state == INSPECT_ST_ERROR && g_seq.st.error == INSPECT_ERR_EMERGENCY,
           "emergency during the press: ERROR 'Emergency stop'");
     check(fabs(g_ax[INSPECT_AX_IMPACT].pos - at) < 50 && !g_xa_moved_unsafe, "no recovery move: Impact stays");
-    check(g_seq.st.vacuum, "the watch stays held");
-    check(inspect_seq_vacuum(&g_seq, false) && !g_seq.st.vacuum, "vacuum off by hand when stopped");
+    check(g_seq.st.clamp && g_seq.st.fix, "the watch stays held");
+    check(inspect_seq_hold(&g_seq, false) && !g_seq.st.clamp, "released by hand when stopped");
     reset();
     read_in(&in);
     inspect_seq_emergency(&g_seq, &in);
@@ -834,7 +866,7 @@ static void test_vacuum_and_emergency(void)
           "emergency while idle: ERROR too");
     reset();
     check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(120000, NULL) && g_seq.st.done &&
-          !g_seq.st.vacuum, "next cycle runs and releases the vacuum at the end");
+          !g_seq.st.clamp && !g_seq.st.fix, "next cycle runs and releases the watch at the end");
 }
 
 static void test_not_homed(void)
@@ -868,7 +900,8 @@ int main(void)
     test_drive_fault();
     test_bus_and_force_loss();
     test_dry_and_goto();
-    test_vacuum_and_emergency();
+    test_hold_and_emergency();
+    test_fixture();
     test_not_homed();
     printf("\n%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

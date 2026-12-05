@@ -8,7 +8,8 @@
  *   servo on -> home Impact -> Impact to the safe position -> home X and A together
  *   -> X and A to the load position.
  *
- * Cycle: vacuum on (holds the watch) and wait machine.vacuum_ms, then for every enabled point in
+ * Cycle: the fixture holds the watch - clamp solenoid on, wait machine.clamp_ms, fix solenoid on, wait
+ * machine.fix_ms (user's two solenoids, 2026-12-05; the order is ours) - then for every enabled point in
  * recipe order:
  *   Impact to safe -> X and A to the point -> settle -> Impact to standby (approach_mm before the
  *   taught Start) -> settle, tare -> press at measuring speed from standby to End (stroke_mm past
@@ -25,8 +26,8 @@
  * touched (contact_gf not reached by End: NG). With several presses the first NG one is kept.
  * The cycle is NG if any point is. A point with a check whose limits are not set is only measured.
  * Force above limit_gf is not a judgement: it still stops the cycle with an error.
- * then Impact to safe and X/A to the load position, and the vacuum off. After a stop or an error the
- * vacuum stays on (the watch stays held) until inspect_seq_vacuum(false).
+ * then Impact to safe and X/A to the load position, fix off, clamp off. After a stop or an error the
+ * watch stays held until inspect_seq_hold(false).
  *
  * Measuring (inspect_seq_set_trace): during the press and the dwell every load-cell sample is kept
  * with the Impact position at its time (interpolated between the steps). When the dwell ends the
@@ -128,7 +129,8 @@ typedef enum {
     INSPECT_ST_IDLE,
     INSPECT_ST_ERROR,          /*!< Stopped by an error, waits for a reset */
     INSPECT_ST_PREPARE,        /*!< Clearing old axis errors, servo on (homing) */
-    INSPECT_ST_CLAMP,          /*!< Cycle: vacuum on, wait machine.vacuum_ms */
+    INSPECT_ST_CLAMP,          /*!< Cycle: clamp on, wait machine.clamp_ms */
+    INSPECT_ST_FIX,            /*!< Fix on, wait machine.fix_ms */
     INSPECT_ST_HOME_IMPACT,
     INSPECT_ST_HOME_IMPACT_SAFE,
     INSPECT_ST_HOME_XA,
@@ -145,6 +147,8 @@ typedef enum {
     INSPECT_ST_RELEASE,        /*!< End back to standby at measuring speed */
     INSPECT_ST_END_RETRACT,
     INSPECT_ST_UNLOAD,         /*!< X and A to the load position */
+    INSPECT_ST_UNFIX,          /*!< Cycle: fix off, wait machine.fix_ms */
+    INSPECT_ST_UNCLAMP,        /*!< Clamp off, wait machine.clamp_ms */
     INSPECT_ST_STOPPING,       /*!< Stop asked or an error: waiting for the axes to stand */
     INSPECT_ST_RECOVER,        /*!< Impact back to safe after a stop or an error */
     INSPECT_ST_COUNT,
@@ -171,6 +175,7 @@ typedef enum {
     INSPECT_ERR_BUSY,         /*!< A run was asked while another runs or an error waits for reset */
     INSPECT_ERR_EMERGENCY,    /*!< Emergency stop pressed */
     INSPECT_ERR_NO_CODE,      /*!< A QR code is required and none was scanned (inspect_run only) */
+    INSPECT_ERR_NO_WATCH,     /*!< The sensor sees no watch in the fixture (inspect_run only) */
     INSPECT_ERR_COUNT,
 } inspect_err_t;
 
@@ -231,7 +236,8 @@ typedef struct {
     uint8_t press;       /*!< Press of that point, from 1 */
     bool busy;           /*!< A run is in progress */
     bool done;           /*!< The last run reached its end */
-    bool vacuum;         /*!< Vacuum solenoid wanted on (the caller drives the output) */
+    bool clamp;          /*!< Clamp solenoid wanted on (the caller drives the output) */
+    bool fix;            /*!< Fix solenoid wanted on */
     uint8_t verdict;     /*!< inspect_verdict_t of the last run, if it was a finished cycle */
     uint32_t cycles;     /*!< Completed measuring cycles */
     uint32_t n_ok;       /*!< Cycles over all points that ended OK / NG, since start-up */
@@ -329,8 +335,8 @@ void inspect_seq_stop(inspect_seq_t *s);
 /** Emergency stop: halt the axes without a recovery move and end in ERROR (also when idle). */
 void inspect_seq_emergency(inspect_seq_t *s, const inspect_in_t *in);
 
-/** Vacuum on or off by hand. @return false while a run is in progress (the run decides) */
-bool inspect_seq_vacuum(inspect_seq_t *s, bool on);
+/** Hold (clamp and fix on) or release the watch by hand. @return false while a run is in progress */
+bool inspect_seq_hold(inspect_seq_t *s, bool on);
 
 /** Leave ERROR (also clears the errors and drive faults of the three axes). */
 void inspect_seq_reset(inspect_seq_t *s, const inspect_in_t *in);

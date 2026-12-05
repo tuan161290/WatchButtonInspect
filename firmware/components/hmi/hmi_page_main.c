@@ -535,7 +535,7 @@ static void update(void)
     } else if (st->verdict == INSPECT_V_MEASURED) {
         snprintf(t, sizeof(t), "Measured, not judged: set Limits in Teaching");
     } else {
-        snprintf(t, sizeof(t), need_code ? "Scan the QR code" : "Load a watch and press Start");
+        snprintf(t, sizeof(t), need_code ? "Scan the QR code" : s_v.no_watch ? "Load a watch" : "Press Start");
     }
     hmi_set_text(s_m.step_label, t);
     lv_obj_set_style_text_color(s_m.step_label, HMI_C(err ? HMI_CRITICAL : HMI_TEXT_2), 0);

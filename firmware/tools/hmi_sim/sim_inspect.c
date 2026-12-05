@@ -225,7 +225,7 @@ bool loadcell_read_gf(float *gf)
     return true;
 }
 
-/* ---- Operator panel (panel.h): START 1 pressed, STOP closed, EMG open, a cycle running;
+/* ---- Operator panel (panel.h): EMG and STOP closed, START left pressed, a watch, a cycle running;
  *      SIM_IOB_OFFLINE=1 in the environment: the IO board does not answer ---- */
 
 #include <stdlib.h>
@@ -239,26 +239,21 @@ static bool iob_offline(void)
 
 static bool s_force;
 static bool s_forced[PANEL_OUT_COUNT];
+static panel_cfg_t s_pcfg = {.stop_nc = true, .use_watch = true, .buzzer = true};
 
 void panel_status(panel_status_t *out)
 {
-    static const bool closed[PANEL_IN_COUNT] = {true, false, true, false};
-    static const bool lamps[PANEL_OUT_COUNT] = {true, true, false, true};
+    static const bool closed[PANEL_IN_COUNT] = {true, true, false, true, false, true};
+    static const bool outs[PANEL_OUT_COUNT] = {false, false, true, false, false, false, true, true};
+    out->link_ok = !iob_offline();
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
-        out->closed[i] = closed[i];
-        out->active[i] = i >= PANEL_IN_STOP ? !closed[i] : closed[i];
+        out->closed[i] = out->link_ok && closed[i];
+        out->active[i] = panel_in_info(i).nc ? !out->closed[i] : out->closed[i];
     }
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-        out->out[o] = s_force ? s_forced[o] : lamps[o];
+        out->out[o] = s_force ? s_forced[o] : outs[o];
     }
     out->force = s_force;
-    out->link_ok = !iob_offline();
-    if (!out->link_ok) {
-        for (int i = 0; i < PANEL_IN_COUNT; i++) {
-            out->closed[i] = false;
-            out->active[i] = i >= PANEL_IN_STOP;
-        }
-    }
 }
 
 void panel_link(panel_link_t *out)
@@ -278,6 +273,17 @@ esp_err_t panel_force_set(panel_out_t o, bool on)
     return s_force ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
+void panel_cfg_get(panel_cfg_t *out)
+{
+    *out = s_pcfg;
+}
+
+esp_err_t panel_cfg_set(const panel_cfg_t *cfg)
+{
+    s_pcfg = *cfg;
+    return ESP_OK;
+}
+
 void panel_lamp_test(unsigned ms)
 {
     (void)ms;
@@ -285,26 +291,25 @@ void panel_lamp_test(unsigned ms)
 
 const char *panel_in_name(panel_in_t i)
 {
-    static const char *const n[PANEL_IN_COUNT] = {"START 1", "START 2", "STOP", "EMG STOP"};
+    static const char *const n[PANEL_IN_COUNT] = {"EMG", "START left", "START right", "STOP", "RESET", "WATCH"};
     return n[i];
 }
 
 const char *panel_out_name(panel_out_t o)
 {
-    static const char *const n[PANEL_OUT_COUNT] = {"START 1 lamp", "START 2 lamp", "STOP lamp", "VACUUM"};
+    static const char *const n[PANEL_OUT_COUNT] = {"OK lamp", "NG lamp", "START lamp", "STOP lamp", "RESET lamp", "BUZZER", "CLAMP", "FIX"};
     return n[o];
 }
 
 panel_io_info_t panel_in_info(panel_in_t i)
 {
-    static const panel_io_info_t t[PANEL_IN_COUNT] = {{0, false}, {1, false}, {2, true}, {3, true}};
-    return t[i];
+    static const int ch[PANEL_IN_COUNT] = {0, 2, 4, 10, 12, 14};
+    return (panel_io_info_t){.ch = ch[i], .nc = i == PANEL_IN_EMG || (i == PANEL_IN_STOP && s_pcfg.stop_nc)};
 }
 
 panel_io_info_t panel_out_info(panel_out_t o)
 {
-    static const panel_io_info_t t[PANEL_OUT_COUNT] = {{0, false}, {1, false}, {2, false}, {3, false}};
-    return t[o];
+    return (panel_io_info_t){.ch = 2 * (int)o};
 }
 
 /* ---- Load cell calibration (loadcell.h) ---- */

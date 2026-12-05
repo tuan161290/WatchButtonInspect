@@ -1,6 +1,6 @@
 # Bàn giao: Máy kiểm tra lực nút Samsung Watch (WatchButtonInspect)
 
-Cập nhật: 2026-12-04. Dự án độc lập: firmware ESP32 chỉ cần ESP-IDF 6.1 (mục 3), firmware board IO STM32 cần STM32CubeIDE 1.18 (mục 5). Cả hai build được; test trên PC qua 123/123 (trình tự), 14/14 (file kết quả) và 86/86 (Modbus). Màn hình, cảm ứng và loadcell đã chạy trên board. **Chưa chạy với servo EtherCAT thật lần nào**, nên chu trình đo mới chỉ được kiểm trên PC và trong simulator. **Board IO (STM32, Modbus RTU) mới viết ngày 2026-12-01, chưa nối thử với ESP32.**
+Cập nhật: 2026-12-05. Dự án độc lập: firmware ESP32 chỉ cần ESP-IDF 6.1 (mục 3), firmware board IO STM32 cần STM32CubeIDE 1.18 (mục 5). Cả hai build được; test trên PC qua 129/129 (trình tự), 14/14 (file kết quả) và 86/86 (Modbus). Màn hình, cảm ứng và loadcell đã chạy trên board. **Servo EtherCAT thật đã vào OP nhưng chưa chạy trục lần nào**, nên chu trình đo mới chỉ được kiểm trên PC và trong simulator. **Board IO (STM32, Modbus RTU) đã giao tiếp với ESP32 ngày 2026-12-05**; một phần nút, còi và hai van chưa thử (mục 7). Chu trình chạy hiện tại (kẹp bằng hai van, đánh giá lực tại 3 vị trí) ở mục 6 › Chu trình đo.
 
 Người tiếp nhận nên đọc theo thứ tự:
 1. File này.
@@ -18,8 +18,8 @@ Người tiếp nhận nên đọc theo thứ tự:
 - Mỗi đồng hồ có 2 hoặc 4 nút. Điểm đo được thêm, chèn, xoá, đổi thứ tự tự do (tối đa 16 điểm). Mỗi model đồng hồ là một recipe; có 8 recipe.
 - Nút bấm **không có tín hiệu điện**. Việc nút có kích hoạt hay không phải đánh giá từ đồ thị lực theo hành trình.
 - Bàn phím vận hành, nối vào **board IO STM32** (ESP32 đọc/ghi qua Modbus RTU, mục 6):
-  - Đầu vào: 2 nút START (nhấn hai tay), STOP, EMG STOP.
-  - Đầu ra: đèn hai nút START, đèn STOP, van hút chân không giữ đồng hồ.
+  - Đầu vào: 2 nút START (nhấn hai tay), STOP, RESET, EMG STOP, cảm biến có đồng hồ.
+  - Đầu ra: đèn OK, đèn NG, đèn các nút START/STOP/RESET, còi, van kẹp (CLAMP) và van giữ (FIX) đồng hồ.
 
 ### Quyết định đã chốt (đừng đổi khi chưa hỏi chủ dự án)
 
@@ -78,26 +78,38 @@ Mọi số GPIO nằm trong [`firmware/components/board/include/board_pins.h`](f
 | 30 | 33 (UART1 RX) | USART1 TX (PA9) |
 | GND | GND | GND |
 
+Có thể lấy cùng hai tín hiệu này ở đầu cắm nhỏ **J9** (SH1.0, 4 chân): 1 GND, 2 3,3 V (để trống), 3 GPIO33 (RX), 4 GPIO32 (TX).
+
+**Các đầu TX/RX khác trên board không dùng được:**
+- Đầu **P2** (4 chân, ghi C6): là UART của chip Wi-Fi ESP32-C6, không nối với ESP32-P4. Đã cắm nhầm ngày 2026-12-05: STM32 chỉ nhận vài gói rác lúc khởi động. P2 và J9 cùng loại đầu cắm nhưng **khác thứ tự chân**: rút phích từ P2 cắm sang J9 sẽ đưa 3,3 V vào PA9.
+- **P6-7 và P6-9** (GPIO37/38): là UART0. GPIO38 nối thẳng vào đầu ra của chip USB-UART CH343P nên sẽ chập mức với TX của STM32.
+
 115200 baud, 8N1, địa chỉ slave 1. GPIO32/33 có sẵn điện trở kéo lên R50/R49 trên board ESP32. Trước 2026-12-01 bàn phím nối thẳng vào GPIO, nên GPIO1, 26, 27, 46, 47, 48 giờ đang trống.
 
-**Kênh trên board IO** (do mình chọn; đổi trong `board_pins.h`)
+**Kênh trên board IO** (chủ dự án chốt 2026-12-05; khai báo trong `board_pins.h`)
 
-| Tín hiệu | Kênh | Ghi chú |
-|---|---|---|
-| START 1 (NO) | IN0 | |
-| START 2 (NO) | IN1 | |
-| STOP (NC) | IN2 | Đứt dây đọc thành STOP |
-| EMG STOP (NC, tiếp điểm phụ) | IN3 | Đứt dây đọc thành EMG |
-| Đèn START 1 | OUT0 | |
-| Đèn START 2 | OUT1 | |
-| Đèn STOP | OUT2 | |
-| Van chân không | OUT3 | |
+| Đầu vào | Kênh | | Đầu ra | Kênh |
+|---|---|---|---|---|
+| EMG STOP (NC, tiếp điểm phụ) | IN0 | | Đèn OK | OUT0 |
+| START trái (NO) | IN2 | | Đèn NG | OUT2 |
+| START phải (NO) | IN4 | | Đèn nút START | OUT4 |
+| STOP (NC mặc định, đổi được) | IN10 | | Đèn nút STOP | OUT6 |
+| RESET (NO) | IN12 | | Đèn nút RESET | OUT8 |
+| Cảm biến có đồng hồ | IN14 | | Còi | OUT10 |
+| | | | Van kẹp đồng hồ (CLAMP) | OUT12 |
+| | | | Van giữ đồng hồ (FIX) | OUT14 |
 
-- **Mức logic của board IO:** đầu vào đọc 1 khi có 24 V (tiếp điểm đóng), đầu ra 1 là bật. Điều này suy ra từ code PressBodyV5.2 (`EMG_BUTTON == ON` là trạng thái bình thường của nút NC), **chưa đo trên board**. Nếu ngược thì sửa `raw_closed()` trong `panel.c`.
+- **STOP là NC hay NO** chưa được xác nhận, mặc định NC. Đổi ở IO monitor (chạm dòng STOP) hoặc `mio stop no`. Mất kết nối board IO thì luôn coi là STOP.
+- **Cảm biến đồng hồ:** không có đồng hồ thì không cho chạy chu trình. Tắt được ở IO monitor (chạm dòng WATCH) hoặc `mio watch off`.
+- **Thứ tự van do mình chọn:** CLAMP bật → chờ `clamp` ms → FIX bật → chờ `fix` ms → đo. Xong thì FIX tắt trước, CLAMP tắt sau. Chỉnh thời gian bằng `insp machine clamp|fix <ms>` (mặc định 300). Dừng giữa chừng hoặc lỗi thì đồng hồ vẫn bị giữ; nhấn STOP khi máy đang đứng yên để nhả.
+- **Mất kết nối** board IO hơn 200 ms thì watchdog của STM32 tắt mọi đầu ra, **kể cả hai van**.
+- **OUT13 và OUT15** là đèn báo đường truyền, do STM32 tự điều khiển (từ bản 1.01): OUT13 nháy khi STM32 gửi (TX), OUT15 nháy khi nhận (RX, kể cả dữ liệu sai). ESP32 ghi vào hai bit này không có tác dụng.
+- **Còi:** OK kêu 1 tiếng, NG 3 tiếng, lỗi kêu ngắt quãng 5 s hoặc đến khi nhấn RESET/STOP; nhấn START bị từ chối thì 2 tiếng ngắn. Tắt bằng `mio buzzer off`.
+- **Mức logic của board IO:** đầu vào đọc 1 khi có 24 V (tiếp điểm đóng), đầu ra 1 là bật. Điều này suy ra từ code PressBodyV5.2 (`EMG_BUTTON == ON` là trạng thái bình thường của nút NC). Thử ngày 2026-12-05: IN0, IN2, IN4 đúng như vậy; đầu ra chưa đo. Nếu ngược thì sửa `raw_closed()` trong `panel.c`.
 - Board không có IN6 và IN8, vì hai chân đó (PA9/PA10) là USART1.
-- Khi thử trên bàn mà chưa nối nút: phải cấp 24 V vào IN2 và IN3, nếu không máy luôn ở trạng thái dừng khẩn.
+- Khi thử trên bàn mà chưa nối nút: phải cấp 24 V vào IN0 (EMG) và IN10 (STOP, khi đặt là NC), nếu không máy luôn ở trạng thái dừng khẩn.
 
-**An toàn:** nút EMG STOP phải tự cắt nguồn hoặc STO của driver bằng phần cứng. Tín hiệu IN3 qua Modbus chỉ báo cho phần mềm biết, chậm hơn khoảng 40–80 ms.
+**An toàn:** nút EMG STOP phải tự cắt nguồn hoặc STO của driver bằng phần cứng. Tín hiệu IN0 qua Modbus chỉ báo cho phần mềm biết, chậm hơn khoảng 40–80 ms.
 
 ## 3. Nguồn gốc: tách khỏi EthercatHMI
 
@@ -166,7 +178,7 @@ python -m esptool --chip esp32p4 -p COM6 -b 460800 --before default-reset --afte
 - **Console** qua cùng cổng USB, 115200 baud. Gõ `help` để xem lệnh. Mở bằng `idf.py -p COM6 monitor`, hoặc dùng `python firmware\tools\serial_cmd.py COM6 2 "lc" "insp"` (cần pyserial, có sẵn trong Python env của IDF).
 - **Test trên PC** (cần Visual Studio có MSVC), chạy từ thư mục `firmware`:
   `python -I test/run_test.py`. Kết quả hiện tại:
-  - Trình tự: 123 check, 0 lỗi. Test mô phỏng trục, nút có click và nhiễu loadcell.
+  - Trình tự: 129 check, 0 lỗi. Test mô phỏng trục, nút có click và nhiễu loadcell.
   - Modbus: 86 check, 0 lỗi. Master (`components/panel/mb_master.c`) nói chuyện trực tiếp với slave (`stm32/io_board/Src/mb_slave.c`) theo từng frame: chu kỳ FC23, mọi function code, exception, CRC sai, broadcast, watchdog. Test cũng kiểm bảng thanh ghi hai bên có khớp nhau không.
 - **Simulator HMI** (MSVC): chạy `python tools/hmi_sim/sim_build.py run [page ...]`. Ảnh ra `D:\esp\build\watchbtn_sim\shots`. Simulator dùng `sdkconfig.h` của bản build firmware, nên phải build firmware trước. Mọi thay đổi giao diện nên xem trên simulator trước khi nạp.
 
@@ -199,22 +211,73 @@ Trình tự (`inspect_seq.c`) là C thuần, không gọi ESP-IDF. Trên board, 
 Chi tiết ở đầu file `inspect_seq.h`.
 
 - **ORG:** servo on → ORG Impact → Impact về vị trí an toàn → ORG X và A cùng lúc → X, A về vị trí nạp phôi.
-- **Chu trình đo:**
-  1. Bật van chân không, chờ `vacuum_ms`.
-  2. Với mỗi điểm đang bật:
-     - Impact về an toàn.
-     - X, A đến điểm.
-     - Impact đến standby (cách Start `approach_mm`), chờ ổn định, tare.
-     - **Nhấn:** từ standby đến End ở tốc độ đo. End = Start + khoảng nhấn (`stroke`, mm). Lấy lực tại 3 vị trí tính từ Start (mục "Đánh giá OK/NG").
-     - Giữ (dwell) tại End.
-     - Nhả về standby.
-     - Lặp lại nếu điểm đặt `repeat`.
-  3. Impact về an toàn, X/A về vị trí nạp phôi, tắt van.
+- **Chu trình đo:** mô tả ở mục ngay dưới.
 - **Quy tắc an toàn trong trình tự:**
   - X/A chỉ được ra lệnh khi Impact đứng ở vị trí an toàn.
   - Lực được giám sát liên tục: `collision_gf` khi đang di chuyển, `limit_gf` của từng điểm khi nhấn.
   - Bước nào cũng có time-out.
-  - Gặp E-stop thì dừng trục và báo lỗi; phải reset mới chạy tiếp.
+  - Gặp E-stop thì dừng trục, tắt servo và báo lỗi; phải nhả EMG, Reset rồi ORG lại.
+
+### Chu trình đo (bản hiện tại, chốt 2026-12-04 và 2026-12-05)
+
+**Điều kiện để START:**
+- EtherCAT ở OP, đã ORG cả 3 trục, không có lỗi chờ Reset, EMG đã nhả, loadcell đọc được, recipe hợp lệ.
+- Có đồng hồ trên cảm biến IN14 (tắt được bằng `mio watch off`).
+- Nếu bật **QR code required**: đã quét mã cho sản phẩm này.
+- START bằng nút ngoài: nhấn cả hai nút, cách nhau không quá 0,5 s, sau khi đã nhả cả hai; STOP không tác động và không ở Force mode. Bị từ chối do các điều kiện phía trên thì còi kêu 2 tiếng ngắn.
+
+**Các bước** (tên trạng thái trong `inspect_seq.h`):
+
+| # | Trạng thái | Việc | Thông số |
+|---|---|---|---|
+| 1 | PREPARE | Xoá lỗi cũ của trục, kiểm servo đã bật | |
+| 2 | CLAMP | Bật van CLAMP (OUT12), chờ | `clamp` 300 ms |
+| 3 | FIX | Bật van FIX (OUT14), chờ | `fix` 300 ms |
+| 4 | FIRST_TARE | Tare loadcell trước khi có trục nào chạy | `tare` 100 ms |
+| 5 | RETRACT | Impact về vị trí an toàn | `safe` |
+| 6 | MOVE_XA, XA_SETTLE | X và A cùng chạy tới điểm đo, chờ ổn định | `settle` 100 ms |
+| 7 | APPROACH, TARE | Impact tới standby (trước Start một đoạn `approach`), chờ ổn định, tare | `approach` 0,5 mm |
+| 8 | PRESS, CHECK | Nhấn từ standby đến End = Start + `stroke`, lấy lực tại 3 vị trí | `vpress` 0,5 mm/s, `stroke` 0,5 mm |
+| 9 | DWELL | Giữ tại End, sau đó tính và đánh giá điểm | `dwell` 0 ms |
+| 10 | RELEASE | Nhả về standby ở tốc độ đo. Còn lần nhấn (`repeat`) thì quay lại bước tare của 7 | `repeat` 1 |
+| | | Còn điểm đang bật thì quay lại bước 5, **kể cả khi điểm vừa đo là NG** | |
+| 11 | END_RETRACT, UNLOAD | Impact về an toàn, X và A về vị trí nạp phôi | `load` |
+| 12 | UNFIX, UNCLAMP | Tắt FIX, chờ, rồi tắt CLAMP, chờ | `fix`, `clamp` |
+| 13 | IDLE | Có kết quả: đèn OK hoặc NG, còi, tăng bộ đếm, ghi dòng vào USB nếu bật, xoá mã QR | |
+
+Số trong cột Thông số là giá trị mặc định.
+
+**Bước 8, hai cách lấy lực** (chọn riêng cho từng điểm):
+
+```
+ standby ──approach──> Start ───── vị trí 1 ─── vị trí 2 ─── vị trí 3 ───> End
+                        (0)          at_mm        at_mm        at_mm     (stroke)
+
+ Moving     (stop 0): chạy một mạch tới End, lực đọc từ trace khi đi qua từng vị trí
+ With stops (stop 1): dừng ở từng vị trí, chờ delay (mặc định 100 ms), trung bình lực trong 20 ms, đi tiếp
+```
+
+Vị trí tính từ Start đã teach, không phải từ chỗ đầu đo chạm nút. Cách đánh giá OK/NG ở mục "Đánh giá OK/NG" bên dưới.
+
+**Kết quả sản phẩm:** một điểm NG thì cả sản phẩm NG. Không có điểm NG nhưng có vị trí chưa đặt giới hạn thì hiện "No limits", không tính là OK. Mọi điểm đều đạt mới là OK.
+
+**Khi không chạy hết chu trình:**
+
+| Sự việc | Trục | Đồng hồ | Để chạy tiếp |
+|---|---|---|---|
+| Nhấn STOP | Dừng, rồi Impact về an toàn; X và A đứng tại chỗ | Vẫn bị kẹp | Nhấn START chạy lại từ đầu, hoặc nhấn STOP lần nữa để nhả đồng hồ |
+| Lỗi (quá lực, va chạm, lỗi trục, time-out, mất loadcell) | Dừng, Impact về an toàn nếu còn chạy được | Vẫn bị kẹp | RESET |
+| EMG, hoặc mất kết nối board IO | Dừng nhanh, tắt servo, Impact **không** tự lùi | EMG: vẫn bị kẹp. Mất kết nối: STM32 tắt cả hai van sau 200 ms | Nhả EMG, RESET, ORG |
+
+Chu trình bị dừng không tăng bộ đếm, không ghi file và không xoá mã QR.
+
+**Khác với bản trước 2026-12-04:**
+- Một van hút chân không (`vacuum_ms`) được thay bằng hai van CLAMP và FIX. Thứ tự kẹp và nhả do mình chọn, **chủ dự án chưa xác nhận**.
+- End không còn teach riêng mà bằng Start + khoảng nhấn. Teach End giờ chỉ là cách đặt khoảng nhấn.
+- Trước đây chỉ đo lực đỉnh, điểm chạm và hành trình, không có OK/NG. Giờ đánh giá lực tại 3 vị trí, mỗi nút có giới hạn riêng.
+- Không chạm được nút: trước đây là lỗi dừng máy, giờ là NG và đo tiếp các nút còn lại.
+- Thêm điều kiện START (cảm biến đồng hồ, mã QR) và bước ghi kết quả.
+- Recipe và thiết lập máy bản cũ được tự chuyển sang bản mới khi khởi động (recipe v3, máy v4). Giới hạn lực bắt đầu ở trạng thái chưa đặt.
 
 ### Board IO (Modbus RTU)
 
@@ -229,7 +292,7 @@ Mô tả đầy đủ nằm ở đầu `stm32/io_board/Inc/mb_slave.h` (bảng t
   | 1 | WDT_MS | R/W | watchdog truyền thông (ms), 0 = tắt |
   | 2 | INPUTS | R | bit n = INn |
   | 3 | WDT_TRIPS | R | số lần watchdog đã tắt đầu ra |
-  | 4 | VERSION | R | 0x0100 |
+  | 4 | VERSION | R | 0x0101 |
   | 5 | FRAMES | R | số frame hợp lệ đã nhận |
   | 6 | ERRORS | R | số frame bị bỏ vì CRC sai |
 
@@ -266,7 +329,7 @@ Mô tả đầy đủ nằm ở đầu `stm32/io_board/Inc/mb_slave.h` (bảng t
 - Một vị trí ra ngoài khoảng thì điểm đó NG. Không chạm được nút cũng là NG (trước đây là lỗi dừng máy). Máy **vẫn đo hết các điểm còn lại**; có một điểm NG thì cả sản phẩm NG.
 - Min = 0: không có giới hạn dưới. Max = 0: chỉ đo, không đánh giá. Điểm có vị trí chưa đặt giới hạn thì hiện "No limits", không bao giờ được tính là OK.
 - Lực vượt `limit` vẫn dừng máy và báo lỗi (bảo vệ loadcell và sản phẩm). `limit` phải lớn hơn mọi Max.
-- `presses` > 1: có một lần nhấn NG thì điểm NG, và giữ số liệu của lần NG đầu tiên.
+- `repeat` > 1: có một lần nhấn NG thì điểm NG, và giữ số liệu của lần NG đầu tiên.
 
 ### Kết quả, QR và file trên USB (`components/result`, từ 2026-12-04)
 
@@ -301,13 +364,15 @@ Dữ liệu nằm trong machine store (phân vùng `mstore`), ghi được cả 
 | `insp_m` | Thiết lập máy |
 | `insp_r1` … `insp_r8` | Các recipe |
 | `lc_cal` | Hiệu chuẩn loadcell và số mẫu lọc |
+| `panel_cfg` | STOP là NC hay NO, có dùng cảm biến đồng hồ, có dùng còi |
+| `res_cfg`, `res_cnt` | Cài đặt kết quả (lưu USB, bắt buộc QR, baud), bộ đếm |
 
 Topology EtherCAT (NVS, namespace `ecat`) và thông số trục của Settings › Servo do component `ecat` và `machine` lưu.
 
 ### Lệnh console chính
 
 - `insp`: trạng thái máy.
-- `insp home | start [n] | dry [n] | goto <n|load> | stop | reset | vac on|off`
+- `insp home | start [n] | dry [n] | goto <n|load> | stop | reset | hold on|off`
 - `insp list | add | ins | del | mv | teach <n> [x|a|start|end] | pos | set <n|all> <key> <v> | check <n|all> <1..3> <mm> <min> <max>`
 - `insp machine [axis|safe|load|dir|approach|...]`
 - `insp recipe [n]`
@@ -325,18 +390,20 @@ Gõ lệnh không kèm tham số để xem hướng dẫn đầy đủ.
 | Màn hình 4", cảm ứng, giao diện 800×480 | Chạy trên board (2026-11-26). |
 | Loadcell: đọc, hiệu chuẩn theo datasheet, đo nhiễu, lưu số mẫu lọc qua reset | Chạy trên board (2026-11-27). |
 | Đồ thị lực trên trang Load cell | Mới xem trên simulator, **chưa xem trên màn thật**. |
-| Trình tự ORG, đo, an toàn, trace có click và nhiễu | Chỉ có test trên PC (123/123) và simulator. |
-| EtherCAT với servo thật | **Chưa.** Board chưa nối slave nào (log báo "no Ethernet link yet"). |
-| Bàn phím, đèn, van chân không | Từ 2026-12-01 đi qua board IO STM32. Có code hai phía, test Modbus trên PC (86/86) và trang IO monitor trên simulator. **Chưa nạp vào STM32, chưa nối với ESP32, chưa thử với nút và van thật.** |
+| Trình tự ORG, đo, an toàn, trace có click và nhiễu | Chỉ có test trên PC (129/129) và simulator. |
+| EtherCAT với servo thật | Ngày 2026-12-05: 3 driver CL3B-EC507 (AX1–AX3) vào OP, WKC 9/9, không lỗi, RTT tối đa khoảng 100 µs. **Chưa bật servo, chưa ORG, chưa chạy trục.** Reset ESP32 khi bus đang OP làm cả 3 driver báo lỗi 0x821B (mất truyền thông), nhấn Reset là hết. |
+| Nút, đèn, còi, van qua board IO | Từ 2026-12-01 đi qua board IO STM32. Có code hai phía, test Modbus trên PC (86/86) và trang IO monitor trên simulator. Đã nạp vào STM32 ngày 2026-12-05: chương trình chạy, 16 đầu ra đều tắt. Đã nối với ESP32 cùng ngày (P6-25/P6-30): hơn 23.000 gói, không rớt gói nào sau khi STM32 trả lời lần đầu; OUT13/OUT15 nháy theo TX/RX. Thấy tín hiệu EMG, START trái, START phải. **Chưa thấy tín hiệu STOP (IN10), RESET (IN12), cảm biến đồng hồ (IN14); chưa thử còi và hai van.** |
 | USB flash, máy quét QR, DS3231 | **Chưa.** Chỉ có test trên PC cho nội dung file và cách tách mã; driver USB, MAX3232 và DS3231 chưa chạy trên board. |
 | Nhiễu loadcell khi servo đang chạy | **Chưa đo.** |
 
 ## 8. Việc tiếp theo (theo thứ tự đề xuất)
 
 0. **Đưa board IO vào chạy:**
-   - Nạp `stm32/io_board` vào mạch STM32 bằng ST-LINK.
-   - Thử board riêng bằng Modbus Poll qua USB-TTL (115200 8N1, địa chỉ 1): ghi coil 0–3 phải thấy đèn và van bật/tắt, đọc discrete input 0–3 phải thấy trạng thái nút. Đây cũng là lúc **kiểm mức logic của đầu vào** (24 V có đọc ra 1 không).
-   - Nối TX/RX/GND sang ESP32, gõ `mio`: phải thấy "answering", version 1.00 và số request tăng đều.
+   - Nạp `stm32/io_board` vào mạch STM32 bằng ST-LINK (đã làm 2026-12-05, bằng ST-LINK của NUCLEO-F411RE: tháo 2 jumper CN2, nối CN4, nối cả NRST).
+   - Thử board riêng bằng Modbus Poll qua USB-TTL (115200 8N1, địa chỉ 1): ghi coil 0, 2, 4, ... 14 phải thấy đèn, còi và van bật/tắt, đọc discrete input 0, 2, 4, 10, 12, 14 phải thấy trạng thái nút và cảm biến. Đây cũng là lúc **kiểm mức logic của đầu vào** (24 V có đọc ra 1 không).
+   - Nối TX/RX/GND sang ESP32, gõ `mio`: phải thấy "answering", version 1.01 và số request tăng đều (đã đạt 2026-12-05).
+   - Còn lại: STOP (IN10 luôn hở: chưa rõ nút là NO hay dây chưa thông), RESET (IN12), cảm biến đồng hồ (IN14), còi, van CLAMP và FIX.
+   - Hỏi chủ dự án: STOP là NC hay NO; thứ tự CLAMP → FIX có đúng không; mất điện hoặc mất kết nối thì nhả cả hai van có an toàn không.
    - Rút dây RX: trong khoảng 0,1 s phải có alarm M201 và dừng khẩn, và sau khoảng 200 ms đèn của board IO phải tắt.
 1. **Đưa servo vào chạy:**
    - Nối slave, vào Settings › EtherCAT và Scan → Accept.
@@ -358,6 +425,7 @@ Các hướng đã bàn nhưng chưa làm:
 
 ## 9. Cạm bẫy đã gặp
 
+- **Bật nguồn chung, EtherCAT có thể không lên:** ngày 2026-12-05 lần quét lúc khởi động chỉ thấy 1 trong 3 driver (có thể do driver lên nguồn chậm hơn ESP32), bus bị giữ ở PRE-OP vì sai topology. `recheck` là chạy lại. Firmware chưa tự quét lại; đã đề nghị chủ dự án cho thêm.
 - **Bootloader của P4 v3.x quá cỡ** ở log level INFO, vì phân vùng phía trước chỉ có 0x6000 byte. Vì vậy `sdkconfig.defaults` đặt `CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y`. Đừng bỏ dòng này.
 - Màn 4" là màn dọc. LVGL vẽ ngang, rồi PPA xoay từng dải ảnh (`CONFIG_LVGL_PORT_ENABLE_PPA=y`).
 - **Xé hình khi kéo card** (báo ngày 2026-12-01): trước đây chỉ có một frame buffer, bị ghi trong lúc DSI đang quét. Từ 2026-12-01 dùng hai frame buffer (`CONFIG_BOARD_LCD_DOUBLE_FB`, mặc định bật, tốn thêm 750 KB PSRAM). `components/hmi/hmi_flip.c` cho PPA xoay từng dải thẳng vào buffer đang ẩn, rồi đổi buffer ở ranh giới khung hình. Lệnh `bench` cho thấy bản này còn nhanh hơn bản cũ khoảng 15–20% (ví dụ trang Alarms: refresh lâu nhất 86 ms so với 104 ms), vì bỏ được bước CPU chép dải ảnh vào PSRAM. Nếu có lỗi hiển thị lạ, tắt option này để quay về cách cũ.

@@ -6,7 +6,7 @@
  * address 1 (modbus.h). Addresses below are the protocol addresses, from 0.
  *
  * Coils (FC 1 read, FC 5 write one, FC 15 write several):
- *   0..15   OUT0..OUT15, 1 = output on
+ *   0..15   OUT0..OUT15, 1 = output on (13 and 15 do nothing: TX and RX activity, modbus.h)
  * Discrete inputs (FC 2):
  *   0..15   IN0..IN15 pin level, 1 = pin high = the input is on (24 V on the terminal; from the
  *           press firmware of this board, e.g. PressBodyV5.2: EMG_BUTTON == ON is the closed NC
@@ -48,7 +48,7 @@
 #define MB_REG_WRITABLE  2 /* registers 0 and 1 */
 #define MB_BITS          16
 
-#define MB_IO_BOARD_VERSION 0x0100
+#define MB_IO_BOARD_VERSION 0x0101 /* 1.01 (2026-12-05): OUT13 / OUT15 = TX / RX activity */
 
 typedef struct {
     uint8_t id;                          /*!< Slave address, 1..247 */

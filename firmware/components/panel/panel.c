@@ -1,5 +1,5 @@
 /*
- * Operator panel (panel.h): buttons in, lamps and vacuum out, on the IO board (STM32, Modbus RTU
+ * Operator panel (panel.h): buttons and sensor in, lamps, buzzer and solenoids out, on the IO board (STM32, Modbus RTU
  * over UART1; protocol in mb_master.c).
  */
 
@@ -17,6 +17,7 @@
 #include "freertos/task.h"
 #include "inspect.h"
 #include "machine_alarm.h"
+#include "machine_store.h"
 #include "mb_master.h"
 #include "panel.h"
 #include "sdkconfig.h"
@@ -41,19 +42,40 @@ static const char *TAG = "panel";
 #define ALARM_CODE    "M201"
 
 static const uint8_t s_in_ch[PANEL_IN_COUNT] = {
-    BOARD_IOB_IN_START1, BOARD_IOB_IN_START2, BOARD_IOB_IN_STOP, BOARD_IOB_IN_EMG,
+    BOARD_IOB_IN_EMG, BOARD_IOB_IN_START_L, BOARD_IOB_IN_START_R, BOARD_IOB_IN_STOP, BOARD_IOB_IN_RESET, BOARD_IOB_IN_WATCH,
 };
-/* NC contacts: open (no 24 V on the input) means active, so a broken wire stops the machine. */
-static const bool s_in_nc[PANEL_IN_COUNT] = {false, false, true, true};
 static const uint8_t s_out_ch[PANEL_OUT_COUNT] = {
-    BOARD_IOB_OUT_START1_LAMP, BOARD_IOB_OUT_START2_LAMP, BOARD_IOB_OUT_STOP_LAMP, BOARD_IOB_OUT_VACUUM,
+    BOARD_IOB_OUT_OK, BOARD_IOB_OUT_NG, BOARD_IOB_OUT_START_LAMP, BOARD_IOB_OUT_STOP_LAMP, BOARD_IOB_OUT_RESET_LAMP,
+    BOARD_IOB_OUT_BUZZER, BOARD_IOB_OUT_CLAMP, BOARD_IOB_OUT_FIX,
 };
+
+#define CFG_KEY     "panel_cfg"
+#define CFG_VERSION 1
+typedef struct {
+    uint16_t version;
+    uint8_t stop_nc, use_watch, buzzer, reserved[3];
+} cfg_blob_t;
+
+static panel_cfg_t s_cfg = {.stop_nc = true, .use_watch = true, .buzzer = true};
+
+/* NC contacts: open (no 24 V on the input) means active, so a broken wire stops the machine. */
+static bool is_nc(int i)
+{
+    return i == PANEL_IN_EMG || (i == PANEL_IN_STOP && s_cfg.stop_nc);
+}
+
+/* Buzzer: `beeps` times on and off, `half_us` each, from `start`. */
+static struct {
+    int64_t start;
+    int beeps;
+    int64_t half_us;
+} s_buz;
 
 static struct {
     bool active[PANEL_IN_COUNT];
     uint8_t count[PANEL_IN_COUNT];
     bool out[PANEL_OUT_COUNT];
-    int64_t pressed_at[2]; /* START 1 / 2 */
+    int64_t pressed_at[2]; /* START left / right */
     bool armed;            /* both STARTs were released since the last two-hand start */
     int64_t test_until;
     bool force;            /* outputs follow forced[] (IO monitor) */
@@ -75,7 +97,10 @@ static bool raw_closed(int i)
 static bool raw_active(int i)
 {
     const bool closed = raw_closed(i);
-    return s_in_nc[i] ? !closed : closed;
+    if (i == PANEL_IN_STOP && !s_link.ok) {
+        return true; /* the board is lost: stopped, whatever the contact is */
+    }
+    return is_nc(i) ? !closed : closed;
 }
 
 /* Under s_mux; reaches the board with the next request. */
@@ -199,26 +224,37 @@ static bool all_homed(void)
     return true;
 }
 
+static void beep(int beeps, int half_ms)
+{
+    s_buz.start = esp_timer_get_time();
+    s_buz.beeps = beeps;
+    s_buz.half_us = half_ms * 1000LL;
+}
+
 static void on_edge(int i, bool active)
 {
-    ESP_LOGI(TAG, "%s %s", panel_in_name(i), active ? (s_in_nc[i] ? "OPEN" : "pressed") : "released");
+    ESP_LOGI(TAG, "%s %s", panel_in_name(i), active ? (is_nc(i) ? "OPEN" : "on") : "off");
     if (i == PANEL_IN_EMG) {
         inspect_emergency(active);
     } else if (i == PANEL_IN_STOP && active) {
+        s_buz.beeps = 0;
         inspect_view(&s_v);
         if (s_v.seq.busy) {
             inspect_stop();
-        } else if (inspect_vacuum(false) == ESP_OK && s_v.seq.vacuum) {
-            ESP_LOGI(TAG, "vacuum released");
+        } else if (s_link.ok && inspect_hold(false) == ESP_OK && (s_v.seq.clamp || s_v.seq.fix)) {
+            ESP_LOGI(TAG, "watch released");
         }
-    } else if (i <= PANEL_IN_START2 && active) {
-        s_p.pressed_at[i] = esp_timer_get_time();
+    } else if (i == PANEL_IN_RESET && active) {
+        s_buz.beeps = 0;
+        inspect_reset();
+    } else if ((i == PANEL_IN_START_L || i == PANEL_IN_START_R) && active) {
+        s_p.pressed_at[i - PANEL_IN_START_L] = esp_timer_get_time();
     }
 }
 
 static void two_hand(void)
 {
-    const bool a = s_p.active[PANEL_IN_START1], b = s_p.active[PANEL_IN_START2];
+    const bool a = s_p.active[PANEL_IN_START_L], b = s_p.active[PANEL_IN_START_R];
     if (!a && !b) {
         s_p.armed = true;
         return;
@@ -229,12 +265,12 @@ static void two_hand(void)
     s_p.armed = false; /* one try per press of both */
     const int64_t gap = llabs(s_p.pressed_at[0] - s_p.pressed_at[1]);
     if (gap > TWO_HAND_US) {
-        ESP_LOGW(TAG, "two-hand start refused: %lld ms between START 1 and START 2 (max %d)", gap / 1000,
+        ESP_LOGW(TAG, "two-hand start refused: %lld ms between the two START buttons (max %d)", gap / 1000,
                  TWO_HAND_US / 1000);
         return;
     }
     if (s_p.active[PANEL_IN_STOP] || s_p.active[PANEL_IN_EMG]) {
-        ESP_LOGW(TAG, "start refused: STOP or EMG STOP is open%s", s_link.ok ? "" : " (IO board not answering)");
+        ESP_LOGW(TAG, "start refused: STOP or EMG STOP is active%s", s_link.ok ? "" : " (IO board not answering)");
         return;
     }
     if (s_p.force) {
@@ -246,6 +282,7 @@ static void two_hand(void)
     const inspect_err_t err = inspect_run(&rq, &why);
     if (err != INSPECT_ERR_NONE) {
         ESP_LOGW(TAG, "start refused: %s%s%s", inspect_err_text(err), *why ? ": " : "", why);
+        beep(2, 80);
     } else {
         ESP_LOGI(TAG, "cycle started from the buttons");
     }
@@ -260,24 +297,42 @@ static void outputs(int64_t now)
     const bool ready = !st->busy && !error && s_v.bus_ok && all_homed() && !s_p.active[PANEL_IN_STOP];
     const bool slow = (now / SLOW_BLINK_US) % 2 == 0;
     const bool fast = (now / FAST_BLINK_US) % 2 == 0;
-    bool start_lamp = running || (ready && slow);
-    bool stop_lamp = error ? fast : !st->busy;
+    /* What the buzzer says: the end of a cycle, or a new error (not one that was there at start-up) */
+    static bool was_running, was_error = true;
+    if (error && !was_error) {
+        beep(5, 500);
+    } else if (was_running && !st->busy && st->done && st->verdict == INSPECT_V_OK) {
+        beep(1, 150);
+    } else if (was_running && !st->busy && st->done && st->verdict == INSPECT_V_NG) {
+        beep(3, 200);
+    }
+    was_running = running;
+    was_error = error;
+    const int64_t t = now - s_buz.start;
+    const bool buzz = s_cfg.buzzer && s_buz.beeps > 0 && t < 2 * s_buz.half_us * s_buz.beeps &&
+                      (t / s_buz.half_us) % 2 == 0;
+
+    bool want[PANEL_OUT_COUNT] = {
+        [PANEL_OUT_OK] = !st->busy && st->verdict == INSPECT_V_OK,
+        [PANEL_OUT_NG] = !st->busy && st->verdict == INSPECT_V_NG,
+        [PANEL_OUT_START_LAMP] = running || (ready && slow),
+        [PANEL_OUT_STOP_LAMP] = error ? fast : !st->busy,
+        [PANEL_OUT_RESET_LAMP] = error && !s_v.emergency && fast,
+        [PANEL_OUT_BUZZER] = buzz,
+        [PANEL_OUT_CLAMP] = st->clamp,
+        [PANEL_OUT_FIX] = st->fix,
+    };
     if (now < s_p.test_until) {
-        start_lamp = stop_lamp = true;
+        for (int o = PANEL_OUT_OK; o <= PANEL_OUT_RESET_LAMP; o++) {
+            want[o] = true;
+        }
     }
     taskENTER_CRITICAL(&s_mux);
     if (s_p.force && st->busy) {
         s_p.force = false; /* a run started (console): the machine owns the outputs again */
     }
-    if (s_p.force) {
-        for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-            set_out(o, s_p.forced[o]);
-        }
-    } else {
-        set_out(PANEL_OUT_START1_LAMP, start_lamp);
-        set_out(PANEL_OUT_START2_LAMP, start_lamp);
-        set_out(PANEL_OUT_STOP_LAMP, stop_lamp);
-        set_out(PANEL_OUT_VACUUM, st->vacuum);
+    for (int o = 0; o < PANEL_OUT_COUNT; o++) {
+        set_out(o, s_p.force ? s_p.forced[o] : want[o]);
     }
     taskEXIT_CRITICAL(&s_mux);
 }
@@ -299,19 +354,19 @@ static void panel_task(void *arg)
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
         s_p.active[i] = raw_active(i);
     }
-    s_p.armed = !s_p.active[PANEL_IN_START1] && !s_p.active[PANEL_IN_START2];
+    s_p.armed = !s_p.active[PANEL_IN_START_L] && !s_p.active[PANEL_IN_START_R];
     inspect_emergency(s_p.active[PANEL_IN_EMG]);
     if (s_link.ok && (s_p.active[PANEL_IN_EMG] || s_p.active[PANEL_IN_STOP])) {
         const char *what = s_p.active[PANEL_IN_EMG] && s_p.active[PANEL_IN_STOP] ? "EMG STOP and STOP"
                            : s_p.active[PANEL_IN_EMG]                            ? "EMG STOP"
                                                                                  : "STOP";
-        ESP_LOGW(TAG, "%s open at start-up (NC contacts: not wired reads as open; on the bench wire 24 V to IN%d "
-                 "and IN%d of the IO board)", what, BOARD_IOB_IN_STOP, BOARD_IOB_IN_EMG);
+        ESP_LOGW(TAG, "%s active at start-up (an NC contact that is not wired reads as open: EMG is IN%d, STOP IN%d; "
+                 "'mio stop no' if STOP is a normally open button)", what, BOARD_IOB_IN_EMG, BOARD_IOB_IN_STOP);
     }
     TickType_t wake = xTaskGetTickCount();
     for (;;) {
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(POLL_MS));
-        outputs(esp_timer_get_time()); /* the lamps and vacuum as the machine wants them now ... */
+        outputs(esp_timer_get_time()); /* the outputs as the machine wants them now ... */
         link_cycle();                  /* ... go out with this request, which brings the inputs */
         for (int i = 0; i < PANEL_IN_COUNT; i++) {
             const bool raw = raw_active(i);
@@ -323,6 +378,7 @@ static void panel_task(void *arg)
                 on_edge(i, raw);
             }
         }
+        inspect_watch_set(s_cfg.use_watch, s_p.active[PANEL_IN_WATCH]);
         two_hand();
     }
 }
@@ -338,7 +394,7 @@ void panel_status(panel_status_t *out)
     out->link_ok = s_link.ok;
     taskEXIT_CRITICAL(&s_mux);
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
-        out->closed[i] = s_in_nc[i] ? !out->active[i] : out->active[i];
+        out->closed[i] = out->link_ok && (is_nc(i) ? !out->active[i] : out->active[i]);
     }
 }
 
@@ -386,12 +442,29 @@ esp_err_t panel_force_set(panel_out_t o, bool on)
 
 panel_io_info_t panel_in_info(panel_in_t i)
 {
-    return i < PANEL_IN_COUNT ? (panel_io_info_t){.ch = s_in_ch[i], .nc = s_in_nc[i]} : (panel_io_info_t){.ch = -1};
+    return i < PANEL_IN_COUNT ? (panel_io_info_t){.ch = s_in_ch[i], .nc = is_nc(i)} : (panel_io_info_t){.ch = -1};
 }
 
 panel_io_info_t panel_out_info(panel_out_t o)
 {
     return o < PANEL_OUT_COUNT ? (panel_io_info_t){.ch = s_out_ch[o]} : (panel_io_info_t){.ch = -1};
+}
+
+void panel_cfg_get(panel_cfg_t *out)
+{
+    *out = s_cfg;
+}
+
+esp_err_t panel_cfg_set(const panel_cfg_t *cfg)
+{
+    static EXT_RAM_BSS_ATTR inspect_view_t v;
+    inspect_view(&v);
+    if (v.seq.busy) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_cfg = *cfg;
+    const cfg_blob_t b = {.version = CFG_VERSION, .stop_nc = cfg->stop_nc, .use_watch = cfg->use_watch, .buzzer = cfg->buzzer};
+    return machine_store_save(CFG_KEY, &b, sizeof(b));
 }
 
 void panel_lamp_test(unsigned ms)
@@ -401,13 +474,13 @@ void panel_lamp_test(unsigned ms)
 
 const char *panel_in_name(panel_in_t i)
 {
-    static const char *const n[PANEL_IN_COUNT] = {"START 1", "START 2", "STOP", "EMG STOP"};
+    static const char *const n[PANEL_IN_COUNT] = {"EMG", "START left", "START right", "STOP", "RESET", "WATCH"};
     return i < PANEL_IN_COUNT ? n[i] : "?";
 }
 
 const char *panel_out_name(panel_out_t o)
 {
-    static const char *const n[PANEL_OUT_COUNT] = {"START 1 lamp", "START 2 lamp", "STOP lamp", "VACUUM"};
+    static const char *const n[PANEL_OUT_COUNT] = {"OK lamp", "NG lamp", "START lamp", "STOP lamp", "RESET lamp", "BUZZER", "CLAMP", "FIX"};
     return o < PANEL_OUT_COUNT ? n[o] : "?";
 }
 
@@ -422,15 +495,36 @@ static int cmd_mio(int argc, char **argv)
         printf("All lamps on.\n");
         return 0;
     }
-    if (argc == 3 && strcmp(argv[1], "vac") == 0 && (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
-        if (inspect_vacuum(strcmp(argv[2], "on") == 0) != ESP_OK) {
+    panel_cfg_t c;
+    panel_cfg_get(&c);
+    bool *set = NULL;
+    if (argc == 3) {
+        const bool on = strcmp(argv[2], "on") == 0, off = strcmp(argv[2], "off") == 0;
+        if (strcmp(argv[1], "stop") == 0 && (strcmp(argv[2], "nc") == 0 || strcmp(argv[2], "no") == 0)) {
+            c.stop_nc = argv[2][1] == 'c';
+            set = &c.stop_nc;
+        } else if (strcmp(argv[1], "watch") == 0 && (on || off)) {
+            c.use_watch = on;
+            set = &c.use_watch;
+        } else if (strcmp(argv[1], "buzzer") == 0 && (on || off)) {
+            c.buzzer = on;
+            set = &c.buzzer;
+        }
+    }
+    if (set) {
+        const esp_err_t err = panel_cfg_set(&c);
+        printf("%s\n", err == ESP_OK ? "Stored." : err == ESP_ERR_INVALID_STATE ? "Not while a run is in progress." : "Not stored.");
+        return err == ESP_OK ? 0 : 1;
+    }
+    if (argc == 3 && strcmp(argv[1], "hold") == 0 && (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+        if (inspect_hold(strcmp(argv[2], "on") == 0) != ESP_OK) {
             printf("Not while a run is in progress.\n");
             return 1;
         }
         return 0;
     }
     if (argc != 1) {
-        printf("Use: mio | mio lamps <s> | mio vac on|off\n");
+        printf("Use: mio | mio lamps <s> | mio hold on|off | mio stop nc|no | mio watch on|off | mio buzzer on|off\n");
         return 1;
     }
     panel_status_t p;
@@ -447,12 +541,13 @@ static int cmd_mio(int argc, char **argv)
     }
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
         printf("  in  IN%-2d  %-12s %s\n", s_in_ch[i], panel_in_name(i),
-               p.active[i] ? (s_in_nc[i] ? "OPEN" : "pressed") : (s_in_nc[i] ? "closed" : "-"));
+               p.active[i] ? (is_nc(i) ? "OPEN" : "ON") : (is_nc(i) ? "closed" : "-"));
     }
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
         printf("  out OUT%-2d %-12s %s\n", s_out_ch[o], panel_out_name(o), p.out[o] ? "ON" : "off");
     }
-    printf("  all inputs  IN15..0:  ");
+    printf("  STOP is %s, watch sensor %s, buzzer %s\n  all inputs  IN15..0:  ", c.stop_nc ? "NC" : "NO",
+           c.use_watch ? "needed for a start" : "not used", c.buzzer ? "on" : "off");
     for (int b = IOB_BITS - 1; b >= 0; b--) {
         printf("%d%s", (l.inputs >> b) & 1, b % 4 == 0 && b ? " " : "");
     }
@@ -469,7 +564,7 @@ static void console_register(void)
     static const esp_console_cmd_t cmd = {
         .command = "mio",
         .help = "Machine IO (operator panel on the IO board): link, buttons and outputs; 'mio lamps 5' lights "
-                "every lamp 5 s; 'mio vac on|off'",
+                "every lamp 5 s; 'mio hold on|off' the watch; 'mio stop|watch|buzzer' settings",
         .func = cmd_mio,
     };
     (void)esp_console_cmd_register(&cmd);
@@ -479,6 +574,10 @@ static void console_register(void)
 esp_err_t panel_start(void)
 {
     ESP_RETURN_ON_FALSE(s_task == NULL, ESP_ERR_INVALID_STATE, TAG, "already started");
+    cfg_blob_t b;
+    if (machine_store_load(CFG_KEY, &b, sizeof(b)) == ESP_OK && b.version == CFG_VERSION) {
+        s_cfg = (panel_cfg_t){.stop_nc = b.stop_nc, .use_watch = b.use_watch, .buzzer = b.buzzer};
+    }
     const uart_config_t cfg = {
         .baud_rate = CONFIG_PANEL_IOB_BAUD,
         .data_bits = UART_DATA_8_BITS,
@@ -500,10 +599,8 @@ esp_err_t panel_start(void)
 #if CONFIG_APP_ECAT_CONSOLE
     console_register();
 #endif
-    ESP_LOGI(TAG, "IO board: Modbus address %d on UART1 (TX GPIO%d, RX GPIO%d, %d baud); START1 IN%d, START2 IN%d, "
-             "STOP IN%d (NC), EMG IN%d (NC); lamps OUT%d/%d/%d, vacuum OUT%d", IOB_ID, BOARD_IOB_TX_GPIO,
-             BOARD_IOB_RX_GPIO, CONFIG_PANEL_IOB_BAUD, BOARD_IOB_IN_START1, BOARD_IOB_IN_START2, BOARD_IOB_IN_STOP,
-             BOARD_IOB_IN_EMG, BOARD_IOB_OUT_START1_LAMP, BOARD_IOB_OUT_START2_LAMP, BOARD_IOB_OUT_STOP_LAMP,
-             BOARD_IOB_OUT_VACUUM);
+    ESP_LOGI(TAG, "IO board: Modbus address %d on UART1 (TX GPIO%d, RX GPIO%d, %d baud); STOP %s, watch sensor %s", IOB_ID,
+             BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO, CONFIG_PANEL_IOB_BAUD, s_cfg.stop_nc ? "NC" : "NO",
+             s_cfg.use_watch ? "used" : "not used");
     return ESP_OK;
 }

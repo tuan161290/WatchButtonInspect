@@ -36,8 +36,9 @@ static const char *TAG = "inspect";
 /* 2 (2026-11-26): taught Start and End per point instead of standby + search; approach_mm in place
  * of release_mm. Version 1 data is converted when loaded (recipe_from_v1, machine load).
  * Recipe 3 (2026-12-04): stroke_mm in place of the taught End, check positions with force limits.
- * Machine 3 (2026-11-26): vacuum_ms added at the end; versions 1 and 2 load into the front. */
-#define MACHINE_VERSION  3
+ * Machine 3 (2026-11-26): vacuum_ms added at the end; versions 1 and 2 load into the front.
+ * Machine 4 (2026-12-05): vacuum_ms is clamp_ms, and fix_ms took the reserved place behind it. */
+#define MACHINE_VERSION  4
 #define RECIPE_VERSION   3
 #define KEY_MACHINE      "insp_m"
 
@@ -48,7 +49,7 @@ typedef struct {
     inspect_machine_t m;
 } machine_blob_t;
 
-/* Machine versions 1 and 2: the same fields without the last 4 bytes (vacuum_ms, reserved2). */
+/* Machine versions 1 and 2: the same fields without the last 4 bytes (clamp_ms, fix_ms). */
 typedef struct {
     uint16_t version;
     uint8_t slot;
@@ -123,6 +124,7 @@ static SemaphoreHandle_t s_lock;
 static StaticSemaphore_t s_lock_buf;
 static bool s_started;
 static bool s_emg;
+static bool s_no_watch;
 static char s_why[96];
 
 /*
@@ -391,6 +393,12 @@ inspect_err_t inspect_run(const inspect_request_t *rq, const char **why)
 {
     inspect_scale_t sc;
     const char *detail = "";
+    if (rq->run == INSPECT_RUN_CYCLE && s_no_watch) {
+        if (why) {
+            *why = "";
+        }
+        return INSPECT_ERR_NO_WATCH;
+    }
     if (rq->run == INSPECT_RUN_CYCLE && rq->point < 0 && s_hooks && !s_hooks->may_start(s_hooks->ctx, &detail)) {
         if (why) {
             *why = detail;
@@ -475,10 +483,17 @@ void inspect_emergency(bool pressed)
     }
 }
 
-esp_err_t inspect_vacuum(bool on)
+void inspect_watch_set(bool used, bool present)
 {
     lock();
-    const bool ok = inspect_seq_vacuum(&s_seq, on);
+    s_no_watch = used && !present;
+    unlock();
+}
+
+esp_err_t inspect_hold(bool on)
+{
+    lock();
+    const bool ok = inspect_seq_hold(&s_seq, on);
     unlock();
     return ok ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
@@ -500,6 +515,7 @@ void inspect_view(inspect_view_t *out)
     out->force_gf = s_in.force_gf;
     out->slot = s_slot;
     out->emergency = s_emg;
+    out->no_watch = s_no_watch;
     unlock();
 }
 
@@ -683,9 +699,12 @@ esp_err_t inspect_start(void)
     machine_blob_v2_t o;
     inspect_machine_t d;
     inspect_machine_defaults(&d);
-    if (machine_store_load(KEY_MACHINE, &b, sizeof(b)) == ESP_OK && b.version == MACHINE_VERSION &&
-        b.slot < INSPECT_RECIPE_SLOTS) {
+    if (machine_store_load(KEY_MACHINE, &b, sizeof(b)) == ESP_OK &&
+        (b.version == MACHINE_VERSION || b.version == 3) && b.slot < INSPECT_RECIPE_SLOTS) {
         s_machine = b.m;
+        if (b.version == 3) {
+            s_machine.fix_ms = d.fix_ms;
+        }
         s_slot = b.slot;
         inspect_machine_sanitize(&s_machine);
     } else if (machine_store_load(KEY_MACHINE, &o, sizeof(o)) == ESP_OK && (o.version == 1 || o.version == 2) &&

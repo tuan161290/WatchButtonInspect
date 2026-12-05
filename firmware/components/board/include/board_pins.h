@@ -54,7 +54,7 @@
 
 /* ---- IO board on header P6 (components/panel, stm32/io_board; user, 2026-12-01) ----
  * Every input and output of the machine (operator panel buttons and lamps, E-stop contact,
- * vacuum solenoid) is on the IO board, an STM32F100C8T6 board with 14 inputs and 16 outputs. The
+ * fixture solenoids) is on the IO board, an STM32F100C8T6 board with 14 inputs and 16 outputs. The
  * module is the Modbus RTU master on UART1, 3.3 V TTL straight to the board's USART1 (short cable
  * in the cabinet; RS485 would need a transceiver at each end):
  *   P6 pin 25  GPIO32  UART1 TX  -> IO board USART1 RX (PA10)
@@ -74,27 +74,35 @@
 #define BOARD_IOB_TX_PIN          25   /* header P6 pin, for the IO monitor page */
 #define BOARD_IOB_RX_PIN          30
 /*
- * Channels of the IO board (terminals INn / OUTn; our choice, 2026-12-01). An input reads 1 with
- * 24 V on its terminal (the contact closed); an output is 1 = on. IN6 and IN8 do not exist on the
- * board (their MCU pins are USART1).
- *   IN0   START 1   button, NO contact (two-hand start with START 2)
- *   IN1   START 2   button, NO contact
- *   IN2   STOP      button, NC contact: a broken wire reads as STOP
- *   IN3   EMG STOP  NC contact (an auxiliary contact of the E-stop; the E-stop itself must cut the
- *                   drives' power or STO in hardware)
- *   OUT0  START 1 lamp
- *   OUT1  START 2 lamp
- *   OUT2  STOP lamp
- *   OUT3  VACUUM solenoid
+ * Channels of the IO board (terminals INn / OUTn), given by the user on 2026-12-05. An input reads 1
+ * with 24 V on its terminal (the contact closed); an output is 1 = on. IN6 and IN8 do not exist on
+ * the board (their MCU pins are USART1).
+ *   IN0   EMG STOP      NC contact (an auxiliary contact of the E-stop; the E-stop itself must cut the
+ *                       drives' power or STO in hardware)
+ *   IN2   START left    button, NO contact (two-hand start with START right)
+ *   IN4   START right   button, NO contact
+ *   IN10  STOP          button; NC or NO is a setting (panel.h)
+ *   IN12  RESET         button, NO contact
+ *   IN14  WATCH         sensor, on with a watch in the fixture
+ *   OUT0  OK lamp       OUT2  NG lamp
+ *   OUT4  START lamp    OUT6  STOP lamp     OUT8  RESET lamp
+ *   OUT10 BUZZER
+ *   OUT12 WATCH CLAMP solenoid    OUT14 WATCH FIX solenoid
  */
-#define BOARD_IOB_IN_START1       0
-#define BOARD_IOB_IN_START2       1
-#define BOARD_IOB_IN_STOP         2
-#define BOARD_IOB_IN_EMG          3
-#define BOARD_IOB_OUT_START1_LAMP 0
-#define BOARD_IOB_OUT_START2_LAMP 1
-#define BOARD_IOB_OUT_STOP_LAMP   2
-#define BOARD_IOB_OUT_VACUUM      3
+#define BOARD_IOB_IN_EMG          0
+#define BOARD_IOB_IN_START_L      2
+#define BOARD_IOB_IN_START_R      4
+#define BOARD_IOB_IN_STOP         10
+#define BOARD_IOB_IN_RESET        12
+#define BOARD_IOB_IN_WATCH        14
+#define BOARD_IOB_OUT_OK          0
+#define BOARD_IOB_OUT_NG          2
+#define BOARD_IOB_OUT_START_LAMP  4
+#define BOARD_IOB_OUT_STOP_LAMP   6
+#define BOARD_IOB_OUT_RESET_LAMP  8
+#define BOARD_IOB_OUT_BUZZER      10
+#define BOARD_IOB_OUT_CLAMP       12
+#define BOARD_IOB_OUT_FIX         14
 
 /* ---- QR code scanner (components/result; user, 2026-12-04) ----
  * RS232 scanner through a MAX3232 module (3.3 V supply) on UART2:

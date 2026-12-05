@@ -2,7 +2,7 @@
  * Watch button inspection machine: the EtherCAT HMI core of the EthercatHMI project (app_core:
  * EtherCAT master, axes, HMI, alarms, console) on the Waveshare ESP32-P4-Module-DEV-KIT with the
  * 4" display (components/board, components/hmi), plus the load cell (components/loadcell), the
- * inspection sequence (components/inspect), the operator panel buttons, lamps and vacuum
+ * inspection sequence (components/inspect), the operator panel, buzzer and fixture solenoids
  * (components/panel), and the results: QR scanner, counter, USB flash disk (components/result).
  */
 
@@ -52,7 +52,7 @@ void app_main(void)
 {
     app_core_start();
     ESP_ERROR_CHECK(inspect_start());
-    /* Buttons, lamps and vacuum; reads the E-stop at once. */
+    /* Buttons, lamps, buzzer, clamp and fix; reads the E-stop at once. */
     ESP_ERROR_CHECK(panel_start());
     /* Without the USB host or the scanner the machine still runs. */
     const esp_err_t res = result_start();
