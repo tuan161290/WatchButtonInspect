@@ -68,6 +68,15 @@ static int cmd_mem(int argc, char **argv)
 /* CPU load and LVGL frames per second, once a second (as on the title bar). */
 static int cmd_cpu(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "noppa") == 0) {
+        const esp_err_t err = hmi_flip_use_cpu();
+        if (err != ESP_OK) {
+            printf("Not done: %s\n", esp_err_to_name(err));
+            return 1;
+        }
+        printf("PPA off: the CPU draws the screen until a reset\n");
+        return 0;
+    }
     const int seconds = argc > 1 ? atoi(argv[1]) : 1;
     for (int i = 0; i < seconds; i++) {
         if (i > 0) {
@@ -80,12 +89,16 @@ static int cmd_cpu(int argc, char **argv)
         }
         printf("CPU core 0 %3u %%, core 1 %3u %%; LVGL %2u frames/s (0 = nothing changed on the screen)\n",
                c.load[0], c.load[1], c.fps);
-        hmi_flip_stats_t f;
+        hmi_flip_stats_t f = {0};
         if (hmi_flip_stats(&f) && f.frames) {
             printf("  swap: %u frames, wait avg %.1f max %.1f ms, copy avg %.1f max %.1f ms, %u areas copied "
                    "(%u kpx), %u skipped\n", (unsigned)f.frames, f.wait_us_avg / 1000.0, f.wait_us_max / 1000.0,
                    f.sync_us_avg / 1000.0, f.sync_us_max / 1000.0, (unsigned)f.copied, (unsigned)f.copied_kpx,
                    (unsigned)f.skipped);
+        }
+        if (f.cpu_draw) {
+            printf("  PPA stopped answering %lld s after start-up: the CPU draws the screen until a reset\n",
+                   (long long)(f.cpu_draw_since_ms / 1000));
         }
     }
     return 0;
@@ -328,6 +341,87 @@ static int cmd_sdo(int argc, char **argv)
     }
     job.n = 1;
     job.item[0] = (ecat_sdo_item_t){.index = (uint16_t)index, .sub = (uint8_t)sub, .size = 4};
+    if (!sdo_run(&job)) {
+        return 1;
+    }
+    sdo_print_item(&job.item[0]);
+    return job.item[0].ok ? 0 : 1;
+}
+
+/* True if the drive at cable position `pos` is an axis in Operation enabled (servo on). */
+static bool sdo_servo_on(uint16_t pos)
+{
+    static EXT_RAM_BSS_ATTR ecat_axes_status_t ax; /* console task only */
+    ecat_axes_read(&ax);
+    for (int i = 0; ax.in_op && i < ax.n_axes; i++) {
+        if (ax.axis[i].slave == pos && ax.axis[i].enabled) {
+            return true;
+        }
+    }
+    return false;
+}
+
+#define SDO_STORE_SAVE 0x65766173u /* "save" in ASCII, little-endian (CiA 301 0x1010:1) */
+
+/*
+ * Write one CoE object and read it back; 'sdow <pos> save' asks the drive to store its parameters.
+ * Refused while that drive's servo is on. Leadshine drives apply input/output functions (0x2152,
+ * 0x2156) only after save and a power cycle.
+ */
+static int cmd_sdow(int argc, char **argv)
+{
+    char *end = NULL;
+    const unsigned long pos = argc >= 3 ? strtoul(argv[1], &end, 10) : 0;
+    const bool save = argc == 3 && strcmp(argv[2], "save") == 0;
+    if ((argc != 5 && argc != 6 && !save) || pos < 1 || pos > 0xFFFF || *end != '\0') {
+        printf("Use: sdow <pos> <index hex> <sub> <value> [size 1|2|4]   e.g. 'sdow 1 2152 4 129'\n"
+               "     sdow <pos> save                                     store the drive's parameters (0x1010:1)\n"
+               "Value is decimal or 0x hex; size defaults to 4 bytes. Refused while the drive's servo is on.\n");
+        return 1;
+    }
+    if (sdo_servo_on((uint16_t)pos)) {
+        printf("Slave %lu has its servo on: switch it off first\n", pos);
+        return 1;
+    }
+    unsigned long index = 0x1010, sub = 1, size = 4;
+    long value = (long)SDO_STORE_SAVE;
+    if (!save) {
+        index = strtoul(argv[2], &end, 16);
+        bool ok = *end == '\0' && index <= 0xFFFF;
+        sub = strtoul(argv[3], &end, 0);
+        ok = ok && *end == '\0' && sub <= 0xFF;
+        value = (long)strtoll(argv[4], &end, 0);
+        ok = ok && *end == '\0';
+        if (argc == 6) {
+            size = strtoul(argv[5], &end, 10);
+            ok = ok && *end == '\0' && (size == 1 || size == 2 || size == 4);
+        }
+        if (!ok) {
+            printf("Index is hex (2152 or 0x2152), sub and value are numbers, size is 1, 2 or 4\n");
+            return 1;
+        }
+    }
+    ecat_sdo_job_t job;
+    if (!sdo_target((uint16_t)pos, &job)) {
+        return 1;
+    }
+    job.n = 1;
+    job.item[0] = (ecat_sdo_item_t){.index = (uint16_t)index, .sub = (uint8_t)sub, .size = (uint8_t)size,
+                                    .write = true, .value = (int32_t)value};
+    if (!sdo_run(&job)) {
+        return 1;
+    }
+    if (!job.item[0].ok) {
+        sdo_print_item(&job.item[0]);
+        return 1;
+    }
+    if (save) {
+        printf("Slave %lu: parameters stored (0x1010:1)\n", pos);
+        return 0;
+    }
+    printf("Written. Read back: ");
+    job.item[0].write = false;
+    job.item[0].value = 0;
     if (!sdo_run(&job)) {
         return 1;
     }
@@ -826,6 +920,10 @@ esp_err_t app_console_start(void)
         { .command = "sdo", .help = "Read a CoE object: 'sdo 10 F050 0' (slave position, hex index, sub); "
                                     "'sdo 10 rack' dumps a modular coupler's module lists and PDO assignment",
           .func = cmd_sdo },
+        { .command = "sdow", .help = "Write a CoE object and read it back: 'sdow 1 2152 4 129' (slave position, hex "
+                                     "index, sub, value [size]); 'sdow 1 save' stores the drive's parameters. "
+                                     "Not while that drive's servo is on",
+          .func = cmd_sdow },
         { .command = "scan", .help = "Scan the bus again (not in OP)", .func = cmd_scan },
         { .command = "accept", .help = "Save the last scan as the expected topology", .func = cmd_accept },
         { .command = "recheck", .help = "Scan, compare with the saved topology, go to OP if it matches", .func = cmd_recheck },
@@ -850,7 +948,8 @@ esp_err_t app_console_start(void)
                                         "saved",
           .func = cmd_display },
         { .command = "cpu", .help = "CPU load of both cores and LVGL frames/s over the last second; 'cpu 10' prints "
-                                    "10 lines, one a second",
+                                    "10 lines, one a second; 'cpu noppa' stops using the PPA and lets the CPU draw, as after "
+                                    "a PPA time-out (test of that path, until a reset)",
           .func = cmd_cpu },
         { .command = "bench", .help = "Open every HMI page and time it (core 0 busy, longest refresh); "
                                       "'bench 3' runs three rounds. For comparing builds",

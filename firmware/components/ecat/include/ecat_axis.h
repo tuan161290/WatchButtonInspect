@@ -103,6 +103,34 @@ typedef enum {
     ECAT_AXERR_PATH_PARTNER,     /*!< Path stopped because the other axis of the path stopped */
 } ecat_axis_err_t;
 
+/** How the last PP move of an axis ended (ecat_move_diag_t.end). */
+typedef enum {
+    ECAT_MOVE_NONE,
+    ECAT_MOVE_RUNNING,
+    ECAT_MOVE_REACHED,       /*!< "Target reached" came back after it dropped for the new target */
+    ECAT_MOVE_REACHED_LATE,  /*!< "Target reached" never dropped: taken as reached after ECAT_TR_STALE_MS */
+    ECAT_MOVE_HALTED,        /*!< Stopped by a stop command */
+    ECAT_MOVE_FAILED,        /*!< Ended by an error (ecat_axis_status_t.error) or the servo going off */
+} ecat_move_end_t;
+
+/** The PP handshake of a drive keeps "target reached" for at most this long after a new set-point:
+ *  after it the bit counts even if it never dropped (a move to where the axis stands). */
+#define ECAT_TR_STALE_MS 20
+
+/** Timing of the last PP move, for diagnostics (the inspection's run log). */
+typedef struct {
+    uint32_t n;          /*!< Moves taken since OP started; the inspection counts a move it sent as taken
+                              once this goes on */
+    uint8_t end;         /*!< ecat_move_end_t */
+    uint16_t sw_end;     /*!< Statusword when it ended */
+    int32_t from;        /*!< Position when the command was taken */
+    int32_t target;
+    int32_t end_pos;     /*!< Position when it ended */
+    uint32_t ack_us;     /*!< Command to set-point acknowledge (statusword bit 12) */
+    uint32_t tr_low_us;  /*!< Acknowledge to "target reached" first seen low; UINT32_MAX: not (yet) */
+    uint32_t done_us;    /*!< Command to the end */
+} ecat_move_diag_t;
+
 typedef struct {
     char name[ECAT_TOPO_NAME_LEN];
     uint16_t slave;          /*!< SOEM slave number (cable position) */
@@ -126,6 +154,7 @@ typedef struct {
     uint32_t units_per_rev;  /*!< Position units per motor revolution, 0 = unknown */
     int8_t home_method;      /*!< 0x6098 read at configuration */
     bool home_method_valid;
+    ecat_move_diag_t move;   /*!< The last PP move */
 } ecat_axis_status_t;
 
 /* ---- Two-axis path (CSP interpolation) ---- */
@@ -196,6 +225,7 @@ void ecat_axes_read(ecat_axes_status_t *out);
 const char *ecat_axis_error_text(uint8_t err);
 const char *ecat_cia_state_text(uint8_t state);
 const char *ecat_axis_job_text(uint8_t job);
+const char *ecat_move_end_text(uint8_t end);
 
 #if CONFIG_ECAT_PATH
 /**

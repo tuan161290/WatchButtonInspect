@@ -4,16 +4,33 @@
  * EthercatHMI Teaching view.
  *
  * 4" layout (user, 2026-11-26: bare hands, 64 px buttons). Header: recipe and point count, Add (at
- * the current axis positions, after the selected point). Left: the points in measuring order
- * (number, name, in the cycle or not). Right: the selected point's X, A, Impact Start and Impact
- * End (Start + press distance) next to the current positions; Teach (asks Start or End), Go to (Impact to safe, then X and A) and To Start (also Impact, to the standby just before
- * Start), and step-jog buttons for X, A and Impact with the step and speed of the Jog page. Press
- * opens the press settings, Limits the force range at the three check positions; Edit holds rename,
- * in the cycle, order and delete.
+ * the current axis positions, after the selected point). Left: Ready, then the points in measuring
+ * order (number, name, in the cycle or not). Right: the selected point's X, A, Impact Start and Impact
+ * End (Start + press distance) next to the current positions; Teach (asks Start or End), Go to (Impact
+ * to Ready, then X and A) and To Start (also Impact, to the standby just before Start), and step-jog
+ * buttons for X, A and Impact with the step and speed of the Jog page. Press opens the press
+ * settings, Limits the force range of each zone (a position on the way in or back, inspect_recipe.h);
+ * Edit holds rename, in the cycle, order and delete.
  *
  * Teaching a point (user, 2026-11-26): Start = X, A and Impact with the probe just touching the
  * button. How far the cycle presses from there is a setting in mm (Press, 2026-12-04); teaching End
  * sets that distance from where Impact stands (X and A must still stand on the point).
+ *
+ * Ready (user, 2026-12-05): one taught position of X, A and Impact where the watch goes in and out
+ * and A may turn. The machine setup keeps it as the Impact safe position and the X/A load position:
+ * homing ends there, every change of point starts with Impact back at its Impact value (only then
+ * X and A move), and a cycle ends with all three there. It belongs to the machine, not to a recipe.
+ * Its view shows X, A and Impact, Teach (asks first), Go to, and which way of Impact presses (I+ or
+ * I-); a point whose Start is not in front of Ready is named in red.
+ *
+ * Speed (user, 2026-12-07): with Ready selected, Speed sets how fast X, A and Impact move between the
+ * points, in % of each axis' Max speed (machine setup rapid_pct, until then console only). The press
+ * keeps each point's Press speed and the ramps stay those of Settings > Servo, so the measurement
+ * does not change; only the tact time does.
+ *
+ * Hold watch (user, 2026-12-06): a switch in the header holds the watch as a cycle does (fix; clamp
+ * first if the machine setup uses it) so the points are taught on a held watch; it stays held on the other pages until switched off
+ * here, by STOP on the panel, or at the end of a cycle. Holding it no longer needs Force on the IO page.
  *
  * Every change is saved at once (inspect_recipe_put, machine store). A run in progress keeps the
  * recipe it started with; while a cycle or homing runs the editing buttons are refused.
@@ -26,6 +43,7 @@
 #include "esp_attr.h"
 #include "hmi_internal.h"
 #include "inspect.h"
+#include "panel.h"
 
 #define POLL_MS       150
 #define LEFT_W        230
@@ -36,8 +54,9 @@
 #define POS_ROWS      4 /* X, A, Start, End */
 #define TITLE_BTN_H   36
 #define ACCENT_10_OPA 26
+#define READY         (-1) /* s_sel of the Ready row */
 
-static int s_sel; /* kept while the firmware runs */
+static int s_sel; /* kept while the firmware runs; READY or a point */
 
 static EXT_RAM_BSS_ATTR inspect_recipe_t s_r;
 static EXT_RAM_BSS_ATTR inspect_view_t s_v;
@@ -49,10 +68,20 @@ static EXT_RAM_BSS_ATTR struct {
     lv_obj_t *caption; /* header: recipe and point count */
     lv_obj_t *message;
     lv_obj_t *sel_title;
+    lv_obj_t *pos_row[POS_ROWS];
+    lv_obj_t *pos_name[POS_ROWS];
     lv_obj_t *pt_val[POS_ROWS];
     lv_obj_t *cur_val[POS_ROWS];
+    lv_obj_t *col_head; /* "Point" or "Ready" over the taught values */
+    lv_obj_t *point_btn[3]; /* Press, Limits, Edit: a point only */
+    lv_obj_t *side_btn;     /* which way Impact presses: Ready only */
+    lv_obj_t *side_label;
+    lv_obj_t *speed_btn;    /* speed between points: Ready only */
+    lv_obj_t *to_start;     /* a point only */
     lv_obj_t *stroke;
     lv_obj_t *detail;
+    lv_obj_t *hold_sw; /* header: the watch held (clamp or fix on) */
+    bool hold_shown;   /* what hold_sw shows (it is created off) */
     lv_timer_t *poll;
     uint32_t list_sig; /* rebuild the rows when the recipe changes */
 } s_t;
@@ -60,16 +89,27 @@ static EXT_RAM_BSS_ATTR struct {
 /* Press settings dialog */
 static struct {
     lv_obj_t *ov;
-    lv_obj_t *val[8];
+    lv_obj_t *val[10]; /* N_FIELDS */
 } s_d;
 
-/* Force limits dialog: position, min and max of each check, and what the last press measured */
+/* Force limits dialog: min and max of each zone (and of "All", the last row of val), and what the
+ * last press measured */
 static struct {
     lv_obj_t *ov;
-    lv_obj_t *val[INSPECT_CHECKS][3];
-    lv_obj_t *last[INSPECT_CHECKS];
+    int n; /* zone rows built */
+    lv_obj_t *val[INSPECT_ZONES_MAX + 1][2];
+    lv_obj_t *range[INSPECT_ZONES_MAX];
+    lv_obj_t *last[INSPECT_ZONES_MAX];
     lv_obj_t *note;
+    char note_text[128];
 } s_l;
+
+/* Speed dialog (Ready): X, A and Impact between the points, in % of Max speed */
+static struct {
+    lv_obj_t *ov;
+    lv_obj_t *val[INSPECT_AX_COUNT];
+    lv_obj_t *real[INSPECT_AX_COUNT];
+} s_sp;
 
 static lv_obj_t *s_edit_ov;  /* Edit dialog */
 static lv_obj_t *s_teach_ov; /* Teach: Start or End */
@@ -85,6 +125,12 @@ static void message(const char *text, bool error)
         hmi_set_text(s_t.message, text);
         lv_obj_set_style_text_color(s_t.message, HMI_C(error ? HMI_CRITICAL : HMI_TEXT_2), 0);
     }
+}
+
+/* A measuring point is selected (not Ready, not an empty recipe). */
+static bool have_point(void)
+{
+    return s_sel >= 0 && s_sel < s_r.n_points;
 }
 
 static bool editable(void)
@@ -150,11 +196,57 @@ static const char *role_name(int role)
     return inspect_axis_role_text(role);
 }
 
+/* The points whose Start is not in front of Ready ("P1, P3" in `out`); how many. */
+static int behind_ready(const inspect_machine_t *m, char *out, size_t len)
+{
+    int n = 0;
+    size_t used = 0;
+    out[0] = '\0';
+    for (int i = 0; i < s_r.n_points; i++) {
+        if (((int64_t)s_r.pt[i].pos[INSPECT_AX_IMPACT] - m->safe_impact) * (m->impact_dir < 0 ? -1 : 1) > 0) {
+            continue;
+        }
+        if (used < len) {
+            used += (size_t)snprintf(out + used, len - used, "%sP%d", n ? ", " : "", i + 1);
+        }
+        n++;
+    }
+    return n;
+}
+
+/* After Ready or the press direction changed: `done` if no point is left behind Ready, else which
+ * are, after `prefix` (the message line holds about 47 characters). */
+static void ready_message(const char *done, const char *prefix)
+{
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    char names[48], t[160];
+    const int n = behind_ready(&m, names, sizeof(names));
+    if (n == 0) {
+        message(done, false);
+        return;
+    }
+    if (n == s_r.n_points) {
+        snprintf(t, sizeof(t), "%sAll points behind Ready: check I+ / I\xE2\x88\x92", prefix);
+    } else {
+        snprintf(t, sizeof(t), "%sBehind Ready: %s. Teach %s again.", prefix, names, n > 1 ? "them" : "it");
+    }
+    message(t, true);
+}
+
 /* ---- Actions ---- */
 
 static void select_point(int i)
 {
     s_sel = i;
+    /* say at once what a run would refuse about it */
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    const char *why = have_point() ? inspect_recipe_check(&s_r, &m, s_sel, NULL) : NULL;
+    message(why ? why : "", why != NULL);
+    if (s_sel == READY) {
+        ready_message("", "");
+    }
     build_list();
     update();
 }
@@ -204,27 +296,59 @@ static bool near_pos(int role, int32_t a, int32_t b)
     return fabs((double)a - b) <= 0.01 * upp + 0.5; /* 0.01 mm or deg */
 }
 
-static void teach_do(int what)
+/* Hold watch: hold or release the watch as a cycle does (fix; clamp before it if used). */
+static void hold_cb(lv_event_t *e)
 {
-    if (s_sel >= s_r.n_points || !editable()) {
-        return;
+    (void)e;
+    panel_status_t p;
+    panel_status(&p);
+    inspect_view(&s_v);
+    const bool held = s_v.seq.clamp || s_v.seq.fix;
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    if (!p.link_ok) {
+        message("IO board not answering: check its cable.", true);
+    } else if (inspect_hold(!held) != ESP_OK) {
+        message("Not while a run is in progress.", true);
+    } else {
+        message(held       ? (m.use_clamp ? "Watch released: fix off, then clamp." : "Watch released: fix off.")
+                : m.use_clamp ? "Watch held: clamp on, then fix."
+                              : "Watch held: fix on.",
+                false);
     }
-    inspect_point_t *p = &s_r.pt[s_sel];
+    update();
+}
+
+/* Every axis homed (from s_v); else says which is not. */
+static bool all_homed(void)
+{
     for (int role = 0; role < INSPECT_AX_COUNT; role++) {
         if (!s_v.ax[role].present || !s_v.ax[role].homed) {
             char t[64];
             snprintf(t, sizeof(t), "%s (%s) is not homed: nothing taught.", role_name(role), s_v.ax[role].name);
             message(t, true);
-            return;
+            return false;
         }
     }
+    return true;
+}
+
+static void teach_do(int what)
+{
+    if (!have_point() || !editable() || !all_homed()) {
+        return;
+    }
+    inspect_point_t *p = &s_r.pt[s_sel];
     const int32_t now = s_v.ax[INSPECT_AX_IMPACT].pos;
     if (what == TEACH_START) {
         for (int role = 0; role < INSPECT_AX_COUNT; role++) {
             p->pos[role] = s_v.ax[role].pos;
         }
         save();
-        message("Start taught (X, A, Impact).", false);
+        inspect_machine_t m;
+        inspect_machine_get(&m);
+        const char *why = inspect_recipe_check(&s_r, &m, s_sel, NULL);
+        message(why ? why : "Start taught (X, A, Impact).", why != NULL); /* saved anyway */
     } else {
         if (!near_pos(INSPECT_AX_X, s_v.ax[INSPECT_AX_X].pos, p->pos[INSPECT_AX_X]) ||
             !near_pos(INSPECT_AX_A, s_v.ax[INSPECT_AX_A].pos, p->pos[INSPECT_AX_A])) {
@@ -278,10 +402,217 @@ static void teach_option(lv_obj_t *row, const char *title, const char *caption, 
     lv_obj_add_event_cb(b, teach_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)what);
 }
 
+/* ---- Ready: the machine setup's Impact safe and X/A load position ---- */
+
+static void machine_save(const inspect_machine_t *m, const char *done, const char *prefix)
+{
+    if (inspect_machine_put(m) != ESP_OK) {
+        message("Not saved: the settings store is full while EtherCAT is in OP.", true);
+    } else {
+        ready_message(done, prefix);
+    }
+    update();
+}
+
+static void ready_teach_confirm_cb(bool ok, void *user)
+{
+    (void)user;
+    if (!ok || s_sel != READY || !editable() || !all_homed()) {
+        return;
+    }
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    m.safe_impact = s_v.ax[INSPECT_AX_IMPACT].pos;
+    m.load_pos[0] = s_v.ax[INSPECT_AX_X].pos;
+    m.load_pos[1] = s_v.ax[INSPECT_AX_A].pos;
+    machine_save(&m, "Ready taught (X, A, Impact).", "Taught. ");
+}
+
+static void ready_teach(void)
+{
+    if (!editable() || !all_homed()) {
+        return;
+    }
+    char v[INSPECT_AX_COUNT][16], body[256];
+    const char *unit[INSPECT_AX_COUNT];
+    for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+        double upp;
+        inspect_axis_scale(role, &upp, &unit[role]);
+        fmt_pos(role, s_v.ax[role].pos, v[role], sizeof(v[role]));
+    }
+    snprintf(body, sizeof(body),
+             "X %s %s, A %s %s, Impact %s %s. The watch goes in and out here. Homing and every cycle end here, "
+             "and Impact backs off to here before X and A move to another point.",
+             v[INSPECT_AX_X], unit[INSPECT_AX_X], v[INSPECT_AX_A], unit[INSPECT_AX_A], v[INSPECT_AX_IMPACT],
+             unit[INSPECT_AX_IMPACT]);
+    hmi_confirm("Teach Ready here?", body, "Teach", false, ready_teach_confirm_cb, NULL);
+}
+
+static void side_confirm_cb(bool ok, void *user)
+{
+    (void)user;
+    if (!ok || !editable()) {
+        return;
+    }
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    m.impact_dir = m.impact_dir < 0 ? 1 : -1;
+    const bool minus = m.impact_dir < 0;
+    machine_save(&m, minus ? "Impact presses with I\xE2\x88\x92." : "Impact presses with I+.",
+                 minus ? "I\xE2\x88\x92 set. " : "I+ set. ");
+}
+
+static void side_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!editable()) {
+        return;
+    }
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    const bool to_minus = m.impact_dir > 0;
+    char title[48], body[200];
+    snprintf(title, sizeof(title), "Press with I%s?", to_minus ? "\xE2\x88\x92" : "+");
+    snprintf(body, sizeof(body),
+             "Change only if I%s moves the probe towards the watch. Standby, press and End then count that way, "
+             "and every point must lie that way from Ready.",
+             to_minus ? "\xE2\x88\x92" : "+");
+    hmi_confirm(title, body, "Change", false, side_confirm_cb, NULL);
+}
+
+/* ---- Speed between points (Ready): the machine setup's rapid_pct ---- */
+
+#define SPEED_PCT_MIN 10 /* below this the long turns of A would take minutes */
+
+/* `pct` % of the Max speed of the axis in `role`, in its unit ("17.5 deg/s") */
+static void fmt_rapid(const inspect_machine_t *m, int role, char *out, size_t len)
+{
+    machine_axis_cfg_t cfg;
+    machine_axis_get(m->axis[role], &cfg);
+    hmi_scale_t sc;
+    hmi_scale_of(&cfg, 0, &sc); /* speeds do not depend on Pulse/Rev */
+    snprintf(out, len, "%.*f %s", sc.speed_decimals, hmi_rpm_to_speed(&sc, cfg.max_rpm * m->rapid_pct[role] / 100.0),
+             sc.speed);
+}
+
+static void speed_show(void)
+{
+    if (s_sp.ov == NULL) {
+        return;
+    }
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+        char t[32];
+        snprintf(t, sizeof(t), "%u %%", (unsigned)m.rapid_pct[role]);
+        hmi_set_text(s_sp.val[role], t);
+        fmt_rapid(&m, role, t, sizeof(t));
+        hmi_set_text(s_sp.real[role], t);
+    }
+}
+
+static void speed_done_cb(double value, void *user)
+{
+    const int role = (int)(intptr_t)user;
+    if (!editable()) {
+        return;
+    }
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    m.rapid_pct[role] = (uint8_t)lround(value);
+    if (inspect_machine_put(&m) != ESP_OK) {
+        message("Not saved: the settings store is full while EtherCAT is in OP.", true);
+    } else {
+        char t[64];
+        snprintf(t, sizeof(t), "%s %u %% between points, from the next start.", role_name(role),
+                 (unsigned)m.rapid_pct[role]);
+        message(t, false);
+    }
+    speed_show();
+}
+
+static void speed_cell_cb(lv_event_t *e)
+{
+    const int role = (int)(intptr_t)lv_event_get_user_data(e);
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    char title[48];
+    snprintf(title, sizeof(title), "%s speed between points", role_name(role));
+    hmi_keypad(title, "%", m.rapid_pct[role], SPEED_PCT_MIN, 100, 0, speed_done_cb, (void *)(intptr_t)role);
+}
+
+static void speed_close_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_sp.ov) {
+        lv_obj_delete(s_sp.ov);
+        s_sp.ov = NULL;
+    }
+}
+
+static void speed_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_sp.ov) {
+        return;
+    }
+    s_sp.ov = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_sp.ov);
+    lv_obj_set_size(s_sp.ov, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_scrollable(s_sp.ov, false);
+    lv_obj_set_clickable(s_sp.ov, true);
+    lv_obj_set_style_bg_color(s_sp.ov, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_sp.ov, LV_OPA_30, 0);
+
+    lv_obj_t *card = hmi_card(s_sp.ov, 10, 16, 6);
+    lv_obj_set_width(card, 640);
+    lv_obj_center(card);
+    hmi_label(card, "Speed between points", HMI_FS_HEAD, HMI_SEMIBOLD, HMI_TEXT);
+
+    lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, 12);
+    lv_obj_set_width(row, LV_PCT(100));
+    for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+        lv_obj_t *cell = hmi_box(row, LV_FLEX_FLOW_COLUMN, 2);
+        lv_obj_set_width(cell, 0);
+        lv_obj_set_flex_grow(cell, 1);
+        hmi_label(cell, role_name(role), HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+        lv_obj_t *box = hmi_control(cell, LV_PCT(100), HMI_TOUCH_H);
+        lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_hor(box, 12, 0);
+        s_sp.val[role] = hmi_label(box, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+        hmi_field_style(box, s_sp.val[role], HMI_FIELD_EDIT);
+        lv_obj_add_event_cb(box, speed_cell_cb, LV_EVENT_CLICKED, (void *)(intptr_t)role);
+        s_sp.real[role] = hmi_label(cell, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    }
+
+    lv_obj_t *note = hmi_label(card,
+                               "X and A from point to point, and Impact between Ready and the standby before Start, "
+                               "in % of each axis' Max speed (Settings > Servo); the ramps stay the same. The press "
+                               "keeps each point's Press speed, so the measurement does not change. Taken at the "
+                               "next start.",
+                               HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_width(note, LV_PCT(100));
+
+    row = hmi_box(card, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_style_pad_top(row, 4, 0);
+    hmi_spacer(row);
+    lv_obj_t *b = hmi_filled_button(row, HMI_TOUCH_H, HMI_ACCENT, 4);
+    lv_obj_set_width(b, 170);
+    hmi_label(b, "Close", HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
+    lv_obj_add_event_cb(b, speed_close_cb, LV_EVENT_CLICKED, NULL);
+    speed_show();
+}
+
 static void teach_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_sel >= s_r.n_points || s_teach_ov) {
+    if (s_sel == READY) {
+        inspect_view(&s_v);
+        ready_teach();
+        return;
+    }
+    if (!have_point() || s_teach_ov) {
         return;
     }
     s_teach_ov = lv_obj_create(lv_layer_top());
@@ -312,19 +643,22 @@ static void teach_cb(lv_event_t *e)
 
 static void run_goto(bool standby)
 {
-    if (s_sel >= s_r.n_points) {
+    const bool ready = s_sel == READY; /* point -1: Impact to safe, X and A to load */
+    if (!ready && !have_point()) {
         return;
     }
-    const inspect_request_t rq = {.run = INSPECT_RUN_GOTO, .point = (int8_t)s_sel, .standby = standby};
+    const inspect_request_t rq = {.run = INSPECT_RUN_GOTO, .point = (int8_t)s_sel, .standby = standby && !ready};
     const char *why = "";
     const inspect_err_t err = inspect_run(&rq, &why);
     char t[128];
     if (err != INSPECT_ERR_NONE) {
         snprintf(t, sizeof(t), "%s%s%s", inspect_err_text(err), *why ? ": " : "", why);
         message(t, true);
+    } else if (ready) {
+        message("Impact back to Ready, then X and A...", false);
     } else {
-        snprintf(t, sizeof(t), standby ? "Impact to safe, X/A to P%d, Impact to just before Start..."
-                                       : "Impact to safe, then X/A to P%d...", s_sel + 1);
+        snprintf(t, sizeof(t), standby ? "Impact to Ready, X/A to P%d, Impact to just before Start..."
+                                       : "Impact to Ready, then X/A to P%d...", s_sel + 1);
         message(t, false);
     }
 }
@@ -337,7 +671,7 @@ static void goto_cb(lv_event_t *e)
 static void move_point(int dir)
 {
     const int to = s_sel + dir;
-    if (!editable() || s_sel >= s_r.n_points || to < 0 || to >= s_r.n_points) {
+    if (!editable() || !have_point() || to < 0 || to >= s_r.n_points) {
         return;
     }
     inspect_recipe_move(&s_r, s_sel, to);
@@ -350,7 +684,7 @@ static void move_point(int dir)
 static void on_cb(lv_event_t *e)
 {
     (void)e;
-    if (!editable() || s_sel >= s_r.n_points) {
+    if (!editable() || !have_point()) {
         return;
     }
     s_r.pt[s_sel].enabled = !s_r.pt[s_sel].enabled;
@@ -362,7 +696,7 @@ static void on_cb(lv_event_t *e)
 static void rename_done_cb(const char *text, void *user)
 {
     (void)user;
-    if (text == NULL || s_sel >= s_r.n_points || !editable()) {
+    if (text == NULL || !have_point() || !editable()) {
         return;
     }
     memset(s_r.pt[s_sel].name, 0, sizeof(s_r.pt[s_sel].name));
@@ -375,7 +709,7 @@ static void rename_done_cb(const char *text, void *user)
 static void rename_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_sel < s_r.n_points) {
+    if (have_point()) {
         hmi_text_input("Point name", "Up to 15 characters, e.g. HOME or BACK", s_r.pt[s_sel].name, false, 1,
                        INSPECT_NAME_LEN - 1, rename_done_cb, NULL);
     }
@@ -384,7 +718,7 @@ static void rename_cb(lv_event_t *e)
 static void delete_confirm_cb(bool ok, void *user)
 {
     (void)user;
-    if (!ok || s_sel >= s_r.n_points || !editable()) {
+    if (!ok || !have_point() || !editable()) {
         return;
     }
     inspect_recipe_remove(&s_r, s_sel);
@@ -399,7 +733,7 @@ static void delete_confirm_cb(bool ok, void *user)
 static void delete_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_sel >= s_r.n_points) {
+    if (!have_point()) {
         return;
     }
     char title[48];
@@ -445,19 +779,23 @@ typedef struct {
     double min, max;
 } field_t;
 
-#define N_FIELDS 8
-#define F_MODE   2 /* tap toggles */
-#define F_DELAY  3
+#define N_FIELDS  10
+#define F_ZONES   2
+#define F_ZONE_MM 3 /* read only: press distance / zones on the way in */
+#define F_STOP    8
+#define F_FROM    9 /* Start or Contact: a tap switches it */
 
 static const field_t s_fields[N_FIELDS] = {
     {"Press distance", "mm", 3, 0.01, INSPECT_STROKE_MM_MAX},
     {"Press speed", "mm/s", 2, INSPECT_SPEED_MM_S_MIN, INSPECT_SPEED_MM_S_MAX},
-    {"Force read", "", 0, 0, 1},
-    {"Delay at a stop", "ms", 0, 0, INSPECT_DWELL_MS_MAX},
+    {"Zones", "", 0, 1, INSPECT_ZONES_N_MAX},
+    {"Zone spacing", "mm", 3, 0, 0},
     {"Contact force", "gf", 1, 0.5, INSPECT_FORCE_GF_MAX},
     {"Limit force", "gf", 1, 1, INSPECT_FORCE_GF_MAX},
     {"Dwell at End", "ms", 0, 0, INSPECT_DWELL_MS_MAX},
     {"Presses", "", 0, 1, INSPECT_REPEAT_MAX},
+    {"Stop force (0 = off)", "gf", 1, 0, INSPECT_FORCE_GF_MAX},
+    {"Measured from", "", 0, 0, 1},
 };
 
 static double field_get(const inspect_press_t *q, int f)
@@ -465,11 +803,13 @@ static double field_get(const inspect_press_t *q, int f)
     switch (f) {
     case 0: return q->stroke_mm;
     case 1: return q->press_mm_s;
-    case F_MODE: return q->stop;
-    case F_DELAY: return q->stop_ms;
+    case F_ZONES: return q->n_zones;
+    case F_ZONE_MM: return inspect_zone_step_mm(q);
     case 4: return q->contact_gf;
     case 5: return q->limit_gf;
     case 6: return q->dwell_ms;
+    case F_STOP: return q->stop_gf;
+    case F_FROM: return q->from_contact;
     default: return q->repeat;
     }
 }
@@ -479,33 +819,40 @@ static void field_set(inspect_press_t *q, int f, double v)
     switch (f) {
     case 0: q->stroke_mm = (float)v; break;
     case 1: q->press_mm_s = (float)v; break;
-    case F_MODE: q->stop = v != 0; break;
-    case F_DELAY: q->stop_ms = (uint16_t)lround(v); break;
+    case F_ZONES: inspect_press_set_zones(q, (int)lround(v)); break;
+    case F_ZONE_MM: break;
     case 4: q->contact_gf = (float)v; break;
     case 5: q->limit_gf = (float)v; break;
     case 6: q->dwell_ms = (uint16_t)lround(v); break;
+    case F_STOP: q->stop_gf = (float)v; break;
+    case F_FROM: q->from_contact = v != 0.0; break;
     default: q->repeat = (uint8_t)lround(v); break;
     }
 }
 
 static void dialog_show(void)
 {
-    if (s_d.ov == NULL || s_sel >= s_r.n_points) {
+    if (s_d.ov == NULL || !have_point()) {
         return;
     }
+    const inspect_press_t *q = &s_r.pt[s_sel].press;
     for (int f = 0; f < N_FIELDS; f++) {
         char t[32];
-        snprintf(t, sizeof(t), "%.*f %s", s_fields[f].decimals, field_get(&s_r.pt[s_sel].press, f), s_fields[f].unit);
-        hmi_set_text(s_d.val[f], f != F_MODE ? t : s_r.pt[s_sel].press.stop ? "With stops" : "Moving");
+        if (f == F_FROM) {
+            snprintf(t, sizeof(t), "%s", q->from_contact ? "Contact" : "Start");
+        } else if (f == F_STOP && !(q->stop_gf > 0.0f)) {
+            snprintf(t, sizeof(t), "off");
+        } else {
+            snprintf(t, sizeof(t), "%.*f %s", s_fields[f].decimals, field_get(q, f), s_fields[f].unit);
+        }
+        hmi_set_text(s_d.val[f], t);
     }
-    /* The delay only counts with stops */
-    lv_obj_set_style_text_color(s_d.val[F_DELAY], HMI_C(s_r.pt[s_sel].press.stop ? HMI_TEXT : HMI_TEXT_OFF), 0);
 }
 
 static void field_done_cb(double value, void *user)
 {
     const int f = (int)(intptr_t)user;
-    if (s_sel >= s_r.n_points || !editable()) {
+    if (!have_point() || !editable()) {
         return;
     }
     field_set(&s_r.pt[s_sel].press, f, value);
@@ -521,9 +868,12 @@ static void field_done_cb(double value, void *user)
 static void field_cb(lv_event_t *e)
 {
     const int f = (int)(intptr_t)lv_event_get_user_data(e);
-    if (f == F_MODE && s_sel < s_r.n_points) {
-        field_done_cb(!s_r.pt[s_sel].press.stop, (void *)(intptr_t)f);
-    } else if (s_sel < s_r.n_points) {
+    if (f == F_ZONE_MM) {
+        message("Zone spacing = press distance / zones on the way in. Zones: an odd number; half + 1 on the "
+                "way in, the last at End, the rest at the same places on the way back.", false);
+    } else if (f == F_FROM && have_point()) {
+        field_done_cb(s_r.pt[s_sel].press.from_contact ? 0.0 : 1.0, (void *)(intptr_t)f); /* a tap switches */
+    } else if (have_point()) {
         hmi_keypad(s_fields[f].name, s_fields[f].unit, field_get(&s_r.pt[s_sel].press, f), s_fields[f].min,
                    s_fields[f].max, s_fields[f].decimals, field_done_cb, (void *)(intptr_t)f);
     }
@@ -531,14 +881,22 @@ static void field_cb(lv_event_t *e)
 
 static void copy_all_confirm_cb(bool ok, void *user)
 {
-    if (!ok || s_sel >= s_r.n_points || !editable()) {
+    if (!ok || !have_point() || !editable()) {
         return;
     }
     const bool limits = user != NULL;
+    const inspect_press_t *src = &s_r.pt[s_sel].press;
     for (int i = 0; i < s_r.n_points; i++) {
-        inspect_press_t q = s_r.pt[limits ? i : s_sel].press; /* each button keeps the other half */
-        memcpy(q.chk, s_r.pt[limits ? s_sel : i].press.chk, sizeof(q.chk));
-        s_r.pt[i].press = q;
+        inspect_press_t *q = &s_r.pt[i].press;
+        if (limits) { /* the zones go with their ranges */
+            q->n_zones = src->n_zones;
+            memcpy(q->zone, src->zone, sizeof(q->zone));
+        } else { /* each button keeps its ranges, for the zones it still has */
+            inspect_press_t keep = *q;
+            *q = *src;
+            memcpy(q->zone, keep.zone, sizeof(q->zone));
+            inspect_press_set_zones(q, src->n_zones);
+        }
     }
     save();
     message(limits ? "Force limits copied to every point." : "Press settings copied to every point.", false);
@@ -549,7 +907,7 @@ static void copy_all_cb(lv_event_t *e)
 {
     void *limits = lv_event_get_user_data(e);
     hmi_confirm("Copy to every point?",
-                limits ? "All points take the check positions and force limits of this point. This is saved at once."
+                limits ? "All points take the zones and force limits of this point. This is saved at once."
                        : "All points take the press settings of this point, but keep their force limits. This is "
                          "saved at once.",
                 "Copy", false, copy_all_confirm_cb, limits);
@@ -567,7 +925,7 @@ static void dialog_close_cb(lv_event_t *e)
 static void press_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_sel >= s_r.n_points) {
+    if (!have_point()) {
         return;
     }
     s_d.ov = lv_obj_create(lv_layer_top());
@@ -586,7 +944,7 @@ static void press_cb(lv_event_t *e)
     hmi_label(card, t, HMI_FS_HEAD, HMI_SEMIBOLD, HMI_TEXT);
 
     static const int32_t cols[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
-    static const int32_t rows[] = {LV_GRID_CONTENT, LV_GRID_CONTENT, LV_GRID_TEMPLATE_LAST};
+    static const int32_t rows[] = {LV_GRID_CONTENT, LV_GRID_CONTENT, LV_GRID_CONTENT, LV_GRID_TEMPLATE_LAST};
     lv_obj_t *grid = hmi_box(card, -1, 0);
     lv_obj_set_size(grid, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_layout(grid, LV_LAYOUT_GRID);
@@ -601,15 +959,16 @@ static void press_cb(lv_event_t *e)
         lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_hor(box, 12, 0);
         s_d.val[f] = hmi_label(box, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
-        hmi_field_style(box, s_d.val[f], HMI_FIELD_EDIT);
+        hmi_field_style(box, s_d.val[f], f == F_ZONE_MM ? HMI_FIELD_READONLY : HMI_FIELD_EDIT);
         lv_obj_add_event_cb(box, field_cb, LV_EVENT_CLICKED, (void *)(intptr_t)f);
     }
     inspect_machine_t m;
     inspect_machine_get(&m);
-    char note_t[160];
+    char note_t[256];
     snprintf(note_t, sizeof(note_t),
-             "Impact goes from %.2f mm before Start to the press distance past it. Forces are read in "
-             "passing (Moving) or after the delay (With stops).", (double)m.approach_mm);
+             "Impact presses from %.2f mm before Start to the press distance past Start or past the contact "
+             "(Measured from), or to the stop force. Zones: judged in and back.",
+             (double)m.approach_mm);
     lv_obj_t *note = hmi_label(card, note_t, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(note, LV_PCT(100));
 
@@ -628,54 +987,92 @@ static void press_cb(lv_event_t *e)
     dialog_show();
 }
 
-/* ---- Force limits dialog ---- */
+/* ---- Force limits dialog: a row per zone, and a row that sets every zone at once ---- */
 
-static const field_t s_lim_fields[3] = {
-    {"position from Start", "mm", 3, 0, INSPECT_STROKE_MM_MAX},
+#define LIM_ALL INSPECT_ZONES_MAX /* row index of "All" */
+
+static const field_t s_lim_fields[2] = {
     {"min force (0 = none)", "gf", 1, 0, INSPECT_FORCE_GF_MAX},
     {"max force (0 = not judged)", "gf", 1, 0, INSPECT_FORCE_GF_MAX},
 };
 
 static float *lim_value(int i, int f)
 {
-    inspect_check_t *c = &s_r.pt[s_sel].press.chk[i];
-    return f == 0 ? &c->at_mm : f == 1 ? &c->min_gf : &c->max_gf;
+    inspect_zone_t *z = &s_r.pt[s_sel].press.zone[i];
+    return f == 0 ? &z->min_gf : &z->max_gf;
+}
+
+static void lim_text(char *t, size_t len, int f, float v, bool set)
+{
+    if (!(v > 0.0f) && !(f == 0 && set)) {
+        snprintf(t, len, "\xE2\x80\x94"); /* not set */
+    } else {
+        snprintf(t, len, "%.*f", s_lim_fields[f].decimals, (double)v);
+    }
 }
 
 static void limits_show(void)
 {
-    if (s_l.ov == NULL || s_sel >= s_r.n_points) {
+    if (s_l.ov == NULL || !have_point()) {
         return;
     }
+    const inspect_press_t *q = &s_r.pt[s_sel].press;
     const inspect_result_t *res = &s_v.seq.res[s_sel];
-    for (int i = 0; i < INSPECT_CHECKS; i++) {
-        char t[32];
-        const bool set = inspect_check_set(&s_r.pt[s_sel].press.chk[i]);
-        for (int f = 0; f < 3; f++) {
-            const double v = *lim_value(i, f);
-            snprintf(t, sizeof(t), "%.*f", s_lim_fields[f].decimals, v);
-            hmi_set_text(s_l.val[i][f], f > 0 && !(v > 0.0) && !(f == 1 && set) ? "\xE2\x80\x94" : t);
+    const int n = q->n_zones < s_l.n ? q->n_zones : s_l.n;
+    char t[32];
+    for (int i = 0; i < n; i++) {
+        const bool set = inspect_zone_set(&q->zone[i]);
+        for (int f = 0; f < 2; f++) {
+            lim_text(t, sizeof(t), f, *lim_value(i, f), set);
+            hmi_set_text(s_l.val[i][f], t);
         }
-        const bool have = res->verdict != INSPECT_V_NONE && (res->chk_have & (1u << i));
-        snprintf(t, sizeof(t), "%.1f", (double)res->chk_gf[i]);
+        bool back;
+        const float at = inspect_zone_mm(q, i, &back);
+        snprintf(t, sizeof(t), "%.3f %s", (double)at, back ? "back" : "in");
+        hmi_set_text(s_l.range[i], t);
+        /* The last press counts only if it was measured with these zones */
+        const bool have = res->verdict != INSPECT_V_NONE && res->n_zones == q->n_zones && (res->zone_have & (1u << i));
+        snprintf(t, sizeof(t), "%.1f", (double)res->zone_gf[i]);
         hmi_set_text(s_l.last[i], have ? t : "\xE2\x80\x94");
-        const uint32_t color = !have || !set ? HMI_TEXT_2 : res->chk_bad & (1u << i) ? HMI_CRITICAL : HMI_SUCCESS;
+        const uint32_t color = !have || !set ? HMI_TEXT_2 : res->zone_bad & (1u << i) ? HMI_CRITICAL : HMI_SUCCESS;
         lv_obj_set_style_text_color(s_l.last[i], HMI_C(color), 0);
+    }
+    /* "All": the value when every zone has the same, else blank */
+    for (int f = 0; f < 2; f++) {
+        bool same = true;
+        for (int i = 1; i < n; i++) {
+            same = same && *lim_value(i, f) == *lim_value(0, f);
+        }
+        lim_text(t, sizeof(t), f, *lim_value(0, f), inspect_zone_set(&q->zone[0]));
+        hmi_set_text(s_l.val[LIM_ALL][f], same ? t : "");
     }
     inspect_machine_t m;
     inspect_machine_get(&m);
     const char *why = inspect_recipe_check(&s_r, &m, s_sel, NULL);
-    hmi_set_text(s_l.note, why ? why : "Positions count from Start. Last: the force of the last press.");
+    if (!why) {
+        snprintf(s_l.note_text, sizeof(s_l.note_text),
+                 "%u zones every %.3f mm from Start, %d in and %d back; the force around each. Last: the last "
+                 "press.", q->n_zones, (double)inspect_zone_step_mm(q), inspect_zones_in(q),
+                 q->n_zones - inspect_zones_in(q));
+    }
+    hmi_set_text(s_l.note, why ? why : s_l.note_text);
     lv_obj_set_style_text_color(s_l.note, HMI_C(why ? HMI_CRITICAL : HMI_TEXT_2), 0);
 }
 
 static void lim_done_cb(double value, void *user)
 {
     const int v = (int)(intptr_t)user;
-    if (s_sel >= s_r.n_points || !editable()) {
+    const int i = v / 2, f = v % 2;
+    if (!have_point() || !editable()) {
         return;
     }
-    *lim_value(v / 3, v % 3) = (float)value;
+    if (i == LIM_ALL) {
+        for (int k = 0; k < s_r.pt[s_sel].press.n_zones; k++) {
+            *lim_value(k, f) = (float)value;
+        }
+    } else {
+        *lim_value(i, f) = (float)value;
+    }
     save();
     limits_show();
     update();
@@ -684,11 +1081,17 @@ static void lim_done_cb(double value, void *user)
 static void lim_cb(lv_event_t *e)
 {
     const int v = (int)(intptr_t)lv_event_get_user_data(e);
-    if (s_sel < s_r.n_points) {
-        const field_t *f = &s_lim_fields[v % 3];
+    const int i = v / 2, f = v % 2;
+    if (have_point()) {
+        const field_t *fd = &s_lim_fields[f];
         char t[64];
-        snprintf(t, sizeof(t), "Check %d: %s", v / 3 + 1, f->name);
-        hmi_keypad(t, f->unit, *lim_value(v / 3, v % 3), f->min, f->max, f->decimals, lim_done_cb, (void *)(intptr_t)v);
+        if (i == LIM_ALL) {
+            snprintf(t, sizeof(t), "All zones: %s", fd->name);
+        } else {
+            snprintf(t, sizeof(t), "Zone %d: %s", i + 1, fd->name);
+        }
+        hmi_keypad(t, fd->unit, i == LIM_ALL ? *lim_value(0, f) : *lim_value(i, f), fd->min, fd->max, fd->decimals,
+                   lim_done_cb, (void *)(intptr_t)v);
     }
 }
 
@@ -701,10 +1104,53 @@ static void limits_close_cb(lv_event_t *e)
     }
 }
 
+/* A text cell of a limits row: fixed width, or the rest of the row with w 0 */
+static lv_obj_t *lim_cell(lv_obj_t *row, const char *text, int32_t w, int fs, uint32_t color, lv_text_align_t align)
+{
+    lv_obj_t *l = hmi_label(row, text, fs, fs == HMI_FS_SMALL ? HMI_REGULAR : HMI_SEMIBOLD, color);
+    lv_obj_set_width(l, w);
+    if (w == 0) {
+        lv_obj_set_flex_grow(l, 1);
+    }
+    lv_obj_set_style_text_align(l, align, 0);
+    return l;
+}
+
+/* Widths of the columns: zone, range, min, max; Last takes the rest */
+#define LIM_W_NO    56
+#define LIM_W_RANGE 150
+#define LIM_W_FIELD 150
+
+static void lim_row(lv_obj_t *parent, int i)
+{
+    lv_obj_t *r = hmi_box(parent, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_set_width(r, LV_PCT(100));
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    char t[12];
+    snprintf(t, sizeof(t), "%d", i + 1);
+    lim_cell(r, i == LIM_ALL ? "All" : t, LIM_W_NO, HMI_FS_LARGE, HMI_TEXT, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *range = lim_cell(r, "", LIM_W_RANGE, HMI_FS_BODY, HMI_TEXT_2, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_text_font(range, hmi_font(HMI_FS_BODY, HMI_REGULAR), 0);
+    for (int f = 0; f < 2; f++) {
+        lv_obj_t *box = hmi_control(r, LIM_W_FIELD, HMI_TOUCH_H);
+        lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_hor(box, 12, 0);
+        s_l.val[i][f] = hmi_label(box, "", HMI_FS_LARGE, HMI_REGULAR, HMI_TEXT);
+        hmi_field_style(box, s_l.val[i][f], HMI_FIELD_EDIT);
+        lv_obj_add_event_cb(box, lim_cb, LV_EVENT_CLICKED, (void *)(intptr_t)(i * 2 + f));
+    }
+    lv_obj_t *last = lim_cell(r, "", 0, HMI_FS_LARGE, HMI_TEXT_2, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_set_style_pad_right(last, 12, 0);
+    if (i != LIM_ALL) {
+        s_l.range[i] = range;
+        s_l.last[i] = last;
+    }
+}
+
 static void limits_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_sel >= s_r.n_points || s_l.ov) {
+    if (!have_point() || s_l.ov) {
         return;
     }
     inspect_view(&s_v);
@@ -717,41 +1163,39 @@ static void limits_cb(lv_event_t *e)
     lv_obj_set_style_bg_opa(s_l.ov, LV_OPA_30, 0);
 
     lv_obj_t *card = hmi_card(s_l.ov, 10, 16, 6);
-    lv_obj_set_width(card, 770);
+    lv_obj_set_size(card, 770, 466);
     lv_obj_center(card);
     char t[48];
     snprintf(t, sizeof(t), "P%d %s \xC2\xB7 force limits", s_sel + 1, s_r.pt[s_sel].name);
     hmi_label(card, t, HMI_FS_HEAD, HMI_SEMIBOLD, HMI_TEXT);
 
-    /* A header row, then a row per check: number, three fields, the force last measured */
-    static const char *const heads[4] = {"Position, mm", "Min, gf", "Max, gf", "Last, gf"};
-    for (int i = -1; i < INSPECT_CHECKS; i++) {
-        lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, 12);
-        lv_obj_set_width(r, LV_PCT(100));
-        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        snprintf(t, sizeof(t), "%d", i + 1);
-        lv_obj_set_width(hmi_label(r, i < 0 ? "" : t, HMI_FS_LARGE, HMI_SEMIBOLD, HMI_TEXT), 24);
-        for (int f = 0; f < 4; f++) {
-            if (i < 0 || f == 3) {
-                lv_obj_t *l = hmi_label(r, i < 0 ? heads[f] : "", i < 0 ? HMI_FS_SMALL : HMI_FS_LARGE,
-                                        i < 0 ? HMI_REGULAR : HMI_SEMIBOLD, HMI_TEXT_2);
-                lv_obj_set_width(l, 0);
-                lv_obj_set_flex_grow(l, 1);
-                lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0);
-                lv_obj_set_style_pad_right(l, 12, 0);
-                if (i >= 0) {
-                    s_l.last[i] = l;
-                }
-                continue;
-            }
-            lv_obj_t *box = hmi_control(r, 0, HMI_TOUCH_H);
-            lv_obj_set_flex_grow(box, 1);
-            lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-            lv_obj_set_style_pad_hor(box, 12, 0);
-            s_l.val[i][f] = hmi_label(box, "", HMI_FS_LARGE, HMI_REGULAR, HMI_TEXT);
-            hmi_field_style(box, s_l.val[i][f], HMI_FIELD_EDIT);
-            lv_obj_add_event_cb(box, lim_cb, LV_EVENT_CLICKED, (void *)(intptr_t)(i * 3 + f));
-        }
+    lv_obj_t *h = hmi_box(card, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_set_width(h, LV_PCT(100));
+    lim_cell(h, "Zone", LIM_W_NO, HMI_FS_SMALL, HMI_TEXT_2, LV_TEXT_ALIGN_LEFT);
+    lim_cell(h, "At, mm", LIM_W_RANGE, HMI_FS_SMALL, HMI_TEXT_2, LV_TEXT_ALIGN_LEFT);
+    lim_cell(h, "Min, gf", LIM_W_FIELD, HMI_FS_SMALL, HMI_TEXT_2, LV_TEXT_ALIGN_RIGHT);
+    lim_cell(h, "Max, gf", LIM_W_FIELD, HMI_FS_SMALL, HMI_TEXT_2, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_set_style_pad_right(lim_cell(h, "Last, gf", 0, HMI_FS_SMALL, HMI_TEXT_2, LV_TEXT_ALIGN_RIGHT), 12, 0);
+    lim_row(card, LIM_ALL);
+
+    /* The zones scroll under "All" */
+    lv_obj_t *list = hmi_box(card, LV_FLEX_FLOW_COLUMN, 6);
+    lv_obj_set_width(list, LV_PCT(100));
+    lv_obj_set_flex_grow(list, 1);
+    hmi_scroll_area(list);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO); /* thin bar: there is more below */
+    lv_obj_set_style_width(list, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(list, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(list, lv_color_black(), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(list, LV_OPA_30, LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_side(list, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_border_width(list, 1, 0);
+    lv_obj_set_style_border_color(list, lv_color_black(), 0);
+    lv_obj_set_style_border_opa(list, HMI_STROKE_OPA, 0);
+    lv_obj_set_style_pad_top(list, 6, 0);
+    s_l.n = s_r.pt[s_sel].press.n_zones;
+    for (int i = 0; i < s_l.n; i++) {
+        lim_row(list, i);
     }
     s_l.note = hmi_label(card, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(s_l.note, LV_PCT(100));
@@ -804,7 +1248,7 @@ static void edit_button(lv_obj_t *row, const char *text, int act, uint32_t color
 static void edit_open_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_sel >= s_r.n_points || s_edit_ov) {
+    if (!have_point() || s_edit_ov) {
         return;
     }
     const inspect_point_t *p = &s_r.pt[s_sel];
@@ -842,6 +1286,26 @@ static void edit_open_cb(lv_event_t *e)
 
 /* ---- Layout ---- */
 
+/* A row of the list: Ready (READY) or point i */
+static lv_obj_t *list_row(int i)
+{
+    const bool sel = i == s_sel;
+    lv_obj_t *row = hmi_box(s_t.list, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_size(row, LV_PCT(100), ROW_H);
+    lv_obj_set_clickable(row, true);
+    lv_obj_set_style_pad_hor(row, 10, 0);
+    lv_obj_set_style_radius(row, 6, 0);
+    lv_obj_set_style_bg_color(row, sel ? lv_color_mix(HMI_C(HMI_ACCENT), HMI_C(HMI_WHITE), ACCENT_10_OPA)
+                                       : HMI_C(HMI_WHITE), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    if (i != READY) {
+        hmi_divider_top(row);
+    }
+    lv_obj_add_event_cb(row, row_clicked_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    return row;
+}
+
 static void build_list(void)
 {
     if (s_t.list == NULL) {
@@ -849,26 +1313,22 @@ static void build_list(void)
     }
     inspect_recipe_get(&s_r);
     if (s_sel >= s_r.n_points) {
-        s_sel = s_r.n_points ? s_r.n_points - 1 : 0;
+        s_sel = s_r.n_points ? s_r.n_points - 1 : READY;
     }
     s_t.list_sig = recipe_sig();
     lv_obj_clean(s_t.list);
+
+    /* Ready first: where every cycle starts and ends */
+    lv_obj_t *row = list_row(READY);
+    lv_obj_t *icon_box = hmi_box(row, LV_FLEX_FLOW_ROW, 0);
+    lv_obj_set_size(icon_box, COL_NO_W, LV_SIZE_CONTENT);
+    hmi_icon(icon_box, HMI_ICON_HOME, 22, s_sel == READY ? HMI_ACCENT : HMI_TEXT);
+    hmi_label(row, "Ready", HMI_FS_BODY, s_sel == READY ? HMI_SEMIBOLD : HMI_REGULAR, HMI_TEXT);
+
     for (int i = 0; i < s_r.n_points; i++) {
         const inspect_point_t *p = &s_r.pt[i];
         const bool sel = i == s_sel;
-        lv_obj_t *row = hmi_box(s_t.list, LV_FLEX_FLOW_ROW, 8);
-        lv_obj_set_size(row, LV_PCT(100), ROW_H);
-        lv_obj_set_clickable(row, true);
-        lv_obj_set_style_pad_hor(row, 10, 0);
-        lv_obj_set_style_radius(row, 6, 0);
-        lv_obj_set_style_bg_color(row, sel ? lv_color_mix(HMI_C(HMI_ACCENT), HMI_C(HMI_WHITE), ACCENT_10_OPA)
-                                           : HMI_C(HMI_WHITE), 0);
-        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        if (i) {
-            hmi_divider_top(row);
-        }
-        lv_obj_add_event_cb(row, row_clicked_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        row = list_row(i);
         const uint32_t fg = p->enabled ? HMI_TEXT : HMI_TEXT_OFF;
         char t[24];
         snprintf(t, sizeof(t), "%d", i + 1);
@@ -940,18 +1400,23 @@ static void build_right(lv_obj_t *col)
     lv_obj_set_width(s_t.sel_title, LV_PCT(100));
     lv_label_set_long_mode(s_t.sel_title, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(s_t.sel_title, lv_font_get_line_height(hmi_font(HMI_FS_LARGE, HMI_SEMIBOLD)));
-    lv_obj_t *b = hmi_control(head, LV_SIZE_CONTENT, TITLE_BTN_H);
-    lv_obj_set_style_pad_hor(b, 14, 0);
-    hmi_label(b, "Press", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
-    lv_obj_add_event_cb(b, press_cb, LV_EVENT_CLICKED, NULL);
-    b = hmi_control(head, LV_SIZE_CONTENT, TITLE_BTN_H);
-    lv_obj_set_style_pad_hor(b, 14, 0);
-    hmi_label(b, "Limits", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
-    lv_obj_add_event_cb(b, limits_cb, LV_EVENT_CLICKED, NULL);
-    b = hmi_control(head, LV_SIZE_CONTENT, TITLE_BTN_H);
-    lv_obj_set_style_pad_hor(b, 14, 0);
-    hmi_label(b, "Edit", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
-    lv_obj_add_event_cb(b, edit_open_cb, LV_EVENT_CLICKED, NULL);
+    static const char *const point_btn[3] = {"Press", "Limits", "Edit"};
+    static const lv_event_cb_t point_cb[3] = {press_cb, limits_cb, edit_open_cb};
+    for (int k = 0; k < 3; k++) {
+        lv_obj_t *b = hmi_control(head, LV_SIZE_CONTENT, TITLE_BTN_H);
+        lv_obj_set_style_pad_hor(b, 14, 0);
+        hmi_label(b, point_btn[k], HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+        lv_obj_add_event_cb(b, point_cb[k], LV_EVENT_CLICKED, NULL);
+        s_t.point_btn[k] = b;
+    }
+    s_t.side_btn = hmi_control(head, LV_SIZE_CONTENT, TITLE_BTN_H);
+    lv_obj_set_style_pad_hor(s_t.side_btn, 14, 0);
+    s_t.side_label = hmi_label(s_t.side_btn, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(s_t.side_btn, side_cb, LV_EVENT_CLICKED, NULL);
+    s_t.speed_btn = hmi_control(head, LV_SIZE_CONTENT, TITLE_BTN_H);
+    lv_obj_set_style_pad_hor(s_t.speed_btn, 14, 0);
+    hmi_label(s_t.speed_btn, "Speed", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(s_t.speed_btn, speed_cb, LV_EVENT_CLICKED, NULL);
 
     /* Point against the current positions (green when the axis stands on it) */
     lv_obj_t *h = hmi_box(c, LV_FLEX_FLOW_ROW, 6);
@@ -961,7 +1426,7 @@ static void build_right(lv_obj_t *col)
     lv_obj_set_flex_grow(s_t.stroke, 1);
     lv_label_set_long_mode(s_t.stroke, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(s_t.stroke, lv_font_get_line_height(hmi_font(HMI_FS_TINY, HMI_REGULAR)));
-    pos_cell(h, "Point", HMI_FS_TINY, HMI_REGULAR, HMI_TEXT_2);
+    s_t.col_head = pos_cell(h, "Point", HMI_FS_TINY, HMI_REGULAR, HMI_TEXT_2);
     pos_cell(h, "Now", HMI_FS_TINY, HMI_REGULAR, HMI_TEXT_2);
     for (int k = 0; k < POS_ROWS; k++) {
         const int role = k < INSPECT_AX_IMPACT ? k : INSPECT_AX_IMPACT;
@@ -975,7 +1440,9 @@ static void build_right(lv_obj_t *col)
         lv_obj_set_size(r, LV_PCT(100), POS_ROW_H);
         lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         hmi_divider_top(r);
-        lv_obj_set_flex_grow(hmi_label(r, t, HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT), 1);
+        s_t.pos_row[k] = r;
+        s_t.pos_name[k] = hmi_label(r, t, HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT);
+        lv_obj_set_flex_grow(s_t.pos_name[k], 1);
         s_t.pt_val[k] = pos_cell(r, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
         s_t.cur_val[k] = pos_cell(r, "", HMI_FS_BODY, HMI_REGULAR, HMI_CAUTION);
     }
@@ -994,7 +1461,7 @@ static void build_right(lv_obj_t *col)
     hmi_label(teach, "Teach", HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
     lv_obj_add_event_cb(teach, teach_cb, LV_EVENT_CLICKED, NULL);
     small_button(row, "Go to", goto_cb, (void *)(intptr_t)false);
-    small_button(row, "To Start", goto_cb, (void *)(intptr_t)true);
+    s_t.to_start = small_button(row, "To Start", goto_cb, (void *)(intptr_t)true);
 
     /* Step jog of the three axes, step and speed from the Jog page */
     row = hmi_box(c, LV_FLEX_FLOW_ROW, 6);
@@ -1021,21 +1488,48 @@ static void update(void)
     }
     inspect_view(&s_v);
     ecat_axes_read(&s_ax);
-    const bool have = s_sel < s_r.n_points;
+    const bool ready = s_sel == READY;
+    const bool have = have_point();
     const inspect_point_t *p = have ? &s_r.pt[s_sel] : NULL;
     const double upmm = impact_upmm();
+    inspect_machine_t m;
+    inspect_machine_get(&m);
     char t[64];
-    if (have) {
+    if (ready) {
+        snprintf(t, sizeof(t), "Ready");
+    } else if (have) {
         snprintf(t, sizeof(t), "P%d \xC2\xB7 %s%s", s_sel + 1, p->name, p->enabled ? "" : " (off)");
     } else {
         snprintf(t, sizeof(t), "No point selected");
     }
     hmi_set_text(s_t.sel_title, t);
+    for (int k = 0; k < 3; k++) {
+        hmi_show(s_t.point_btn[k], !ready);
+    }
+    hmi_show(s_t.side_btn, ready);
+    hmi_show(s_t.speed_btn, ready);
+    hmi_set_text(s_t.side_label, m.impact_dir < 0 ? "Presses with I\xE2\x88\x92" : "Presses with I+");
+    hmi_show(s_t.to_start, !ready);
+    hmi_show(s_t.pos_row[POS_ROWS - 1], !ready); /* End: a point only */
+    hmi_set_text(s_t.col_head, ready ? "Ready" : "Point");
+
+    /* Ready: X and A of the load position, Impact of the safe one */
+    const int32_t ready_pos[INSPECT_AX_COUNT] = {m.load_pos[0], m.load_pos[1], m.safe_impact};
     for (int k = 0; k < POS_ROWS; k++) {
         const int role = k < INSPECT_AX_IMPACT ? k : INSPECT_AX_IMPACT;
         const bool end = k == POS_ROWS - 1;
-        const int32_t want = !have ? 0 : p->pos[role] + (end ? (int32_t)lround((double)p->press.stroke_mm * upmm) : 0);
-        if (have && (!end || upmm != 0.0)) {
+        if (k == INSPECT_AX_IMPACT) {
+            double upp;
+            const char *unit;
+            inspect_axis_scale(role, &upp, &unit);
+            snprintf(t, sizeof(t), "%s %s", ready ? "Impact" : "Start", unit);
+            hmi_set_text(s_t.pos_name[k], t);
+        }
+        const bool known = ready ? !end : have && (!end || upmm != 0.0);
+        const int32_t want = ready  ? ready_pos[role]
+                             : have ? p->pos[role] + (end ? (int32_t)lround((double)p->press.stroke_mm * upmm) : 0)
+                                    : 0;
+        if (known) {
             fmt_pos(role, want, t, sizeof(t));
         } else {
             snprintf(t, sizeof(t), "\xE2\x80\x94");
@@ -1047,24 +1541,43 @@ static void update(void)
             snprintf(t, sizeof(t), "\xE2\x80\x94");
         }
         hmi_set_text(s_t.cur_val[k], t);
-        const bool at = have && s_v.ax[role].present && near_pos(role, s_v.ax[role].pos, want);
+        const bool at = known && s_v.ax[role].present && near_pos(role, s_v.ax[role].pos, want);
         lv_obj_set_style_text_color(s_t.cur_val[k], HMI_C(at ? HMI_SUCCESS : HMI_CAUTION), 0);
     }
-    if (!have) {
+    if (ready) {
+        char names[48];
+        const int n = behind_ready(&m, names, sizeof(names));
+        if (n == 0) {
+            snprintf(t, sizeof(t), "Watch in and out here");
+        } else if (n == s_r.n_points) {
+            snprintf(t, sizeof(t), "Behind Ready: all");
+        } else {
+            snprintf(t, sizeof(t), "Behind Ready: %s", names);
+        }
+        lv_obj_set_style_text_color(s_t.stroke, HMI_C(n ? HMI_CRITICAL : HMI_TEXT_2), 0);
+    } else if (!have) {
         t[0] = '\0';
     } else {
+        const int n = p->press.n_zones;
         int set = 0;
-        for (int i = 0; i < INSPECT_CHECKS; i++) {
-            set += inspect_check_set(&p->press.chk[i]);
+        for (int i = 0; i < n; i++) {
+            set += inspect_zone_set(&p->press.zone[i]);
         }
-        if (set == INSPECT_CHECKS) {
-            snprintf(t, sizeof(t), "Press %.3f mm", (double)p->press.stroke_mm);
-        } else {
+        if (set == n) {
+            snprintf(t, sizeof(t), "Press %.3f mm, %d zones", (double)p->press.stroke_mm, n);
+        } else if (set == 0) {
             snprintf(t, sizeof(t), "Limits not set");
+        } else {
+            snprintf(t, sizeof(t), "Limits: %d of %d zones", set, n);
         }
-        lv_obj_set_style_text_color(s_t.stroke, HMI_C(set == INSPECT_CHECKS ? HMI_TEXT_2 : HMI_CRITICAL), 0);
+        lv_obj_set_style_text_color(s_t.stroke, HMI_C(set == n ? HMI_TEXT_2 : HMI_CRITICAL), 0);
     }
     hmi_set_text(s_t.stroke, t);
+    const bool held = s_v.seq.clamp || s_v.seq.fix;
+    if (held != s_t.hold_shown) {
+        s_t.hold_shown = held;
+        hmi_switch_set(s_t.hold_sw, held);
+    }
     limits_show();
 }
 
@@ -1093,6 +1606,7 @@ static void deleted_cb(lv_event_t *e)
         s_teach_ov = NULL;
     }
     limits_close_cb(NULL);
+    speed_close_cb(NULL);
     memset(&s_t, 0, sizeof(s_t));
 }
 
@@ -1101,6 +1615,12 @@ void hmi_teach_create(lv_obj_t *root)
     memset(&s_t, 0, sizeof(s_t));
     lv_obj_t *head = hmi_page_header(root, "Teaching", "", HMI_TEXT_2);
     s_t.caption = lv_obj_get_child(head, 1);
+    lv_obj_t *hold = hmi_control(head, LV_SIZE_CONTENT, HMI_HEADER_H);
+    lv_obj_set_style_pad_hor(hold, 16, 0);
+    lv_obj_set_style_pad_column(hold, 10, 0);
+    hmi_label(hold, "Hold watch", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    s_t.hold_sw = hmi_switch(hold, false);
+    lv_obj_add_event_cb(hold, hold_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *add = hmi_control(head, LV_SIZE_CONTENT, HMI_HEADER_H);
     lv_obj_set_style_pad_hor(add, 16, 0);
     lv_obj_set_style_pad_column(add, 8, 0);

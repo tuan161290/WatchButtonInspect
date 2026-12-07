@@ -86,7 +86,8 @@ void inspect_reset(void);
  */
 void inspect_emergency(bool pressed);
 
-/** Hold (clamp and fix on) or release the watch by hand. ESP_ERR_INVALID_STATE while running. */
+/** Hold (clamp, then fix on) or release (fix, then clamp off) the watch by hand, with the waits of
+ *  the machine setup; it stays until released. ESP_ERR_INVALID_STATE while running. */
 esp_err_t inspect_hold(bool on);
 
 /** The watch sensor (components/panel). used and not present: no cycle starts (INSPECT_ERR_NO_WATCH). */

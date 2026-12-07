@@ -2,8 +2,12 @@
  * Inspection sequence (inspect_seq.h). Portable C: no ESP-IDF, no allocation, no blocking.
  *
  * Axis commands are queued by the port and taken by the EtherCAT cycle a moment later, so right
- * after a command the status still shows the axis as it was before. Every wait on an axis
- * therefore ignores its status for CMD_LATENCY_MS after the command.
+ * after a command the status still shows the axis as it was before. A move counts as taken once
+ * the axis' move count goes on (inspect_axis_in_t.moves), however long the step that sent it took:
+ * the time of a step is when it began, and a step that ran 63 ms made a move queued at its end look
+ * 63 ms old to the next step, before the axis layer had seen it (machine, 2026-12-06). The other
+ * waits (enable, homing, stop) ignore the status for CMD_LATENCY_MS after the command; their steps
+ * are short.
  */
 
 #include <math.h>
@@ -15,7 +19,10 @@
 #define HOME_TIMEOUT_MS    130000 /* above the axis layer's own homing time-out (120 s) */
 #define STOP_TIMEOUT_MS    6000   /* above the axis layer's stop time-out (5 s) */
 #define MOVE_MARGIN_MS     3000
-#define CHECK_TOL_MM       0.02   /* Impact may rest this far short of a check position at End */
+#define TAKE_TIMEOUT_MS    500    /* a move not taken by the axis layer within this is lost */
+#define XA_EXACT_UNITS     1      /* cycle: X and A this close to the point before Impact leaves safe */
+#define XA_EXACT_WAIT_MS   700    /* after the settle time, for X and A to creep onto the point */
+#define XA_EXACT_TRIES     2      /* then an axis still off is sent to the point again, at most this often */
 
 #define AX_X INSPECT_AX_X
 #define AX_A INSPECT_AX_A
@@ -30,11 +37,26 @@ static uint32_t since(const inspect_seq_t *s, uint32_t t)
     return s->now - t; /* wraps correctly */
 }
 
+/* Second half of a hold or release by hand (inspect_seq_hold): fix on, or clamp off, once the first
+ * solenoid had its time. */
+static void hand_step(inspect_seq_t *s)
+{
+    if (s->hand && since(s, s->hand_t) >= s->hand_ms) {
+        *(s->hand_on ? &s->st.fix : &s->st.clamp) = s->hand_on;
+        s->hand = false;
+    }
+}
+
 static void go(inspect_seq_t *s, uint8_t state)
 {
     s->st.state = state;
     s->t_state = s->now;
     s->entered = false;
+    if (s->hist_n < INSPECT_HIST_LEN) {
+        s->hist[s->hist_n] = state;
+        s->hist_t[s->hist_n] = s->now;
+        s->hist_n++;
+    }
 }
 
 static int64_t dist(int32_t a, int32_t b)
@@ -80,139 +102,256 @@ static int32_t standby_pos(const inspect_seq_t *s, const inspect_point_t *p)
     return ((int64_t)sb - s->m.safe_impact) * s->m.impact_dir < 0 ? s->m.safe_impact : sb;
 }
 
-/* stroke_mm past Start. */
+/* Where the press move is sent: stroke_mm past Start; from_contact 2 x stroke_mm, and it is stopped
+ * stroke_mm past the contact (press_short). */
 static int32_t end_pos(const inspect_seq_t *s, const inspect_point_t *p)
 {
-    return forward(s, p->pos[AX_I], mm_to_units(s, p->press.stroke_mm));
+    const float mm = p->press.from_contact ? 2.0f * p->press.stroke_mm : p->press.stroke_mm;
+    return forward(s, p->pos[AX_I], mm_to_units(s, mm));
 }
 
-/* Impact position in mm from Start, + towards the button. */
-static double from_start_mm(const inspect_seq_t *s, const inspect_point_t *p, int32_t pos)
+/* `pos` lies deeper than `ref` (further towards the button). */
+static bool deeper(const inspect_seq_t *s, int32_t pos, int32_t ref)
 {
-    return (double)((int64_t)pos - p->pos[AX_I]) * s->m.impact_dir / s->sc.impact_units_per_mm;
+    return ((int64_t)pos - ref) * s->m.impact_dir > 0;
 }
 
-/* ---- Force curve of the press ---- */
+/* ---- Force curve of the press, against time ---- */
 
 static void curve_clear(inspect_curve_t *c)
 {
     for (int i = 0; i < INSPECT_CURVE_BINS; i++) {
         c->press[i] = NAN;
         c->release[i] = NAN;
+        c->pos[i] = NAN;
     }
+    for (int i = 0; i < INSPECT_ZONES_MAX; i++) {
+        c->zone_ms[i] = NAN;
+    }
+    c->bin_ms = 0.0f;
+    c->end_ms = 0.0f;
+    c->at_end_ms = NAN;
+    c->back_ms = NAN;
     c->seq++;
 }
 
-/* Start the curve of the current point: bins from the standby to End. */
-static void curve_begin(inspect_seq_t *s, const inspect_point_t *p)
+/* Distance between two Impact positions, mm */
+static float gap_mm(const inspect_seq_t *s, int32_t a, int32_t b)
 {
-    inspect_curve_t *c = &s->curve[s->st.point];
-    s->curve_from = standby_pos(s, p);
-    s->curve_to = end_pos(s, p);
-    const double upm = s->sc.impact_units_per_mm;
-    c->x0_mm = (float)((double)((int64_t)s->curve_from - p->pos[AX_I]) * s->m.impact_dir / upm);
-    c->x1_mm = (float)((double)((int64_t)s->curve_to - p->pos[AX_I]) * s->m.impact_dir / upm);
-    curve_clear(c);
+    return (float)(fabs((double)a - (double)b) / s->sc.impact_units_per_mm);
 }
 
-static void curve_add(inspect_seq_t *s, const inspect_in_t *in, bool release)
+/* Time Impact needs for `mm` at the measuring speed of point p, ms */
+static float press_ms(const inspect_point_t *p, float mm)
 {
-    const int64_t span = ((int64_t)s->curve_to - s->curve_from) * s->m.impact_dir;
-    if (span <= 0 || !in->force_ok) {
+    return mm / p->press.press_mm_s * 1000.0f;
+}
+
+/* ms since the press started (time 0 of the curve) */
+static float curve_ms(const inspect_seq_t *s, uint32_t t_us)
+{
+    return (float)(int32_t)(t_us - s->curve_t0) / 1000.0f;
+}
+
+/* When Impact will pass each zone (s->zn_pos), from the measuring speed: in from `from` at t_from ms to
+ * `end`, the dwell, and back. */
+static void curve_zones_expect(inspect_seq_t *s, const inspect_point_t *p, int32_t from, float t_from, int32_t end)
+{
+    inspect_curve_t *c = &s->curve[s->st.point];
+    const inspect_press_t *q = &p->press;
+    const float t_end = t_from + press_ms(p, gap_mm(s, from, end));
+    for (int i = 0; i < q->n_zones && i < INSPECT_ZONES_N_MAX; i++) {
+        bool back = false;
+        (void)inspect_zone_mm(q, i, &back);
+        const int32_t z = s->zn_pos[i];
+        c->zone_ms[i] = back ? t_end + (float)q->dwell_ms + press_ms(p, gap_mm(s, end, z)) : t_from + press_ms(p, gap_mm(s, from, z));
+    }
+}
+
+/* Start the curve of the current point as its press starts from the standby (time 0), after
+ * press_begin. The bins cover the press - in to End, the dwell, back to the standby - with a quarter to
+ * spare. The end of the release and the zones are expected from the measuring speed until they are
+ * seen (from_contact: the zones once the button is touched). */
+static void curve_begin(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p)
+{
+    inspect_curve_t *c = &s->curve[s->st.point];
+    const inspect_press_t *q = &p->press;
+    const int32_t sb = standby_pos(s, p), end = end_pos(s, p);
+    curve_clear(c);
+    s->curve_t0 = in->t_us;
+    memset(s->curve_n, 0, sizeof(s->curve_n));
+    memset(s->curve_back, 0, sizeof(s->curve_back));
+    memset(s->curve_pn, 0, sizeof(s->curve_pn));
+    const float t_end = press_ms(p, gap_mm(s, sb, end));
+    c->bin_ms = 1.25f * (2.0f * t_end + (float)q->dwell_ms) / (float)INSPECT_CURVE_BINS;
+    c->end_ms = 2.0f * t_end + (float)q->dwell_ms;
+    if (s->zn_ready) {
+        curve_zones_expect(s, p, sb, 0.0f, end);
+    }
+}
+
+/* The release starts at `turn` at t_turn ms: the zones on the way back are expected from there, and a
+ * zone the press did not come to (zn_off) is never passed. */
+static void curve_zones_turn(inspect_seq_t *s, const inspect_point_t *p, int32_t turn, float t_turn)
+{
+    inspect_curve_t *c = &s->curve[s->st.point];
+    const inspect_press_t *q = &p->press;
+    for (int i = 0; i < q->n_zones && i < INSPECT_ZONES_N_MAX; i++) {
+        bool back = false;
+        (void)inspect_zone_mm(q, i, &back);
+        if (!s->zn_ready || (s->zn_off & (1u << i))) {
+            c->zone_ms[i] = NAN;
+        } else if (back) {
+            c->zone_ms[i] = t_turn + press_ms(p, gap_mm(s, turn, s->zn_pos[i]));
+        }
+    }
+}
+
+/* A load-cell sample taken at t_us into its bin: the average of the samples there. A bin Impact
+ * passes in and back (the turn at End) starts over on the way back, in release[]. */
+static void curve_put(inspect_seq_t *s, uint32_t t_us, float gf, int32_t pos, bool back)
+{
+    inspect_curve_t *c = &s->curve[s->st.point];
+    const float ms = curve_ms(s, t_us);
+    if (ms < 0.0f || !(c->bin_ms > 0.0f)) {
         return;
     }
-    const int64_t d = ((int64_t)in->ax[AX_I].pos - s->curve_from) * s->m.impact_dir;
-    int64_t bin = (d * (INSPECT_CURVE_BINS - 1) + span / 2) / span;
-    bin = bin < 0 ? 0 : bin > INSPECT_CURVE_BINS - 1 ? INSPECT_CURVE_BINS - 1 : bin;
-    inspect_curve_t *c = &s->curve[s->st.point];
-    float *v = release ? &c->release[bin] : &c->press[bin];
-    if (release || isnan(*v) || in->force_gf > *v) {
-        *v = in->force_gf;
+    const int b = (int)(ms / c->bin_ms);
+    if (b >= INSPECT_CURVE_BINS) {
+        return;
+    }
+    if (s->curve_back[b] != (uint8_t)back) {
+        s->curve_back[b] = (uint8_t)back;
+        s->curve_n[b] = 0;
+    }
+    float *v = back ? &c->release[b] : &c->press[b];
+    const uint16_t n = s->curve_n[b] < UINT16_MAX ? (uint16_t)(s->curve_n[b] + 1) : s->curve_n[b];
+    *v = n == 1 || isnan(*v) ? gf : *v + (gf - *v) / (float)n;
+    s->curve_n[b] = n;
+    /* the Impact position, mm past the taught Start: the average of every sample of the bin */
+    const float mm = (float)((double)((int64_t)pos - cur_point(s)->pos[AX_I]) * s->m.impact_dir /
+                             s->sc.impact_units_per_mm);
+    const uint16_t pn = s->curve_pn[b] < UINT16_MAX ? (uint16_t)(s->curve_pn[b] + 1) : s->curve_pn[b];
+    c->pos[b] = pn == 1 || isnan(c->pos[b]) ? mm : c->pos[b] + (mm - c->pos[b]) / (float)pn;
+    s->curve_pn[b] = pn;
+    if (ms > c->end_ms) {
+        c->end_ms = ms;
     }
     c->seq++;
 }
 
-/* ---- Press trace: every load-cell sample of the press and the dwell ---- */
+/* ---- Zones: the average force around each position, on its way ---- */
 
-static void trace_begin(inspect_seq_t *s, const inspect_in_t *in)
+/* The zones of point p counted from `base` (Start, or the contact). */
+static void zones_place(inspect_seq_t *s, const inspect_point_t *p, int32_t base)
+{
+    const inspect_press_t *q = &p->press;
+    for (int i = 0; i < q->n_zones && i < INSPECT_ZONES_N_MAX; i++) {
+        s->zn_pos[i] = forward(s, base, mm_to_units(s, inspect_zone_mm(q, i, NULL)));
+    }
+    s->zn_ready = true;
+}
+
+/* How close a sample must be to a zone to count; where the zones lie, unless they are counted from the
+ * contact (then zones_place once the button is touched). */
+static void zones_begin(inspect_seq_t *s, const inspect_point_t *p)
+{
+    const inspect_press_t *q = &p->press;
+    memset(s->zn_sum, 0, sizeof(s->zn_sum));
+    memset(s->zn_n, 0, sizeof(s->zn_n));
+    memset(s->zn_tsum, 0, sizeof(s->zn_tsum));
+    s->zn_off = 0;
+    s->zn_ready = false;
+    if (!q->from_contact) {
+        zones_place(s, p, p->pos[AX_I]);
+    }
+    const float quarter = 0.25f * inspect_zone_step_mm(q);
+    s->zn_win = mm_to_units(s, INSPECT_ZONE_WIN_MM < quarter ? INSPECT_ZONE_WIN_MM : quarter);
+}
+
+/* The press ended short of its target at `turn`: the zones deeper than that were not come to. Samples
+ * near one of them (within its window, on the near side) do not measure it. */
+static void zones_cut(inspect_seq_t *s, const inspect_point_t *p, int32_t turn)
+{
+    const inspect_press_t *q = &p->press;
+    for (int i = 0; i < q->n_zones && i < INSPECT_ZONES_N_MAX && s->zn_ready; i++) {
+        if (deeper(s, s->zn_pos[i], turn)) {
+            s->zn_off |= (uint16_t)(1u << i);
+            s->zn_sum[i] = 0;
+            s->zn_n[i] = 0;
+            s->zn_tsum[i] = 0;
+        }
+    }
+}
+
+typedef enum { WAY_IN, WAY_END, WAY_BACK } way_t; /* pressing, at End (dwell), releasing */
+
+/* Force `gf` at Impact position `pos`, taken at t_us: into each zone of that way it is near, and when
+ * it was into the curve's time of the zone. Standing at End adds nothing. */
+static void zone_add(inspect_seq_t *s, int32_t pos, float gf, uint32_t t_us, way_t way)
+{
+    const inspect_press_t *q = &cur_point(s)->press;
+    const int m = inspect_zones_in(q);
+    const int n = q->n_zones < INSPECT_ZONES_N_MAX ? q->n_zones : INSPECT_ZONES_N_MAX;
+    if (way == WAY_END || !s->zn_ready) {
+        return;
+    }
+    for (int i = way == WAY_BACK ? m : 0; i < (way == WAY_BACK ? n : m); i++) {
+        if (!(s->zn_off & (1u << i)) && dist(pos, s->zn_pos[i]) <= s->zn_win) {
+            s->zn_sum[i] += gf;
+            s->zn_n[i]++;
+            s->zn_tsum[i] += curve_ms(s, t_us);
+            s->curve[s->st.point].zone_ms[i] = (float)(s->zn_tsum[i] / s->zn_n[i]);
+        }
+    }
+}
+
+/* ---- The samples of the press: into the zones, and into the trace if there is one ---- */
+
+static void press_begin(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p)
 {
     s->trace_n = 0;
     s->trace_full = false;
     s->trace_on = s->trace != NULL && s->trace_cap > 0;
     s->tr_t = in->t_us; /* the samples of this step are from before the move */
     s->tr_pos = in->ax[AX_I].pos;
+    zones_begin(s, p);
 }
 
 /* Samples since the last step, each at the Impact position of its time: linear between the
- * positions of the last step and of this one. */
-static void trace_feed(inspect_seq_t *s, const inspect_in_t *in)
+ * positions of the last step and of this one; into the zones and the curve. A load cell without a
+ * sample stream gives the filtered force of the step instead. The trace takes the way in and the
+ * dwell. */
+static void press_feed(inspect_seq_t *s, const inspect_in_t *in, way_t way)
 {
-    if (!s->trace_on) {
-        return;
+    if (in->t_us == s->tr_t) {
+        return; /* this step is in already (two states in one step) */
     }
     const int32_t pos = in->ax[AX_I].pos;
+    if (in->force_ok && in->samples == NULL) {
+        zone_add(s, pos, in->force_gf, in->t_us, way);
+        curve_put(s, in->t_us, in->force_gf, pos, way == WAY_BACK);
+    }
     const double span = (double)(int32_t)(in->t_us - s->tr_t);
     for (int i = 0; i < in->n_samples && in->force_ok; i++) {
         double f = span > 0 ? (double)(int32_t)(in->samples[i].t_us - s->tr_t) / span : 1.0;
         f = f < 0 ? 0 : f > 1 ? 1 : f;
+        const int32_t sp = (int32_t)lround(s->tr_pos + ((double)pos - s->tr_pos) * f);
+        zone_add(s, sp, in->samples[i].gf, in->samples[i].t_us, way);
+        curve_put(s, in->samples[i].t_us, in->samples[i].gf, sp, way == WAY_BACK);
+        if (!s->trace_on || way == WAY_BACK) {
+            continue;
+        }
         if (s->trace_n >= s->trace_cap) {
             s->trace_full = true;
-            break;
+            continue;
         }
         inspect_trace_pt_t *t = &s->trace[s->trace_n++];
-        t->pos = (int32_t)lround(s->tr_pos + ((double)pos - s->tr_pos) * f);
+        t->pos = sp;
         t->gf = in->samples[i].gf;
     }
     s->tr_t = in->t_us;
     s->tr_pos = pos;
-}
-
-/* ---- Forces at the check positions ---- */
-
-static void check_put(inspect_seq_t *s, int i, float gf, double mm)
-{
-    s->ck_gf[i] = gf;
-    s->ck_mm[i] = (float)mm;
-    s->ck_have |= (uint8_t)(1u << i);
-}
-
-/* One move: the filtered force where Impact passes a position. Only used if the trace cannot be. */
-static void check_steps(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p, double tol_mm)
-{
-    if (p->press.stop || !in->force_ok) {
-        return;
-    }
-    const double x = from_start_mm(s, p, in->ax[AX_I].pos);
-    for (int i = 0; i < INSPECT_CHECKS; i++) {
-        if (!(s->ck_have & (1u << i)) && x >= p->press.chk[i].at_mm - tol_mm) {
-            check_put(s, i, in->force_gf, x);
-        }
-    }
-}
-
-/* One move: the smoothed force where the trace passes each position, between two samples. */
-static void check_trace(inspect_seq_t *s, const inspect_point_t *p, int n)
-{
-    const inspect_trace_pt_t *t = s->trace;
-    for (int c = 0; c < INSPECT_CHECKS && !p->press.stop; c++) {
-        const double at = p->press.chk[c].at_mm;
-        int i = 0;
-        while (i < n && from_start_mm(s, p, t[i].pos) < at) {
-            i++;
-        }
-        if (i == n) { /* the drive came to rest just short of End */
-            if (from_start_mm(s, p, t[n - 1].pos) >= at - CHECK_TOL_MM) {
-                check_put(s, c, t[n - 1].sm, at);
-            }
-            continue;
-        }
-        float gf = t[i].sm;
-        if (i > 0) {
-            const double a = from_start_mm(s, p, t[i - 1].pos), b = from_start_mm(s, p, t[i].pos);
-            gf = (float)(t[i - 1].sm + ((double)t[i].sm - t[i - 1].sm) * (b > a ? (at - a) / (b - a) : 1.0));
-        }
-        check_put(s, c, gf, at);
-    }
 }
 
 static void judge(inspect_seq_t *s, const inspect_point_t *p, inspect_result_t *res)
@@ -220,29 +359,35 @@ static void judge(inspect_seq_t *s, const inspect_point_t *p, inspect_result_t *
     if (res->verdict == INSPECT_V_NG) {
         return; /* an earlier press of this point: keep what was wrong */
     }
-    uint8_t bad = 0;
+    const int n = p->press.n_zones < INSPECT_ZONES_N_MAX ? p->press.n_zones : INSPECT_ZONES_N_MAX;
+    uint16_t have = 0, bad = 0;
     bool all_set = true;
-    for (int i = 0; i < INSPECT_CHECKS; i++) {
-        const inspect_check_t *c = &p->press.chk[i];
-        if (!inspect_check_set(c)) {
+    memset(res->zone_gf, 0, sizeof(res->zone_gf));
+    for (int i = 0; i < n; i++) {
+        if (s->zn_n[i] > 0) {
+            res->zone_gf[i] = (float)(s->zn_sum[i] / s->zn_n[i]);
+            have |= (uint16_t)(1u << i);
+        }
+        const inspect_zone_t *z = &p->press.zone[i];
+        if (!inspect_zone_set(z)) {
             all_set = false;
             continue;
         }
-        const bool have = (s->ck_have & (1u << i)) != 0;
-        if (!have || !(s->ck_gf[i] <= c->max_gf) || (c->min_gf > 0.0f && !(s->ck_gf[i] >= c->min_gf))) {
-            bad |= (uint8_t)(1u << i);
+        const float gf = res->zone_gf[i];
+        if (!(have & (1u << i)) || !(gf <= z->max_gf) || (z->min_gf > 0.0f && !(gf >= z->min_gf))) {
+            bad |= (uint16_t)(1u << i);
         }
     }
-    memcpy(res->chk_gf, s->ck_gf, sizeof(res->chk_gf));
-    memcpy(res->chk_mm, s->ck_mm, sizeof(res->chk_mm));
-    res->chk_have = s->ck_have;
-    res->chk_bad = bad;
+    res->n_zones = (uint8_t)n;
+    res->stroke_mm = p->press.stroke_mm;
+    res->zone_have = have;
+    res->zone_bad = bad;
     res->no_contact = !s->contact;
     res->verdict = bad || !s->contact ? INSPECT_V_NG : all_set ? INSPECT_V_OK : INSPECT_V_MEASURED;
 }
 
 /* Smooth the trace (Savitzky-Golay, quadratic, centred: no lag, a rounded peak keeps its height),
- * then take the contact, travel, peak and press curve from it. Nothing changes if the trace is
+ * then take the contact, travel and peak from it. Nothing changes if the trace is
  * missing or too short: the step-by-step values stay. */
 static void trace_analyze(inspect_seq_t *s, const inspect_point_t *p, inspect_result_t *res)
 {
@@ -260,15 +405,16 @@ static void trace_analyze(inspect_seq_t *s, const inspect_point_t *p, inspect_re
             t[i].sm = t[i].gf; /* a quadratic through 3 points is the points */
             continue;
         }
-        /* c_k = 3 (3m^2 + 3m - 1 - 5k^2) / ((2m + 3)(2m + 1)(2m - 1)) */
-        const double base = 3.0 * m * m + 3.0 * m - 1.0;
-        double acc = 0;
+        /* c_k = 3 (3m^2 + 3m - 1 - 5k^2) / ((2m + 3)(2m + 1)(2m - 1)). In float, which the chip
+           computes in hardware: in double (emulated) 2300 samples took tens of ms. Off by about
+           0.001 gf at 2000 gf. */
+        const int base = 3 * m * m + 3 * m - 1;
+        float acc = 0.0f;
         for (int k = -m; k <= m; k++) {
-            acc += (base - 5.0 * k * k) * t[i + k].gf;
+            acc += (float)(base - 5 * k * k) * t[i + k].gf;
         }
-        t[i].sm = (float)(acc * 3.0 / ((2.0 * m + 3) * (2.0 * m + 1) * (2.0 * m - 1)));
+        t[i].sm = acc * 3.0f / (float)((2 * m + 3) * (2 * m + 1) * (2 * m - 1));
     }
-    check_trace(s, p, n);
     float peak = t[0].sm;
     int contact = -1;
     for (int i = 0; i < n; i++) {
@@ -288,29 +434,10 @@ static void trace_analyze(inspect_seq_t *s, const inspect_point_t *p, inspect_re
     const double upm = s->sc.impact_units_per_mm;
     s->contact = true;
     s->contact_pos = cpos;
-    s->peak_gf = p->press.stop ? fmaxf(peak, s->peak_gf) : peak; /* the trace has no standing samples */
+    s->peak_gf = peak;
     res->contact_pos = cpos;
     res->contact_mm = (float)((double)((int64_t)cpos - p->pos[AX_I]) * s->m.impact_dir / upm);
     res->travel_mm = (float)((double)((int64_t)t[n - 1].pos - cpos) * s->m.impact_dir / upm);
-
-    const int64_t span = ((int64_t)s->curve_to - s->curve_from) * s->m.impact_dir;
-    if (span <= 0) {
-        return;
-    }
-    inspect_curve_t *c = &s->curve[s->st.point];
-    for (int b = 0; b < INSPECT_CURVE_BINS; b++) {
-        c->press[b] = NAN;
-    }
-    for (int i = 0; i < n; i++) {
-        const int64_t d = ((int64_t)t[i].pos - s->curve_from) * s->m.impact_dir;
-        int64_t bin = (d * (INSPECT_CURVE_BINS - 1) + span / 2) / span;
-        bin = bin < 0 ? 0 : bin > INSPECT_CURVE_BINS - 1 ? INSPECT_CURVE_BINS - 1 : bin;
-        float *v = &c->press[bin];
-        if (isnan(*v) || t[i].sm > *v) {
-            *v = t[i].sm;
-        }
-    }
-    c->seq++;
 }
 
 static bool pressing_state(uint8_t state)
@@ -344,6 +471,7 @@ static void fail_axis(inspect_seq_t *s, const inspect_in_t *in, uint8_t err, int
         s->pending_err = err;
         s->pending_axis = (int8_t)axis;
         s->pending_axis_error = axis_error;
+        s->pending_state = s->st.state;
         if (s->st.run == INSPECT_RUN_CYCLE && s->st.point >= 0) {
             s->st.res[s->st.point].status = INSPECT_RES_FAILED;
         }
@@ -386,8 +514,11 @@ static void finish(inspect_seq_t *s, bool done)
         if (s->rq.point < 0) {
             s->st.n_ok += v == INSPECT_V_OK;
             s->st.n_ng += v == INSPECT_V_NG;
+            s->st.tact_ms = s->st.run_ms;
         }
-        s->st.cycles++;
+        if (!s->st.test) {
+            s->st.cycles++;
+        }
     }
     go(s, INSPECT_ST_IDLE);
 }
@@ -410,7 +541,9 @@ static bool mv_send(inspect_seq_t *s, const inspect_in_t *in, int ax, int32_t po
     const double t_ms = 1000.0 * ((double)dist(pos, in->ax[ax].pos) / vel + (double)vel / acc + (double)vel / dec);
     inspect_move_t *mv = &s->mv[ax];
     mv->active = true;
+    mv->taken = false;
     mv->target = pos;
+    mv->moves = in->ax[ax].moves;
     mv->t_sent = s->now;
     mv->timeout_ms = t_ms > 1.0e9 ? 2000000000u : (uint32_t)(2.0 * t_ms) + MOVE_MARGIN_MS;
     return true;
@@ -423,8 +556,19 @@ static mv_res_t mv_poll(inspect_seq_t *s, const inspect_in_t *in, int ax)
     if (!mv->active) {
         return MV_DONE;
     }
-    if (since(s, mv->t_sent) < CMD_LATENCY_MS) {
-        return MV_RUN;
+    if (!mv->taken) {
+        /* Until the move count goes on, the status is from before the move. */
+        if (a->moves != mv->moves) {
+            mv->taken = true;
+        } else if (a->error && since(s, mv->t_sent) >= CMD_LATENCY_MS) {
+            fail_axis(s, in, INSPECT_ERR_AXIS_ERROR, ax, a->error); /* refused (busy, servo off) */
+            return MV_FAIL;
+        } else if (since(s, mv->t_sent) > TAKE_TIMEOUT_MS) {
+            fail(s, in, INSPECT_ERR_COMMAND, ax);
+            return MV_FAIL;
+        } else {
+            return MV_RUN;
+        }
     }
     if (a->error) {
         fail_axis(s, in, INSPECT_ERR_AXIS_ERROR, ax, a->error);
@@ -469,6 +613,28 @@ static bool move_xa(inspect_seq_t *s, const inspect_in_t *in, int32_t x, int32_t
     return mv_send(s, in, AX_X, x, s->sc.ax[AX_X].vel) && mv_send(s, in, AX_A, a, s->sc.ax[AX_A].vel);
 }
 
+/* Send X or A, whichever is not within XA_EXACT_UNITS, to the point again; one that is on it is left
+ * alone: a move sent to A standing 1 unit short put it 8 units short, and it crept back only to 3
+ * (machine, 2026-12-06). s->xa_sent tells which went, for the run log. */
+static bool resend_xa(inspect_seq_t *s, const inspect_in_t *in)
+{
+    if (in->ax[AX_I].busy || !at(s, in, AX_I, s->m.safe_impact)) {
+        fail(s, in, INSPECT_ERR_INTERRUPTED, AX_I);
+        return false;
+    }
+    const inspect_point_t *p = cur_point(s);
+    s->xa_sent = 0;
+    for (int ax = AX_X; ax <= AX_A; ax++) {
+        if (dist(in->ax[ax].pos, p->pos[ax]) > XA_EXACT_UNITS) {
+            if (!mv_send(s, in, ax, p->pos[ax], s->sc.ax[ax].vel)) {
+                return false;
+            }
+            s->xa_sent |= (uint8_t)(1u << ax);
+        }
+    }
+    return true;
+}
+
 /* X and A must keep the point while the probe is near the button. */
 static bool xa_hold(inspect_seq_t *s, const inspect_in_t *in)
 {
@@ -509,6 +675,28 @@ static void advance(inspect_seq_t *s)
         s->st.point = -1; /* a later error is not about the last point */
         go(s, INSPECT_ST_END_RETRACT);
     }
+}
+
+/* limit_gf reached while pressing (a Test or a cycle): Impact halts, then RELEASE backs off to standby
+ * once Impact stands; the zones it came to are judged when the release ends, and the point is NG. */
+static void test_limit(inspect_seq_t *s, const inspect_in_t *in)
+{
+    const inspect_point_t *p = cur_point(s);
+    inspect_result_t *res = &s->st.res[s->st.point];
+    const int32_t pos = in->ax[AX_I].pos;
+    (void)s->port.stop(s->port.ctx, AX_I);
+    s->mv[AX_I].active = false;
+    s->halt_first = true;
+    if (in->force_gf > s->peak_gf) {
+        s->peak_gf = in->force_gf;
+    }
+    if (s->contact) {
+        res->travel_mm = (float)((double)((int64_t)pos - s->contact_pos) * s->m.impact_dir / s->sc.impact_units_per_mm);
+    }
+    trace_analyze(s, p, res);
+    res->limit_hit = true;
+    res->limit_mm = (float)((double)((int64_t)pos - p->pos[AX_I]) * s->m.impact_dir / s->sc.impact_units_per_mm);
+    go(s, INSPECT_ST_RELEASE);
 }
 
 /* ---- Watches that run in every state ---- */
@@ -555,7 +743,14 @@ static bool force_watch(inspect_seq_t *s, const inspect_in_t *in)
         return true; /* the reading still has its offset */
     }
     if (pressing_state(s->st.state)) {
-        if (in->force_gf > cur_point(s)->press.limit_gf) {
+        const float limit = cur_point(s)->press.limit_gf;
+        if (in->force_gf <= 1.5f * limit) {
+            if (in->force_gf > limit && s->st.state != INSPECT_ST_RELEASE) {
+                test_limit(s, in); /* stop pressing, back off; backing off may start above the limit */
+            }
+            return true;
+        }
+        if (in->force_gf > limit) {
             fail(s, in, INSPECT_ERR_OVERLOAD, AX_I);
             return false;
         }
@@ -724,10 +919,59 @@ static void st_move_xa(inspect_seq_t *s, const inspect_in_t *in, bool to_load, u
     }
 }
 
+/* X or A, whichever is not within XA_EXACT_UNITS of the point; -1: both are */
+static int xa_off(const inspect_seq_t *s, const inspect_in_t *in)
+{
+    const inspect_point_t *p = cur_point(s);
+    for (int ax = AX_X; ax <= AX_A; ax++) {
+        if (dist(in->ax[ax].pos, p->pos[ax]) > XA_EXACT_UNITS) {
+            return ax;
+        }
+    }
+    return -1;
+}
+
+/* The settle time; in a cycle then X and A exactly on the point (see the top of inspect_seq.h). */
 static void st_xa_settle(inspect_seq_t *s, const inspect_in_t *in)
 {
-    (void)in;
-    if (since(s, s->t_state) < s->m.settle_ms) {
+    if (!s->entered) {
+        s->entered = true;
+        s->xa_phase = 0;
+        s->xa_tries = 0;
+        s->xa_sent = 0;
+    }
+    switch (s->xa_phase) {
+    case 0: /* the settle time */
+        if (since(s, s->t_state) < s->m.settle_ms) {
+            return;
+        }
+        if (s->st.run == INSPECT_RUN_CYCLE && xa_off(s, in) >= 0) {
+            s->xa_phase = 1;
+            s->t_state = s->now;
+            return;
+        }
+        break;
+    case 1: /* waiting for X and A to come within XA_EXACT_UNITS (they creep there after a move) */
+        if (xa_off(s, in) < 0) {
+            break;
+        }
+        if (since(s, s->t_state) < XA_EXACT_WAIT_MS) {
+            return;
+        }
+        if (s->xa_tries >= XA_EXACT_TRIES) {
+            fail(s, in, INSPECT_ERR_XA_OFF, xa_off(s, in));
+            return;
+        }
+        if (resend_xa(s, in)) {
+            s->xa_tries++;
+            s->xa_phase = 2;
+        }
+        return;
+    default: /* the move sent again: then the settle time again */
+        if (mv_poll_xa(s, in) == MV_DONE) {
+            s->xa_phase = 0;
+            s->t_state = s->now;
+        }
         return;
     }
     if (s->st.run == INSPECT_RUN_GOTO && !(s->st.point >= 0 && s->rq.standby)) {
@@ -771,106 +1015,86 @@ static void st_tare(inspect_seq_t *s, const inspect_in_t *in)
     }
     if (since(s, s->t_state) >= s->m.tare_ms) {
         s->st.press++;
-        s->press_on = false;
         go(s, INSPECT_ST_PRESS);
     }
 }
 
-/* Standby to End at measuring speed: in one move, or with press.stop from one check position to the
- * next. The contact is where the force first reaches contact_gf on the way; the limit force is
- * watched by force_watch(). */
+/* The press ends before the target of its move: at the stop force; from_contact also stroke_mm past the
+ * contact, or stroke_mm past Start with nothing touched. */
+static bool press_short(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p, inspect_result_t *res)
+{
+    const inspect_press_t *q = &p->press;
+    if (s->contact && q->stop_gf > 0.0f && in->force_gf >= q->stop_gf) {
+        res->stop_hit = true;
+        return true;
+    }
+    if (!q->from_contact) {
+        return false;
+    }
+    const int32_t lim = forward(s, s->contact ? s->contact_pos : p->pos[AX_I], mm_to_units(s, q->stroke_mm));
+    return !deeper(s, lim, in->ax[AX_I].pos);
+}
+
+/* Standby to End at measuring speed, in one move. The contact is where the force first reaches
+ * contact_gf on the way; the limit force is watched by force_watch(). The move is stopped short of its
+ * target by the options of the press (press_short): where Impact then stands is the End of this press. */
 static void st_press(inspect_seq_t *s, const inspect_in_t *in)
 {
     const inspect_point_t *p = cur_point(s);
+    const inspect_press_t *q = &p->press;
     inspect_result_t *res = &s->st.res[s->st.point];
     if (!xa_hold(s, in)) {
         return;
     }
-    if (!s->press_on) {
-        s->press_on = true;
-        s->leg = p->press.stop ? 0 : INSPECT_CHECKS;
-        s->contact = false;
-        s->peak_gf = in->force_gf;
-        s->ck_have = 0;
-        curve_begin(s, p);
-        trace_begin(s, in);
-    } else {
-        trace_feed(s, in);
-    }
     if (!s->entered) {
         s->entered = true;
-        const int32_t to = s->leg < INSPECT_CHECKS
-                               ? forward(s, p->pos[AX_I], mm_to_units(s, p->press.chk[s->leg].at_mm))
-                               : end_pos(s, p);
-        if (!mv_send(s, in, AX_I, to, mm_s_to_units(s, p->press.press_mm_s))) {
+        s->contact = false;
+        s->press_halt = false;
+        res->stop_hit = false;
+        s->peak_gf = in->force_gf;
+        press_begin(s, in, p);
+        curve_begin(s, in, p);
+        if (!mv_send(s, in, AX_I, end_pos(s, p), mm_s_to_units(s, q->press_mm_s))) {
             return;
         }
+    } else {
+        press_feed(s, in, WAY_IN);
     }
-    check_steps(s, in, p, 0.0);
-    curve_add(s, in, false);
     if (in->force_gf > s->peak_gf) {
         s->peak_gf = in->force_gf;
     }
-    if (!s->contact && in->force_gf >= p->press.contact_gf) {
+    if (!s->contact && in->force_gf >= q->contact_gf) {
         s->contact = true;
         s->contact_pos = in->ax[AX_I].pos;
         res->contact_pos = s->contact_pos;
         res->contact_mm =
             (float)((double)((int64_t)s->contact_pos - p->pos[AX_I]) * s->m.impact_dir / s->sc.impact_units_per_mm);
+        if (q->from_contact) {
+            zones_place(s, p, s->contact_pos);
+            curve_zones_expect(s, p, s->contact_pos, curve_ms(s, in->t_us),
+                               forward(s, s->contact_pos, mm_to_units(s, q->stroke_mm)));
+        }
     }
-    if (mv_poll(s, in, AX_I) != MV_DONE) {
+    if (!s->press_halt && press_short(s, in, p, res)) {
+        (void)s->port.stop(s->port.ctx, AX_I);
+        s->mv[AX_I].active = false;
+        s->press_halt = true;
+        s->t_halt = s->now;
+    }
+    if (s->press_halt) { /* the samples go on into the zones until Impact stands */
+        if (since(s, s->t_halt) < CMD_LATENCY_MS || in->ax[AX_I].busy) {
+            if (since(s, s->t_halt) > STOP_TIMEOUT_MS) {
+                fail(s, in, INSPECT_ERR_TIMEOUT, AX_I);
+            }
+            return;
+        }
+        zones_cut(s, p, in->ax[AX_I].pos);
+    } else if (mv_poll(s, in, AX_I) != MV_DONE) {
         return;
     }
-    if (s->leg < INSPECT_CHECKS) {
-        s->ck_sum = 0;
-        s->ck_n = 0;
-        go(s, INSPECT_ST_CHECK);
-        return;
-    }
-    check_steps(s, in, p, CHECK_TOL_MM);
     res->travel_mm = !s->contact ? 0.0f : (float)((double)((int64_t)in->ax[AX_I].pos - s->contact_pos) *
                                                   s->m.impact_dir / s->sc.impact_units_per_mm);
     go(s, INSPECT_ST_DWELL);
-}
-
-/* Standing at a check position: wait stop_ms, average the force, go on. The samples of the wait are
- * not part of the trace (they would fill it and bend the smoothing). */
-static void st_check(inspect_seq_t *s, const inspect_in_t *in)
-{
-    const inspect_point_t *p = cur_point(s);
-    if (!xa_hold(s, in)) {
-        return;
-    }
-    s->tr_t = in->t_us;
-    s->tr_pos = in->ax[AX_I].pos;
-    curve_add(s, in, false);
-    if (in->force_gf > s->peak_gf) {
-        s->peak_gf = in->force_gf;
-    }
-    if (!s->contact && in->force_gf >= p->press.contact_gf) { /* first seen while standing */
-        s->contact = true;
-        s->contact_pos = in->ax[AX_I].pos;
-        s->st.res[s->st.point].contact_pos = s->contact_pos;
-        s->st.res[s->st.point].contact_mm = (float)from_start_mm(s, p, s->contact_pos);
-    }
-    if (since(s, s->t_state) <= p->press.stop_ms) {
-        return;
-    }
-    if (in->n_samples > 0) {
-        for (int i = 0; i < in->n_samples; i++) {
-            s->ck_sum += in->samples[i].gf;
-        }
-        s->ck_n += in->n_samples;
-    } else if (s->ck_n == 0 || s->trace == NULL) {
-        s->ck_sum += in->force_gf; /* a load cell without a sample stream */
-        s->ck_n++;
-    }
-    if (since(s, s->t_state) < (uint32_t)p->press.stop_ms + INSPECT_STOP_READ_MS) {
-        return;
-    }
-    check_put(s, s->leg, (float)(s->ck_sum / s->ck_n), from_start_mm(s, p, in->ax[AX_I].pos));
-    s->leg++;
-    go(s, INSPECT_ST_PRESS);
 }
 
 static void st_dwell(inspect_seq_t *s, const inspect_in_t *in)
@@ -881,37 +1105,61 @@ static void st_dwell(inspect_seq_t *s, const inspect_in_t *in)
     if (!xa_hold(s, in)) {
         return;
     }
-    trace_feed(s, in);
-    curve_add(s, in, false);
+    press_feed(s, in, WAY_END);
+    inspect_curve_t *c = &s->curve[s->st.point];
+    if (isnan(c->at_end_ms)) {
+        c->at_end_ms = curve_ms(s, in->t_us);
+    }
     if (since(s, s->t_state) >= cur_point(s)->press.dwell_ms) {
-        trace_analyze(s, cur_point(s), &s->st.res[s->st.point]);
-        judge(s, cur_point(s), &s->st.res[s->st.point]);
-        go(s, INSPECT_ST_RELEASE);
+        go(s, INSPECT_ST_RELEASE); /* it sends the release, then analyses the trace */
     }
 }
 
-/* End back to standby at measuring speed; the next press of the point starts there. */
+/* End back to standby at measuring speed, the zones of the way back on the way; then the point is
+ * judged. The next press of the point starts there. */
 static void st_release(inspect_seq_t *s, const inspect_in_t *in)
 {
     const inspect_point_t *p = cur_point(s);
     if (!xa_hold(s, in)) {
         return;
     }
+    press_feed(s, in, s->entered ? WAY_BACK : WAY_END); /* not yet backing off: at End, or halting */
     if (!s->entered) {
+        if (s->halt_first) { /* Test, limit reached: Impact stands before it backs off */
+            if (since(s, s->t_state) < CMD_LATENCY_MS || in->ax[AX_I].busy) {
+                if (since(s, s->t_state) > STOP_TIMEOUT_MS) {
+                    fail(s, in, INSPECT_ERR_TIMEOUT, AX_I);
+                }
+                return;
+            }
+            s->halt_first = false;
+            zones_cut(s, p, in->ax[AX_I].pos);
+        }
         s->entered = true;
         if (!mv_send(s, in, AX_I, standby_pos(s, p), mm_s_to_units(s, p->press.press_mm_s))) {
             return;
         }
+        inspect_curve_t *c = &s->curve[s->st.point];
+        c->back_ms = curve_ms(s, in->t_us);
+        c->end_ms = c->back_ms + press_ms(p, gap_mm(s, in->ax[AX_I].pos, standby_pos(s, p)));
+        curve_zones_turn(s, p, in->ax[AX_I].pos, c->back_ms);
+        c->seq++;
+        if (s->trace_on) { /* not yet analysed (a press that reached the limit analysed it there) */
+            trace_analyze(s, p, &s->st.res[s->st.point]); /* after the move: the axis starts meanwhile */
+        }
     }
-    curve_add(s, in, true);
     if (mv_poll(s, in, AX_I) != MV_DONE) {
         return;
     }
     inspect_result_t *res = &s->st.res[s->st.point];
+    judge(s, p, res);
+    if (res->limit_hit) {
+        res->verdict = INSPECT_V_NG; /* the press stopped at the limit */
+    }
     res->peak_gf = s->peak_gf;
     res->presses = s->st.press;
     res->status = INSPECT_RES_DONE;
-    if (s->st.press < p->press.repeat) {
+    if (s->st.press < p->press.repeat && !res->limit_hit) {
         s->sent_tare = false;
         go(s, INSPECT_ST_TARE);
     } else {
@@ -974,6 +1222,10 @@ static void run_state(inspect_seq_t *s, const inspect_in_t *in)
         st_move_xa(s, in, true, s->st.run == INSPECT_RUN_CYCLE ? INSPECT_ST_UNFIX : INSPECT_ST_IDLE);
         break;
     case INSPECT_ST_CLAMP:
+        if (!s->m.use_clamp) {
+            go(s, INSPECT_ST_FIX); /* fix only; UNCLAMP does not wait for a clamp that is off */
+            break;
+        }
         st_fixture(s, &s->st.clamp, true, s->m.clamp_ms, INSPECT_ST_FIX);
         break;
     case INSPECT_ST_FIX:
@@ -1008,9 +1260,6 @@ static void run_state(inspect_seq_t *s, const inspect_in_t *in)
     case INSPECT_ST_PRESS:
         st_press(s, in);
         break;
-    case INSPECT_ST_CHECK:
-        st_check(s, in);
-        break;
     case INSPECT_ST_DWELL:
         st_dwell(s, in);
         break;
@@ -1019,7 +1268,11 @@ static void run_state(inspect_seq_t *s, const inspect_in_t *in)
         break;
     case INSPECT_ST_END_RETRACT:
         if (impact_rapid(s, in, s->m.safe_impact) == MV_DONE) {
-            go(s, INSPECT_ST_UNLOAD);
+            if (s->st.test) {
+                go(s, INSPECT_ST_UNFIX); /* X and A stay on the point; the watch is released */
+            } else {
+                go(s, INSPECT_ST_UNLOAD);
+            }
         }
         break;
     case INSPECT_ST_STOPPING:
@@ -1060,7 +1313,7 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
                                 const inspect_recipe_t *r, const inspect_scale_t *sc, const inspect_in_t *in,
                                 uint32_t now_ms)
 {
-    if (s->st.busy || s->st.state == INSPECT_ST_ERROR) {
+    if (s->st.busy || s->st.state == INSPECT_ST_ERROR || s->hand) { /* hand: the fixture is switching */
         return INSPECT_ERR_BUSY;
     }
     if (rq->run < INSPECT_RUN_HOME || rq->run > INSPECT_RUN_GOTO) {
@@ -1127,6 +1380,9 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
     s->pending_axis = -1;
     s->pending_axis_error = 0;
     s->st.run = rq->run;
+    s->st.test = rq->run == INSPECT_RUN_CYCLE && rq->point >= 0 && rq->test;
+    s->halt_first = false;
+    s->press_halt = false;
     s->st.error = INSPECT_ERR_NONE;
     s->st.err_axis = -1;
     s->st.axis_error = 0;
@@ -1136,7 +1392,10 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
     s->st.done = false;
     s->st.verdict = INSPECT_V_NONE;
     s->st.run_ms = 0;
-    if (rq->run == INSPECT_RUN_CYCLE) {
+    if (s->st.test) { /* the other points keep their results and curves */
+        memset(&s->st.res[rq->point], 0, sizeof(s->st.res[0]));
+        curve_clear(&s->curve[rq->point]);
+    } else if (rq->run == INSPECT_RUN_CYCLE) {
         memset(s->st.res, 0, sizeof(s->st.res));
         for (int i = 0; i < INSPECT_MAX_POINTS; i++) {
             curve_clear(&s->curve[i]);
@@ -1168,6 +1427,7 @@ void inspect_seq_emergency(inspect_seq_t *s, const inspect_in_t *in)
     s->pending_err = INSPECT_ERR_EMERGENCY;
     s->pending_axis = -1;
     s->pending_axis_error = 0;
+    s->pending_state = s->st.state;
     if (s->st.run == INSPECT_RUN_CYCLE && s->st.point >= 0) {
         s->st.res[s->st.point].status = INSPECT_RES_FAILED;
     }
@@ -1177,12 +1437,27 @@ void inspect_seq_emergency(inspect_seq_t *s, const inspect_in_t *in)
     go(s, INSPECT_ST_STOPPING);
 }
 
-bool inspect_seq_hold(inspect_seq_t *s, bool on)
+bool inspect_seq_hold(inspect_seq_t *s, bool on, const inspect_machine_t *m)
 {
     if (s->st.busy) {
         return false;
     }
-    s->st.clamp = s->st.fix = on;
+    if (!m->use_clamp) { /* fix only; a clamp left on from before goes off with the release */
+        s->st.fix = on;
+        if (!on) {
+            s->st.clamp = false;
+        }
+        s->hand = false;
+        return true;
+    }
+    /* Holding: clamp first. Releasing: fix first. No wait if the first already stood that way. */
+    bool *first = on ? &s->st.clamp : &s->st.fix;
+    s->hand_ms = *first == on ? 0 : on ? m->clamp_ms : m->fix_ms;
+    *first = on;
+    s->hand = true;
+    s->hand_on = on;
+    s->hand_t = s->now;
+    hand_step(s);
     return true;
 }
 
@@ -1206,6 +1481,7 @@ void inspect_seq_step(inspect_seq_t *s, const inspect_in_t *in, uint32_t now_ms)
 {
     s->now = now_ms;
     if (!s->st.busy) {
+        hand_step(s);
         return;
     }
     s->st.run_ms = since(s, s->t_run);
@@ -1255,7 +1531,6 @@ const char *inspect_state_text(uint8_t state)
         [INSPECT_ST_APPROACH] = "Impact to standby",
         [INSPECT_ST_TARE] = "Zeroing force",
         [INSPECT_ST_PRESS] = "Pressing",
-        [INSPECT_ST_CHECK] = "Reading the force",
         [INSPECT_ST_DWELL] = "Holding at End",
         [INSPECT_ST_RELEASE] = "Releasing",
         [INSPECT_ST_END_RETRACT] = "Impact to safe",
@@ -1276,7 +1551,7 @@ const char *inspect_err_text(uint8_t err)
         [INSPECT_ERR_AXIS_OFF] = "Servo is off",
         [INSPECT_ERR_AXIS_ERROR] = "Axis refused or aborted a command",
         [INSPECT_ERR_NOT_HOMED] = "Axis not homed",
-        [INSPECT_ERR_COMMAND] = "Axis command queue full",
+        [INSPECT_ERR_COMMAND] = "Axis command not taken",
         [INSPECT_ERR_TIMEOUT] = "Step timed out",
         [INSPECT_ERR_INTERRUPTED] = "Axis stopped away from its target",
         [INSPECT_ERR_RECIPE] = "Recipe or machine setup not valid",
@@ -1290,6 +1565,7 @@ const char *inspect_err_text(uint8_t err)
         [INSPECT_ERR_EMERGENCY] = "Emergency stop",
         [INSPECT_ERR_NO_CODE] = "Scan the QR code first",
         [INSPECT_ERR_NO_WATCH] = "No watch in the fixture",
+        [INSPECT_ERR_XA_OFF] = "X or A not exactly on the point",
     };
     return err < INSPECT_ERR_COUNT && t[err] ? t[err] : "?";
 }

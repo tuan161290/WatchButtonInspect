@@ -16,7 +16,7 @@
  *                       closed again: inspect_emergency(false), then Reset and ORG.
  *   WATCH               no cycle starts without a watch in the fixture (switchable, panel_cfg_t).
  *   OK / NG lamp        result of the last cycle, until the next run starts.
- *   START lamp          on while a cycle runs, blinking slowly when the machine is ready to start.
+ *   START lamp          on while a cycle runs, off otherwise (no "ready" blinking: user, 2026-12-06).
  *   STOP lamp           on while nothing runs, blinking fast on an error or the emergency stop.
  *   RESET lamp          blinking fast when an error waits for Reset (not while EMG STOP is open).
  *   BUZZER              OK: one short beep; NG: three beeps; error: beeps for 5 s or until RESET/STOP.

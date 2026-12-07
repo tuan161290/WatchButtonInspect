@@ -17,6 +17,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 #include "inspect_seq.h"
 
@@ -34,6 +35,12 @@ typedef struct {
     double pos, target, vel;
     int wait;        /* ticks left: enable, stop */
     bool enabling;
+    int miss;        /* the next miss_moves moves end this many units beside their target */
+    int miss_moves;
+    int creep_ms;    /* > 0: after such a miss, the axis creeps 1 unit towards the target every creep_ms
+                        (A on the machine, 2026-12-06) */
+    bool creeping;
+    int moves;       /* moves taken */
     /* queued command, taken on the next tick */
     bool q_valid[4];
     int q_code[4];
@@ -46,6 +53,8 @@ typedef struct {
     double surface;    /* Impact position of the button surface */
     double k_gf_mm;    /* stiffness */
     double click_mm;   /* > 0: at this depth the dome snaps, the force falls 40 % over 30 um, then rises at k/6 */
+    double bottom_mm;  /* > 0: at this depth the button bottoms out: k_hard gf/mm more from there (the case) */
+    double k_hard;
 } sim_button_t;
 
 static sim_axis_t g_ax[INSPECT_AX_COUNT];
@@ -69,6 +78,8 @@ static double g_noise_gf;        /* rms noise of the samples */
 static uint32_t g_rng = 12345;
 static double g_impact_max;      /* farthest Impact went in this scenario */
 static int g_home_order_bad;     /* X or A homing while Impact was not homed */
+static bool g_no_samples;        /* a load cell without a sample stream: only the filtered force */
+static double g_back_factor = 1; /* the button pushes back this much less while Impact backs off */
 
 static void check(bool ok, const char *what)
 {
@@ -114,14 +125,19 @@ static double raw_force(void)
     for (int i = 0; i < N_BUTTONS; i++) {
         const sim_button_t *b = &g_btn[i];
         if (b->present && fabs(g_ax[INSPECT_AX_X].pos - b->x) < 30 && fabs(g_ax[INSPECT_AX_A].pos - b->a) < 30) {
-            const double depth = (g_ax[INSPECT_AX_IMPACT].pos - b->surface) / UPM;
+            const sim_axis_t *im = &g_ax[INSPECT_AX_IMPACT];
+            const double depth = (im->pos - b->surface) / UPM;
             const double c = b->click_mm, w = 0.030;
+            const double k = im->job == JOB_MOVE && im->target < im->pos ? g_back_factor : 1.0;
             if (depth > 0 && (c <= 0 || depth < c)) {
-                f += depth * b->k_gf_mm;
+                f += k * depth * b->k_gf_mm;
             } else if (depth > 0 && depth < c + w) {
-                f += c * b->k_gf_mm * (1.0 - 0.4 * (depth - c) / w);
+                f += k * c * b->k_gf_mm * (1.0 - 0.4 * (depth - c) / w);
             } else if (depth > 0) {
-                f += 0.6 * c * b->k_gf_mm + (depth - c - w) * b->k_gf_mm / 6; /* softer after the click */
+                f += k * (0.6 * c * b->k_gf_mm + (depth - c - w) * b->k_gf_mm / 6); /* softer after the click */
+            }
+            if (b->bottom_mm > 0 && depth > b->bottom_mm) {
+                f += k * (depth - b->bottom_mm) * b->k_hard;
             }
         }
     }
@@ -165,6 +181,7 @@ static void axis_apply(sim_axis_t *a, int code, double pos, double vel)
         } else {
             a->error = 0;
             a->job = code == C_HOME ? JOB_HOME : JOB_MOVE;
+            a->moves += code == C_MOVE;
             a->target = code == C_HOME ? 0 : pos;
             a->vel = code == C_HOME ? 20000 : vel;
             if (code == C_HOME) {
@@ -207,6 +224,11 @@ static void sim_tick(void)
             const double step = a->vel / 1000.0;
             if (fabs(a->target - a->pos) <= step) {
                 a->pos = a->target;
+                if (a->job == JOB_MOVE && a->miss_moves > 0) {
+                    a->pos += a->miss;
+                    a->miss_moves--;
+                    a->creeping = a->creep_ms > 0;
+                }
                 if (a->job == JOB_HOME) {
                     a->homed = true;
                 }
@@ -216,6 +238,11 @@ static void sim_tick(void)
             }
         } else if (a->job == JOB_STOPPING && --a->wait <= 0) {
             a->job = JOB_IDLE;
+        }
+        if (a->job != JOB_IDLE || fabs(a->target - a->pos) < 1) {
+            a->creeping = false;
+        } else if (a->creeping && g_now % (uint32_t)a->creep_ms == 0) {
+            a->pos += a->target > a->pos ? 1 : -1;
         }
         if (i != INSPECT_AX_IMPACT && a->pos != before && g_ax[INSPECT_AX_IMPACT].homed &&
             fabs(g_ax[INSPECT_AX_IMPACT].pos - g_m.safe_impact) > g_sc.ax[INSPECT_AX_IMPACT].inpos) {
@@ -239,6 +266,56 @@ static void sim_tick(void)
     }
 }
 
+/* log_test (SEQ_LOG): the run log follows every step, with an axis layer status made from the fake
+ * axes; SEQ_LOG_PRINT=1 prints it at the end. */
+#ifdef SEQ_LOG
+#include "inspect_log.h"
+static ecat_axes_status_t g_axs;
+static const int g_idx[INSPECT_AX_COUNT] = {0, 1, 2};
+static int g_last_job[INSPECT_AX_COUNT];
+static uint32_t g_move_t0[INSPECT_AX_COUNT];
+
+static void log_step(const inspect_in_t *in)
+{
+    g_axs.in_op = true;
+    g_axs.bus_ok = g_bus_ok;
+    g_axs.n_axes = INSPECT_AX_COUNT;
+    for (int i = 0; i < INSPECT_AX_COUNT; i++) {
+        const sim_axis_t *f = &g_ax[i];
+        ecat_axis_status_t *a = &g_axs.axis[i];
+        snprintf(a->name, sizeof(a->name), "AX%d", i + 1);
+        a->available = f->present;
+        a->enabled = f->enabled;
+        a->homed = f->homed;
+        a->busy = f->job != JOB_IDLE;
+        a->job = f->job == JOB_MOVE ? ECAT_JOB_MOVING : f->job == JOB_STOPPING ? ECAT_JOB_STOPPING : ECAT_JOB_IDLE;
+        a->cia_state = f->enabled ? ECAT_CIA_OP_ENABLED : ECAT_CIA_SWITCH_ON_DISABLED;
+        a->position = (int32_t)lround(f->pos);
+        a->target = (int32_t)lround(f->target);
+        a->statusword = (uint16_t)(f->enabled ? (a->busy ? 0x0237 : 0x0637) : 0x0240);
+        a->error = f->error;
+        if (f->job == JOB_MOVE && g_last_job[i] != JOB_MOVE) {
+            a->move = (ecat_move_diag_t){.n = a->move.n + 1, .end = ECAT_MOVE_RUNNING, .from = a->position,
+                                         .target = a->target, .ack_us = 1000, .tr_low_us = 1000};
+            g_move_t0[i] = g_now;
+        } else if (f->job != JOB_MOVE && g_last_job[i] == JOB_MOVE) {
+            a->move.end = f->job == JOB_STOPPING ? ECAT_MOVE_HALTED : ECAT_MOVE_REACHED;
+            a->move.end_pos = a->position;
+            a->move.sw_end = a->statusword;
+            a->move.done_us = (g_now - g_move_t0[i]) * 1000u;
+        }
+        g_last_job[i] = f->job;
+    }
+    inspect_log_scale(INSPECT_AX_IMPACT, UPM, "mm");
+    inspect_log_scale(INSPECT_AX_X, UPM, "mm");
+    inspect_log_scale(INSPECT_AX_A, 1.0, "units");
+    inspect_log_step(&g_seq, in, &g_axs, g_idx, g_now);
+}
+#define LOG_STEP(in) log_step(in)
+#else
+#define LOG_STEP(in) ((void)0)
+#endif
+
 static void read_in(inspect_in_t *in)
 {
     memset(in, 0, sizeof(*in));
@@ -247,15 +324,15 @@ static void read_in(inspect_in_t *in)
         const sim_axis_t *a = &g_ax[i];
         in->ax[i] = (inspect_axis_in_t){
             .present = a->present, .enabled = a->enabled, .homed = a->homed, .busy = a->job != JOB_IDLE,
-            .fault = a->fault, .error = a->error, .pos = (int32_t)lround(a->pos),
+            .fault = a->fault, .error = a->error, .pos = (int32_t)lround(a->pos), .moves = (uint32_t)a->moves,
         };
     }
     in->force_ok = g_force_ok;
     in->force_gf = (float)(raw_force() - g_tare);
     in->t_us = g_now * 1000u;
     memcpy(g_smp_in, g_smp, sizeof(g_smp[0]) * (size_t)g_nsmp);
-    in->samples = g_smp_in;
-    in->n_samples = (uint16_t)g_nsmp;
+    in->samples = g_no_samples ? NULL : g_smp_in;
+    in->n_samples = g_no_samples ? 0 : (uint16_t)g_nsmp;
     g_nsmp = 0;
 }
 
@@ -268,6 +345,7 @@ static bool run(int max_ms, bool (*until)(void))
         if (t % STEP_MS == 0) {
             read_in(&in);
             inspect_seq_step(&g_seq, &in, g_now);
+            LOG_STEP(&in);
             if (!g_seq.st.busy || (until && until())) {
                 return true;
             }
@@ -284,6 +362,21 @@ static inspect_err_t start(uint8_t run_kind, int point, bool standby)
     g_xa_moved_unsafe = false;
     g_impact_max = g_ax[INSPECT_AX_IMPACT].pos;
     return inspect_seq_start(&g_seq, &rq, &g_m, &g_r, &g_sc, &in, g_now);
+}
+
+/* Let the sequence run `ms` while idle (run() returns as soon as nothing runs). Always true. */
+static bool idle(int ms)
+{
+    inspect_in_t in;
+    for (int t = 0; t < ms; t++) {
+        sim_tick();
+        if (t % STEP_MS == 0) {
+            read_in(&in);
+            inspect_seq_step(&g_seq, &in, g_now);
+            LOG_STEP(&in);
+        }
+    }
+    return true;
 }
 
 static void reset(void)
@@ -306,7 +399,6 @@ static bool at_load(void)
 }
 
 static bool in_press(void) { return g_seq.st.state == INSPECT_ST_PRESS; }
-static bool in_check2(void) { return g_seq.st.state == INSPECT_ST_CHECK && g_seq.leg == 1; }
 static bool in_move_xa(void) { return g_seq.st.state == INSPECT_ST_MOVE_XA; }
 static bool in_approach(void) { return g_seq.st.state == INSPECT_ST_APPROACH; }
 
@@ -318,7 +410,6 @@ static int add_button(int b)
     const int i = inspect_recipe_add(&g_r, -1, NULL, pos);
     if (i >= 0) {
         g_r.pt[i].press.stroke_mm = 0.5f;
-        g_r.pt[i].press.stop = 0;
     }
     return i;
 }
@@ -337,6 +428,7 @@ static void setup(void)
     inspect_seq_set_trace(&g_seq, g_trace, sizeof(g_trace) / sizeof(g_trace[0]));
 
     inspect_machine_defaults(&g_m);
+    g_m.use_clamp = 1;        /* clamp and fix: test_fixture also runs without the clamp */
     g_m.safe_impact = 2000;   /* 2 mm in front of home */
     g_m.load_pos[0] = 5000;
     g_m.load_pos[1] = 0;
@@ -408,20 +500,50 @@ static void test_recipe_edit(void)
     check(inspect_recipe_check(&r, &m, -1, &bad) == NULL, "one point with Start may run (limits not set)");
     r.pt[0].press.stroke_mm = 0;
     check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "a press distance of 0 is refused");
-    r.pt[0].press.stroke_mm = 0.3f;
-    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "a check position past the press distance is refused");
-    r.pt[0].press.stroke_mm = 0.4f;
-    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL, "a check position at End is fine");
-    r.pt[0].press.chk[1].at_mm = 0;
-    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "check positions that do not rise are refused");
-    r.pt[0].press.chk[1] = (inspect_check_t){.at_mm = 0.2f, .min_gf = 100, .max_gf = 90};
+    inspect_press_t *q = &r.pt[0].press;
+    q->stroke_mm = 0.4f;
+    bool b3 = true, b5 = true, b6 = false, b9 = false;
+    const float z3 = inspect_zone_mm(q, 2, &b3), z5 = inspect_zone_mm(q, 4, &b5);
+    const float z6 = inspect_zone_mm(q, 5, &b6), z9 = inspect_zone_mm(q, 8, &b9);
+    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL && q->n_zones == 9 && inspect_zones_in(q) == 5 &&
+              fabsf(z3 - 0.24f) < 1e-6f && !b3 && fabsf(z5 - 0.4f) < 1e-6f && !b5 && fabsf(z6 - 0.32f) < 1e-6f && b6 &&
+              fabsf(z9 - 0.08f) < 1e-6f && b9,
+          "9 zones by default; over 0.4 mm: 0.08 0.16 0.24 0.32 0.40 in, 0.32 0.24 0.16 0.08 back");
+    q->n_zones = 0;
+    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "0 zones are refused");
+    q->n_zones = 11;
+    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "more than 9 zones are refused");
+    q->n_zones = 4;
+    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "an even number of zones is refused");
+    q->n_zones = 9;
+    q->stroke_mm = 0.04f;
+    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "zones closer than 0.01 mm are refused");
+    inspect_press_set_zones(q, 7);
+    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL, "7 zones 0.01 mm apart are fine");
+    q->stroke_mm = 0.4f;
+    inspect_press_set_zones(q, 9);
+    q->zone[3] = (inspect_zone_t){.min_gf = 100, .max_gf = 90};
     check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "Max below Min is refused");
-    r.pt[0].press.chk[1].max_gf = r.pt[0].press.limit_gf;
+    q->zone[3].max_gf = q->limit_gf;
     check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "Max not below the limit force is refused");
-    r.pt[0].press.chk[1].max_gf = 200;
+    q->zone[3].max_gf = 200;
+    q->zone[8] = (inspect_zone_t){.min_gf = 0, .max_gf = 300};
     check(inspect_recipe_check(&r, &m, -1, &bad) == NULL && inspect_recipe_add(&r, -1, NULL, p0) == 1 &&
-          r.pt[1].press.chk[1].at_mm == 0.2f && !inspect_check_set(&r.pt[1].press.chk[1]) && inspect_recipe_remove(&r, 1),
-          "a new point copies the check positions, not the limits");
+          r.pt[1].press.n_zones == 9 && !inspect_zone_set(&r.pt[1].press.zone[3]) && inspect_recipe_remove(&r, 1),
+          "a new point copies the number of zones, not the limits");
+    inspect_press_set_zones(q, 5);
+    check(q->n_zones == 5 && inspect_zone_set(&q->zone[3]) && !inspect_zone_set(&q->zone[8]),
+          "fewer zones: the limits past them are cleared");
+    inspect_press_set_zones(q, 4);
+    const bool up = q->n_zones == 5;
+    inspect_press_set_zones(q, 0);
+    const bool low = q->n_zones == 1;
+    inspect_press_set_zones(q, 99);
+    const bool high = q->n_zones == 9;
+    q->n_zones = 10; /* a recipe stored before the zones became a hill */
+    inspect_recipe_sanitize(&r);
+    check(up && low && high && q->n_zones == 9, "an even number goes one up; kept within 1 to 9, also by sanitize");
+    inspect_press_set_zones(q, 9);
     r.pt[0].press.limit_gf = r.pt[0].press.contact_gf;
     check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "limit force not above the contact force is refused");
     r.pt[0].enabled = 0;
@@ -445,12 +567,45 @@ static void test_home(void)
     check(at_load(), "Impact at safe, X and A at the load position");
 }
 
+/* The force curve of point 0 at `ms` after the press started, on the way in (and at End) or back;
+ * NAN: nothing there */
+static float curve_at_ms(double ms, bool back)
+{
+    const inspect_curve_t *c = &g_seq.curve[0];
+    const int b = c->bin_ms > 0 ? (int)(ms / c->bin_ms) : -1;
+    if (b < 0 || b >= INSPECT_CURVE_BINS) {
+        return NAN;
+    }
+    return back ? c->release[b] : c->press[b];
+}
+
+/* Impact position in point 0's curve at `ms` after the press started, mm past Start; NAN: none */
+static float curve_pos_at_ms(double ms)
+{
+    const inspect_curve_t *c = &g_seq.curve[0];
+    const int b = c->bin_ms > 0 ? (int)(ms / c->bin_ms) : -1;
+    return b < 0 || b >= INSPECT_CURVE_BINS ? NAN : c->pos[b];
+}
+
+/* Bins of point 0's curve without a sample from `from` to `to` ms on one way */
+static int curve_gaps(double from, double to, bool back)
+{
+    const inspect_curve_t *c = &g_seq.curve[0];
+    int gaps = 0;
+    for (int b = (int)(from / c->bin_ms); b <= (int)(to / c->bin_ms) && b < INSPECT_CURVE_BINS; b++) {
+        gaps += isnan(back ? c->release[b] : c->press[b]);
+    }
+    return gaps;
+}
+
 static void test_cycle_two(void)
 {
     printf("Cycle, 2 points\n");
     g_tares = 0;
+    check(g_seq.st.tact_ms == 0, "no tact time before the first cycle");
     check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE, "cycle starts");
     check(run(60000, NULL) && g_seq.st.state == INSPECT_ST_IDLE && g_seq.st.done && g_seq.st.cycles == 1, "cycle ends");
+    check(g_seq.st.tact_ms > 0 && g_seq.st.tact_ms == g_seq.st.run_ms, "tact time: the duration of that cycle");
     bool ok = true;
     for (int i = 0; i < 2; i++) {
         const inspect_result_t *res = &g_seq.st.res[i];
@@ -462,17 +617,33 @@ static void test_cycle_two(void)
     check(ok, "both points: contact at Start, pressed to End (0.5 mm, 300 gf)");
     check(g_tares == 3, "force zeroed once at the start and once per press");
     {
+        /* From the standby 0.5 mm before Start at 0.5 mm/s: Start at 1.0 s, End (0.5 mm) at 2.0 s, back to
+           the standby at 4.0 s; bins of 1.25 x 4.0 s / 256 */
         const inspect_curve_t *c = &g_seq.curve[0];
-        const int last = INSPECT_CURVE_BINS - 1;
-        int filled = 0, back = 0;
+        float top = 0;
         for (int b = 0; b < INSPECT_CURVE_BINS; b++) {
-            filled += !isnan(c->press[b]);
-            back += !isnan(c->release[b]);
+            top = isnan(c->press[b]) ? top : fmaxf(top, c->press[b]);
         }
-        check(fabs(c->x0_mm + 0.5) < 0.001 && fabs(c->x1_mm - 0.5) < 0.001 && filled == INSPECT_CURVE_BINS &&
-              back == INSPECT_CURVE_BINS && fabs(c->press[last] - 300) < 3 && fabs(c->press[40]) < 1 &&
-              fabs(c->press[96] - 150) < 6 && c->release[0] < 1,
-              "curve: standby -0.5 mm to End +0.5 mm, 0 gf before Start, 150 gf half way, 300 gf at End");
+        printf("    curve: bin %.2f ms, End at %.0f ms, back at %.0f ms, end %.0f ms, top %.1f gf" "\n", (double)c->bin_ms,
+               (double)c->at_end_ms, (double)c->back_ms, (double)c->end_ms, (double)top);
+        check(fabs(c->bin_ms - 5000.0 / 256) < 0.01 && fabs(c->at_end_ms - 2000) < 30 &&
+                  c->back_ms >= c->at_end_ms && c->back_ms - c->at_end_ms < 10 && fabs(c->end_ms - 4000) < 40,
+              "curve against time: End at 2.0 s, back at once, back at the standby at 4.0 s");
+        check(curve_gaps(0, c->at_end_ms - 1, false) == 0 && curve_gaps(c->back_ms + c->bin_ms, c->end_ms - 1, true) == 0,
+              "every bin filled, in and back");
+        check(fabs(curve_at_ms(500, false)) < 1 && fabs(curve_at_ms(1500, false) - 150) < 6 &&
+                  fabs(curve_at_ms(2500, true) - 150) < 6 && fabs(top - 300) < 6 && fabs(curve_at_ms(3900, true)) < 1,
+              "0 gf before Start, 150 gf half way in and back, 300 gf at End, 0 gf at the end");
+        check(fabs(c->zone_ms[0] - 1000 - 1000.0 * 0.1 / 0.5) < 30 && fabs(c->zone_ms[4] - 2000) < 30 &&
+                  fabs(c->zone_ms[8] - 2000 - 1000.0 * 0.4 / 0.5) < 30,
+              "the zones at the times Impact passed them");
+        /* 0.5 mm/s from 0.5 mm before Start; a bin is 0.01 mm of travel */
+        printf("    position: %.3f %.3f %.3f %.3f %.3f mm" "\n", (double)curve_pos_at_ms(10), (double)curve_pos_at_ms(500),
+               (double)curve_pos_at_ms(1500), (double)curve_pos_at_ms(2005), (double)curve_pos_at_ms(2500));
+        check(fabs(curve_pos_at_ms(10) + 0.5) < 0.02 && fabs(curve_pos_at_ms(500) + 0.25) < 0.02 &&
+                  fabs(curve_pos_at_ms(1500) - 0.25) < 0.02 && fabs(curve_pos_at_ms(2005) - 0.5) < 0.02 &&
+                  fabs(curve_pos_at_ms(2500) - 0.25) < 0.02,
+              "the Impact position in the curve: -0.5 mm at the standby, Start at 1 s, End at 2 s, back");
     }
     check(!g_xa_moved_unsafe, "X and A never moved while Impact was away from safe");
     check(g_impact_max < point_limit(1), "Impact never went past End");
@@ -530,146 +701,389 @@ static void test_trace_click(void)
     /* contact 5 gf at 600 gf/mm: 8.3 um past the surface */
     check(res->status == INSPECT_RES_DONE && fabs(res->contact_mm - 0.0083) < 0.003, "contact within 3 um, noise or not");
     check(fabs(res->peak_gf - 150) < 3, "peak within 3 gf of the click force (150 gf)");
-    const inspect_curve_t *c = &g_seq.curve[0];
-    float before = 0, after = 1e9f;
-    for (int b = 0; b < INSPECT_CURVE_BINS; b++) {
-        const double x = c->x0_mm + (c->x1_mm - c->x0_mm) * b / (INSPECT_CURVE_BINS - 1);
-        if (fabs(x - 0.24) < 0.004) {
-            before = c->press[b];
-        }
-        if (fabs(x - 0.285) < 0.004) {
-            after = c->press[b];
-        }
-    }
-    check(before > 140 && after < 100, "the curve shows the drop of the click (from the trace)");
+    /* depth x mm is reached (x + 0.5) / 0.5 s after the press started */
+    const float before = curve_at_ms((0.235 + 0.5) / 0.5e-3, false), after = curve_at_ms((0.29 + 0.5) / 0.5e-3, false);
+    printf("    curve before the click %.1f gf, after %.1f gf" "\n", (double)before, (double)after);
+    check(before > 130 && after < 100, "the curve shows the drop of the click");
     g_btn[0].click_mm = 0;
     g_noise_gf = 0;
 }
 
-/* 600 gf/mm from Start: 0, 120 and 240 gf at 0, 0.2 and 0.4 mm. */
-static void limits(int i, float lo2, float hi2)
+/* 600 gf/mm from the taught Start: the force at zone z is 600 gf/mm x its position, times the release
+ * factor on the way back. At End only the last INSPECT_ZONE_WIN_MM of the way in counts (Impact does not
+ * go past End): there the average is half a window short. 9 zones over 0.4 mm: 48 96 144 192 237 in,
+ * 192 144 96 48 back. */
+static double zone_expect(int z, const inspect_press_t *q)
+{
+    bool back;
+    double mm = inspect_zone_mm(q, z, &back);
+    if (z == inspect_zones_in(q) - 1) {
+        mm -= 0.5 * fmin(INSPECT_ZONE_WIN_MM, 0.25 * inspect_zone_step_mm(q));
+    }
+    return 600.0 * mm * (back ? g_back_factor : 1.0);
+}
+
+/* Every zone of point i: the expected force +/- band */
+static void zone_limits(int i, double band)
 {
     inspect_press_t *q = &g_r.pt[i].press;
-    q->chk[0] = (inspect_check_t){.at_mm = 0.0f, .min_gf = 0, .max_gf = 10};
-    q->chk[1] = (inspect_check_t){.at_mm = 0.2f, .min_gf = 110, .max_gf = 130};
-    q->chk[2] = (inspect_check_t){.at_mm = 0.4f, .min_gf = lo2, .max_gf = hi2};
+    for (int z = 0; z < q->n_zones; z++) {
+        const double e = zone_expect(z, q);
+        q->zone[z] = (inspect_zone_t){.min_gf = (float)fmax(0.0, e - band), .max_gf = (float)(e + band)};
+    }
 }
 
-static bool forces_ok(const inspect_result_t *r, double tol)
+static bool zones_ok(const inspect_result_t *r, const inspect_press_t *q, double tol)
 {
-    return r->chk_have == 7 && fabs(r->chk_gf[0]) < tol && fabs(r->chk_gf[1] - 120) < tol && fabs(r->chk_gf[2] - 240) < tol;
+    if (r->n_zones != q->n_zones || r->zone_have != (1u << q->n_zones) - 1) {
+        return false;
+    }
+    for (int z = 0; z < q->n_zones; z++) {
+        if (fabs(r->zone_gf[z] - zone_expect(z, q)) > tol) {
+            return false;
+        }
+    }
+    return true;
 }
 
-static uint32_t g_t_check;
-static bool count_check(void)
+static void zones_print(const inspect_result_t *r)
 {
-    g_t_check += g_seq.st.state == INSPECT_ST_CHECK ? STEP_MS : 0;
-    return false;
+    printf("   ");
+    for (int z = 0; z < r->n_zones; z++) {
+        printf(" %.2f", (double)r->zone_gf[z]);
+    }
+    printf(" gf\n");
 }
 
-static void test_checks(void)
+static bool cycle(int point)
+{
+    return start(INSPECT_RUN_CYCLE, point, false) == INSPECT_ERR_NONE && run(200000, NULL) && g_seq.st.done;
+}
+
+static void test_zones(void)
 {
     const inspect_result_t *res = g_seq.st.res;
     const int n = g_r.n_points;
-    printf("Force at three positions, one move\n");
+    printf("Force at 9 zones over 0.4 mm, 5 in and 4 back (a hill), one move each way\n");
     for (int i = 0; i < n; i++) {
-        limits(i, 230, 250);
+        g_r.pt[i].press.stroke_mm = 0.4f;
+        inspect_press_set_zones(&g_r.pt[i].press, 9);
+        zone_limits(i, 10);
     }
     g_noise_gf = 0.5;
-    uint32_t ok = g_seq.st.n_ok;
-    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(120000, NULL) && g_seq.st.done, "cycle ends");
-    printf("    %.2f  %.2f  %.2f gf\n", (double)res[0].chk_gf[0], (double)res[0].chk_gf[1], (double)res[0].chk_gf[2]);
+    const uint32_t ok = g_seq.st.n_ok;
+    check(cycle(-1), "cycle ends");
+    zones_print(&res[0]);
     bool all = true;
     for (int i = 0; i < n; i++) {
-        all = all && forces_ok(&res[i], 1.5) && res[i].verdict == INSPECT_V_OK && res[i].chk_bad == 0;
+        all = all && zones_ok(&res[i], &g_r.pt[i].press, 1.0) && res[i].verdict == INSPECT_V_OK && res[i].zone_bad == 0;
     }
-    check(all, "0, 120 and 240 gf within 1.5 gf at every point, all OK");
+    check(all, "48 96 144 192 237 in, 192 144 96 48 back, within 1 gf at every point, all OK");
     check(g_seq.st.verdict == INSPECT_V_OK && g_seq.st.n_ok == ok + 1, "cycle OK and counted");
+    double deepest = 0;
+    for (int i = 0; i < n; i++) {
+        deepest = fmax(deepest, point_limit(i));
+    }
+    check(!g_xa_moved_unsafe && g_impact_max < deepest && at_load(), "interlock kept, pressed only to End");
 
-    printf("One position out of range\n");
-    limits(1, 250, 260);
-    uint32_t ng = g_seq.st.n_ng;
-    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(120000, NULL) && g_seq.st.done, "cycle ends");
-    check(res[1].verdict == INSPECT_V_NG && res[1].chk_bad == 4 && res[0].verdict == INSPECT_V_OK,
-          "point 2 NG at position 3 (below Min), point 1 OK");
+    printf("The button pushes back 30 %% less while Impact backs off\n");
+    g_back_factor = 0.7;
+    check(cycle(0), "cycle ends");
+    zones_print(&res[0]);
+    check(res[0].verdict == INSPECT_V_NG && res[0].zone_bad == 0x1E0 && fabs(res[0].zone_gf[5] - 134.4) < 1 &&
+              fabs(res[0].zone_gf[3] - 192) < 1,
+          "the zones on the way back are measured on the way back: 134 gf at zone 6 against 192 gf at zone 4, "
+          "NG in 6-9");
+    zone_limits(0, 10);
+    check(cycle(0) && zones_ok(&res[0], &g_r.pt[0].press, 1.0) && res[0].verdict == INSPECT_V_OK,
+          "with limits for that: OK");
+    g_back_factor = 1;
+    zone_limits(0, 10);
+
+    printf("One zone out of range\n");
+    inspect_press_t *q1 = &g_r.pt[1].press;
+    q1->zone[6] = (inspect_zone_t){.min_gf = 170, .max_gf = 200}; /* 144 gf there (0.24 mm back) */
+    const uint32_t ng = g_seq.st.n_ng;
+    check(cycle(-1), "cycle ends");
+    check(res[1].verdict == INSPECT_V_NG && res[1].zone_bad == 1u << 6 && res[0].verdict == INSPECT_V_OK,
+          "point 2 NG in zone 7 (below Min), point 1 OK");
     check(res[n - 1].verdict == INSPECT_V_OK && g_seq.st.verdict == INSPECT_V_NG && g_seq.st.n_ng == ng + 1,
           "the points after it were still measured, cycle NG");
-    limits(1, 200, 235);
-    check(start(INSPECT_RUN_CYCLE, 1, false) == INSPECT_ERR_NONE && run(60000, NULL) && res[1].chk_bad == 4 &&
-          g_seq.st.n_ng == ng + 1, "above Max: NG too; a point run alone is not counted");
-    limits(1, 0, 250);
-    check(start(INSPECT_RUN_CYCLE, 1, false) == INSPECT_ERR_NONE && run(60000, NULL) && res[1].verdict == INSPECT_V_OK,
-          "Min 0 is no lower limit");
-    limits(1, 0, 0);
-    check(start(INSPECT_RUN_CYCLE, 1, false) == INSPECT_ERR_NONE && run(60000, NULL) && res[1].verdict == INSPECT_V_MEASURED &&
-          g_seq.st.verdict == INSPECT_V_MEASURED && forces_ok(&res[1], 1.5), "limits not set: measured, not judged OK");
-    limits(1, 230, 250);
+    q1->zone[6] = (inspect_zone_t){.min_gf = 100, .max_gf = 130};
+    check(cycle(1) && res[1].zone_bad == 1u << 6 && g_seq.st.n_ng == ng + 1,
+          "above Max: NG too; a point run alone is not counted");
+    q1->zone[6] = (inspect_zone_t){.min_gf = 0, .max_gf = 170};
+    check(cycle(1) && res[1].verdict == INSPECT_V_OK, "Min 0 is no lower limit");
+    for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
+        q1->zone[z] = (inspect_zone_t){0};
+    }
+    check(cycle(1) && res[1].verdict == INSPECT_V_MEASURED && g_seq.st.verdict == INSPECT_V_MEASURED &&
+          zones_ok(&res[1], q1, 1.0) && res[1].zone_bad == 0, "limits not set (0 0): measured, not judged OK");
+    q1->zone[6] = (inspect_zone_t){.min_gf = 134, .max_gf = 154};
+    check(cycle(1) && res[1].verdict == INSPECT_V_MEASURED, "one zone set and in range, the others not: measured");
+    zone_limits(1, 10);
 
-    printf("The positions count from the taught Start, not from the contact\n");
+    printf("The zones count from the taught Start, not from the contact\n");
     g_btn[0].surface += 100;
-    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
-          fabs(res[0].chk_gf[1] - 60) < 1.5 && fabs(res[0].chk_gf[2] - 180) < 1.5 && res[0].chk_bad == 6,
-          "watch 0.1 mm deeper: 60 gf less at 0.2 and 0.4 mm, NG");
+    check(cycle(0), "cycle ends");
+    zones_print(&res[0]);
+    check(fabs(res[0].zone_gf[0]) < 1 && fabs(res[0].zone_gf[1] - 36) < 1 && fabs(res[0].zone_gf[5] - 132) < 1 &&
+              fabs(res[0].zone_gf[8]) < 1 && res[0].zone_bad == 0x1FF && res[0].verdict == INSPECT_V_NG,
+          "watch 0.1 mm deeper: 0 gf at 0.08 mm both ways, 60 gf less from 0.16 mm on, NG");
     g_btn[0].surface -= 100;
 
-    printf("Stop at each position\n");
-    for (int i = 0; i < n; i++) {
-        g_r.pt[i].press.stop = 1;
-        g_r.pt[i].press.stop_ms = 200;
-    }
-    g_t_check = 0;
-    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, count_check) && g_seq.st.done &&
-          forces_ok(&res[0], 1.0) && res[0].verdict == INSPECT_V_OK, "0, 120 and 240 gf within 1 gf, OK");
-    check(g_t_check >= 3 * 220 && g_t_check < 3 * 235, "stood 200 ms + 20 ms reading three times");
-    check(fabs(res[0].chk_mm[2] - 0.4) < 0.002 && fabs(res[0].peak_gf - 300) < 3 && fabs(res[0].travel_mm - 0.492) < 0.004 &&
-          g_impact_max < point_limit(0) && g_impact_max > point_limit(0) - 3, "then pressed on to End (300 gf)");
-    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(200000, NULL) && g_seq.st.done &&
-          g_seq.st.verdict == INSPECT_V_OK && !g_xa_moved_unsafe && at_load(), "whole cycle with stops OK");
-    g_r.pt[0].press.stroke_mm = 0.4f;
-    g_r.pt[0].press.stop_ms = 0;
-    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
-          forces_ok(&res[0], 1.0), "last position at End, no delay");
-    g_r.pt[0].press.stop = 0;
-    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
-          forces_ok(&res[0], 2.0), "the same in one move");
+    printf("Number of zones\n");
+    inspect_press_t *q0 = &g_r.pt[0].press;
+    inspect_press_set_zones(q0, 5);
+    zone_limits(0, 10);
+    check(cycle(0) && zones_ok(&res[0], q0, 1.0) && res[0].zone_have == 0x1F && res[0].verdict == INSPECT_V_OK,
+          "5 zones: 80 160 237 in, 160 80 back, OK");
+    inspect_press_set_zones(q0, 1);
+    zone_limits(0, 10);
+    check(cycle(0) && zones_ok(&res[0], q0, 1.0) && res[0].verdict == INSPECT_V_OK, "1 zone: the force at End");
+    inspect_press_set_zones(q0, 9);
+    zone_limits(0, 10);
+
+    printf("Dwell at End, two presses\n");
+    q0->dwell_ms = 300;
+    q0->repeat = 2;
+    check(cycle(0) && res[0].presses == 2 && zones_ok(&res[0], q0, 1.0) && res[0].verdict == INSPECT_V_OK,
+          "standing at End adds nothing to the zone there");
+    q0->dwell_ms = 0;
+    q0->repeat = 1;
+
+    printf("Standby on Start itself (approach 0)\n");
     const float approach = g_m.approach_mm;
     g_m.approach_mm = 0;
-    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
-          forces_ok(&res[0], 2.0), "standby on Start itself (approach 0)");
-    g_r.pt[0].press.stop = 1;
-    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
-          forces_ok(&res[0], 1.0), "and with stops");
+    check(cycle(0) && zones_ok(&res[0], q0, 1.0) && res[0].verdict == INSPECT_V_OK &&
+              fabs(g_seq.curve[0].at_end_ms - 1000.0 * q0->stroke_mm / q0->press_mm_s) < 30,
+          "the zones all the same; the curve starts at the standby (Start)");
     g_m.approach_mm = approach;
 
-    printf("Force limit and stop while standing at a position\n");
-    g_r.pt[0].press.stop_ms = 1000;
-    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_check2), "standing at position 2");
-    const double off = g_force_offset;
-    g_force_offset += 600;
-    check(run(60000, NULL) && g_seq.st.error == INSPECT_ERR_OVERLOAD, "overload seen while standing");
-    g_force_offset = off;
-    reset();
-    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_check2), "standing again");
-    inspect_seq_stop(&g_seq);
-    check(run(60000, NULL) && g_seq.st.error == INSPECT_ERR_NONE && !g_seq.st.done && g_seq.st.verdict == INSPECT_V_NONE &&
-          impact_at(g_m.safe_impact), "stopped by the operator: no verdict, Impact at safe");
-
-    printf("No sample stream: the filtered force is used\n");
+    printf("No trace buffer, then no sample stream\n");
     inspect_seq_set_trace(&g_seq, NULL, 0);
-    g_r.pt[0].press.stop = 0;
-    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
-          forces_ok(&res[0], 2.0), "three forces without a trace");
+    check(cycle(0) && zones_ok(&res[0], q0, 1.0), "zones from the samples, without the trace buffer");
     inspect_seq_set_trace(&g_seq, g_trace, sizeof(g_trace) / sizeof(g_trace[0]));
+    g_no_samples = true;
+    check(cycle(0) && zones_ok(&res[0], q0, 2.0), "zones from the filtered force of each step");
+    zones_print(&res[0]);
+    g_no_samples = false;
 
     g_noise_gf = 0;
     for (int i = 0; i < n; i++) {
         inspect_press_t *q = &g_r.pt[i].press;
         q->stroke_mm = 0.5f;
-        q->stop = 0;
-        for (int k = 0; k < INSPECT_CHECKS; k++) {
-            q->chk[k].min_gf = q->chk[k].max_gf = 0;
+        inspect_press_set_zones(q, 9);
+        for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
+            q->zone[z] = (inspect_zone_t){0};
         }
     }
+}
+
+/* X or A stops a few units beside the point (user, 2026-12-06: A stood 3 units short through a press) */
+/* The options of a press (2026-12-07): the force of a button that bottoms out ranged from 500 to 1800 gf
+ * between watches on the machine, as their buttons sat higher or lower. */
+static void test_stop_force(void)
+{
+    const inspect_result_t *res = g_seq.st.res;
+    inspect_press_t *q = &g_r.pt[0].press;
+    const inspect_point_t keep_p = g_r.pt[0];
+    const sim_button_t keep_b = g_btn[0];
+    const double start = g_r.pt[0].pos[INSPECT_AX_IMPACT];
+    g_noise_gf = 0;
+    q->stroke_mm = 0.5f;
+    q->limit_gf = 2500;
+    inspect_press_set_zones(q, 9);
+    for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
+        q->zone[z] = (inspect_zone_t){0};
+    }
+    g_btn[0].bottom_mm = 0.2;
+    g_btn[0].k_hard = 5000;
+
+    printf("A button that bottoms out 0.2 mm in (5000 gf/mm more from there), pressed 0.5 mm past Start\n");
+    check(cycle(0) && fabs(res[0].peak_gf - 1800) < 15 && !res[0].stop_hit && res[0].zone_have == 0x1FF,
+          "to End: 1800 gf, every zone measured");
+
+    printf("Stop force 300 gf\n");
+    q->stop_gf = 300;
+    check(cycle(0), "cycle ends");
+    printf("    contact %+.4f mm, travel %.4f mm, peak %.1f gf, deepest %+.4f mm, zones measured 0x%03X\n",
+           (double)res[0].contact_mm, (double)res[0].travel_mm, (double)res[0].peak_gf, (g_impact_max - start) / UPM,
+           res[0].zone_have);
+    check(res[0].stop_hit && res[0].peak_gf >= 300 && res[0].peak_gf < 315 &&
+              fabs(res[0].contact_mm + res[0].travel_mm - 0.232) < 0.003 && (g_impact_max - start) / UPM < 0.240,
+          "the press ended at 300 gf, 0.232 mm past Start (600 + 5000 gf/mm past 0.2), and went no deeper");
+    check(res[0].zone_have == 0x183 && res[0].zone_bad == 0 && res[0].verdict == INSPECT_V_MEASURED,
+          "zones at 0.1 and 0.2 mm measured in and back, the deeper ones not");
+    check(isnan(g_seq.curve[0].zone_ms[2]) && isnan(g_seq.curve[0].zone_ms[6]) && !isnan(g_seq.curve[0].zone_ms[7]) &&
+              !isnan(g_seq.curve[0].zone_ms[1]),
+          "the curve has no time for the zones never passed");
+    q->zone[2] = (inspect_zone_t){.min_gf = 0, .max_gf = 400};
+    check(cycle(0) && res[0].verdict == INSPECT_V_NG && res[0].zone_bad == 1u << 2,
+          "a zone with limits that the press did not come to: NG");
+    q->zone[2] = (inspect_zone_t){0};
+
+    printf("Zones from the contact, 0.15 mm: the button sticking out 0.1 mm, then sitting 0.05 mm low\n");
+    q->stop_gf = 0;
+    q->from_contact = 1;
+    q->stroke_mm = 0.15f;
+    g_btn[0].bottom_mm = 0;
+    double zg[2][INSPECT_ZONES_N_MAX] = {{0}};
+    const double off[2] = {-0.1, 0.05}, c0 = 5.0 / 600.0; /* the contact force 5 gf is 8 um in */
+    bool ran = true, where = true;
+    for (int k = 0; k < 2; k++) {
+        g_btn[0].surface = start + off[k] * UPM;
+        ran = cycle(0) && ran;
+        printf("    contact %+.4f mm, travel %.4f mm, deepest %+.4f mm;", (double)res[0].contact_mm,
+               (double)res[0].travel_mm, (g_impact_max - start) / UPM);
+        zones_print(&res[0]);
+        for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
+            zg[k][z] = res[0].zone_gf[z];
+        }
+        where = where && fabs(res[0].contact_mm - (off[k] + c0)) < 0.003 && fabs(res[0].travel_mm - 0.15) < 0.004 &&
+                fabs((g_impact_max - start) / UPM - (off[k] + c0 + 0.15)) < 0.004 && res[0].zone_have == 0x1FF &&
+                res[0].verdict == INSPECT_V_MEASURED;
+    }
+    bool same = fabs(zg[0][0] - (5.0 + 18.0)) < 2.0;
+    for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
+        same = same && fabs(zg[0][z] - zg[1][z]) < 1.5;
+    }
+    check(ran && where, "each pressed 0.15 mm past its own contact, every zone measured");
+    check(same, "the zones measure the same forces on both (23 gf 0.03 mm past the contact)");
+
+    printf("Zones from the contact, nothing to touch within 0.15 mm past Start\n");
+    g_btn[0].surface = start + 0.4 * UPM;
+    check(cycle(0) && res[0].no_contact && res[0].verdict == INSPECT_V_NG && res[0].zone_have == 0 &&
+              (g_impact_max - start) / UPM < 0.155,
+          "not touched: NG, and Impact went no further than 0.15 mm past Start");
+
+    printf("Zones from the contact and stop force 200 gf: sticking out 0.1 mm, bottoms out 0.05 mm in\n");
+    g_btn[0].surface = start - 0.1 * UPM;
+    g_btn[0].bottom_mm = 0.05;
+    q->stop_gf = 200;
+    q->stroke_mm = 0.3f;
+    check(cycle(0) && res[0].stop_hit && res[0].peak_gf < 215 &&
+              fabs(res[0].contact_mm + res[0].travel_mm - (-0.1 + 0.080)) < 0.003,
+          "stopped at 200 gf, 0.080 mm into the button");
+
+    printf("Checks of the options\n");
+    q->stop_gf = 4;
+    check(inspect_recipe_check(&g_r, &g_m, 0, NULL) != NULL, "a stop force not above the contact force is refused");
+    q->stop_gf = q->limit_gf;
+    check(inspect_recipe_check(&g_r, &g_m, 0, NULL) != NULL, "a stop force not below the limit is refused");
+    q->stop_gf = 0;
+    check(inspect_recipe_check(&g_r, &g_m, 0, NULL) == NULL, "0: off");
+    static inspect_recipe_t r;
+    r = g_r;
+    r.pt[0].press.stop_gf = NAN;
+    r.pt[0].press.from_contact = 7;
+    r.pt[0].press.reserved[1] = 9;
+    inspect_recipe_sanitize(&r);
+    check(r.pt[0].press.stop_gf == 0 && r.pt[0].press.from_contact == 1 && r.pt[0].press.reserved[1] == 0,
+          "sanitized: NaN stop force off, from_contact 0 or 1");
+    check(offsetof(inspect_press_t, stop_gf) == offsetof(inspect_press_t, zone) + 9 * sizeof(inspect_zone_t),
+          "the options lie where recipe version 5 kept its unused 10th zone");
+
+    g_r.pt[0] = keep_p;
+    g_btn[0] = keep_b;
+}
+
+static void test_xa_exact(void)
+{
+    sim_axis_t *a = &g_ax[INSPECT_AX_A];
+    const int32_t want = g_r.pt[0].pos[INSPECT_AX_A];
+    printf("A stops 3 units short of the point\n");
+    a->miss = -3;
+    a->miss_moves = 1;
+    int moves = a->moves;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_approach) && in_approach() &&
+              fabs(a->pos - want) <= 1 && a->moves == moves + 2,
+          "A is sent to the point once more; Impact leaves safe only when A is on it");
+    check(run(60000, NULL) && g_seq.st.done && g_seq.st.res[0].status == INSPECT_RES_DONE, "the cycle ends");
+
+    printf("A stays off\n");
+    a->miss = 3;
+    a->miss_moves = 3; /* the move to the point and both moves sent again (XA_EXACT_TRIES) */
+    moves = a->moves;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) &&
+              g_seq.st.state == INSPECT_ST_ERROR && g_seq.st.error == INSPECT_ERR_XA_OFF &&
+              g_seq.st.err_axis == INSPECT_AX_A && a->moves == moves + 3,
+          "still off after it was sent twice more: error 'not exactly on the point', about A");
+    check(g_impact_max <= g_m.safe_impact + 1 && impact_at(g_m.safe_impact), "Impact never left safe");
+    reset();
+
+    /* Machine, 2026-12-06: after P1, X stood 2 units short and A 1; both were sent again, and the
+     * move put A 8 units short; it crept back only to 3 and the cycle stopped. */
+    printf("X 2 units off, A 1 unit off\n");
+    sim_axis_t *x = &g_ax[INSPECT_AX_X];
+    x->miss = -2;
+    x->miss_moves = 1;
+    a->miss = -1;
+    a->miss_moves = 1;
+    moves = a->moves;
+    int x_moves = x->moves;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_approach) && in_approach() &&
+              x->moves == x_moves + 2 && a->moves == moves + 1,
+          "only X is sent to the point again; A, on it, is left alone");
+    check(run(60000, NULL) && g_seq.st.done && g_seq.st.res[0].status == INSPECT_RES_DONE, "the cycle ends");
+
+    printf("A ends 6 units short and creeps onto the point, 1 unit every 100 ms\n");
+    a->miss = -6;
+    a->miss_moves = 1;
+    a->creep_ms = 100;
+    moves = a->moves;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_approach) && in_approach() &&
+              fabs(a->pos - want) <= 1 && a->moves == moves + 1,
+          "the sequence waits for it: no second move");
+    check(run(60000, NULL) && g_seq.st.done && g_seq.st.res[0].status == INSPECT_RES_DONE, "the cycle ends");
+    a->creep_ms = 0;
+
+    printf("A 1 unit off is close enough\n");
+    a->miss = 1;
+    a->miss_moves = 1;
+    moves = a->moves;
+    check(cycle(0) && a->moves == moves + 2 && a->miss_moves == 0, "no second move (to the point and back to load)");
+
+    printf("A dry run does not wait for it\n");
+    a->miss = -3;
+    a->miss_moves = 1;
+    check(start(INSPECT_RUN_DRY, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done, "dry run ends");
+    a->miss_moves = 0;
+}
+
+static bool in_release(void) { return g_seq.st.state == INSPECT_ST_RELEASE; }
+
+/* The step that ends the press ran 63 ms on the machine (2026-12-06: the trace analysis in double,
+ * which the chip emulates): the next step looked before the axis layer had taken the release move,
+ * saw Impact standing at End and stopped with "Axis stopped away from its target". */
+static void test_slow_step(void)
+{
+    sim_axis_t *im = &g_ax[INSPECT_AX_IMPACT];
+    inspect_in_t in;
+    printf("The step that sends the release takes 63 ms\n");
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_release) && in_release(), "releasing");
+    check(im->q_valid[0] && im->q_code[0] == C_MOVE && !g_seq.trace_on,
+          "the step that ends the press sends the release move and analyses the trace");
+#ifdef SEQ_LOG
+    inspect_log_timing(g_now, 63000, 0); /* what inspect_task writes after such a step */
+#endif
+    g_now += 63; /* the axis layer has not run since the move was queued */
+    read_in(&in);
+    inspect_seq_step(&g_seq, &in, g_now);
+    LOG_STEP(&in);
+    check(in_release() && g_seq.st.error == INSPECT_ERR_NONE, "the next step waits until the axis has taken the move");
+    check(run(60000, NULL) && g_seq.st.done && g_seq.st.error == INSPECT_ERR_NONE &&
+              g_seq.st.res[0].status == INSPECT_RES_DONE && at_load(),
+          "the cycle ends normally");
+
+    printf("The axis layer never takes the release move\n");
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_release) && in_release(), "releasing");
+    memset(im->q_valid, 0, sizeof(im->q_valid)); /* the command is lost */
+    check(run(60000, NULL) && g_seq.st.state == INSPECT_ST_ERROR && g_seq.st.error == INSPECT_ERR_COMMAND &&
+              g_seq.st.err_axis == INSPECT_AX_IMPACT,
+          "error 'axis command not taken', about Impact");
+    check(impact_at(g_m.safe_impact), "Impact went back to safe");
+    reset();
 }
 
 static void test_no_part(void)
@@ -810,6 +1224,7 @@ static void test_dry_and_goto(void)
 }
 
 static bool in_first_tare(void) { return g_seq.st.state == INSPECT_ST_FIRST_TARE; }
+static bool fix_off(void) { return !g_seq.st.fix; }
 static bool fix_changed(void)
 {
     static bool was;
@@ -818,10 +1233,87 @@ static bool fix_changed(void)
     return c;
 }
 
+static inspect_err_t start_test(int point)
+{
+    inspect_in_t in;
+    read_in(&in);
+    const inspect_request_t rq = {.run = INSPECT_RUN_CYCLE, .point = (int8_t)point, .test = true};
+    g_xa_moved_unsafe = false;
+    g_impact_max = g_ax[INSPECT_AX_IMPACT].pos;
+    return inspect_seq_start(&g_seq, &rq, &g_m, &g_r, &g_sc, &in, g_now);
+}
+
+static void test_test_point(void)
+{
+    printf("Test of one point (Main page)\n");
+    const uint32_t cycles = g_seq.st.cycles;
+    const uint32_t tact = g_seq.st.tact_ms;
+    g_seq.st.res[0].status = INSPECT_RES_DONE; /* a result of point 1 from before */
+    g_seq.st.res[0].peak_gf = 123.0f;
+    check(start_test(1) == INSPECT_ERR_NONE && g_seq.st.test, "test of point 2 starts");
+    check(run(60000, in_first_tare) && g_seq.st.fix && run(60000, fix_off) && g_seq.st.busy &&
+              impact_at(g_m.safe_impact),
+          "the watch is released only once Impact is back at safe");
+    check(run(60000, NULL) && g_seq.st.done && g_seq.st.state == INSPECT_ST_IDLE, "it ends without an error");
+    const inspect_result_t *r = &g_seq.st.res[1];
+    check(r->status == INSPECT_RES_DONE && !r->no_contact && !r->limit_hit && fabs(r->contact_mm - 0.008) < 0.01,
+          "point 2 measured, contact on Start");
+    check(impact_at(g_m.safe_impact) && fabs(g_ax[0].pos - g_r.pt[1].pos[0]) < 1 &&
+              fabs(g_ax[1].pos - g_r.pt[1].pos[1]) < 1 && !g_xa_moved_unsafe,
+          "Impact back at safe, X and A stay on point 2");
+    check(!g_seq.st.fix && !g_seq.st.clamp, "then the watch is released: fix off, clamp off");
+    check(g_seq.st.res[0].status == INSPECT_RES_DONE && g_seq.st.res[0].peak_gf == 123.0f && g_seq.st.cycles == cycles,
+          "point 1 keeps its result; a test is not counted");
+    check(tact > 0 && g_seq.st.tact_ms == tact, "the tact time stays that of the last cycle");
+
+    /* Start taught too deep: the limit is reached on the way to End */
+    const inspect_press_t keep = g_r.pt[1].press;
+    memset(g_r.pt[1].press.zone, 0, sizeof(g_r.pt[1].press.zone));
+    g_r.pt[1].press.limit_gf = 90.0f; /* 0.15 mm into the button at 600 gf/mm */
+    check(start_test(1) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done && g_seq.st.state == INSPECT_ST_IDLE &&
+              g_seq.st.error == INSPECT_ERR_NONE,
+          "limit reached in a test: no error");
+    check(r->limit_hit && r->verdict == INSPECT_V_NG && fabs(r->limit_mm - 0.15) < 0.03 && r->peak_gf >= 90.0f &&
+              r->peak_gf < 105.0f,
+          "the press stopped at the limit, about 0.15 mm past Start (NG)");
+    check(g_impact_max < g_r.pt[1].pos[INSPECT_AX_IMPACT] + 0.2 * UPM, "Impact did not go on to End");
+    check(r->zone_have == ((1u << 0) | (1u << 8)) && fabs(r->zone_gf[0] - 60) < 2 && fabs(r->zone_gf[8] - 60) < 2,
+          "zones only where Impact came: 0.1 mm in and back (60 gf), not the others");
+    check(impact_at(g_m.safe_impact) && !g_seq.st.fix && r->presses == 1, "backed off to safe, watch released, no second press");
+    /* The same in a cycle, on the first point: NG, and the cycle goes on (user, 2026-12-07) */
+    const inspect_press_t keep0 = g_r.pt[0].press;
+    const inspect_press_t lim1 = g_r.pt[1].press;
+    g_r.pt[1].press = keep;
+    g_r.pt[0].press = lim1;
+    const inspect_result_t *r0 = &g_seq.st.res[0];
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(120000, NULL) && g_seq.st.done &&
+              g_seq.st.state == INSPECT_ST_IDLE && g_seq.st.error == INSPECT_ERR_NONE,
+          "the limit in a cycle: no error, the cycle ends");
+    check(r0->limit_hit && r0->verdict == INSPECT_V_NG && r0->peak_gf < 105.0f && g_seq.st.verdict == INSPECT_V_NG,
+          "the point stopped at the limit is NG, and so is the cycle");
+    check(r->status == INSPECT_RES_DONE && !r->limit_hit && r->presses == 1,
+          "the next point is still measured");
+    check(impact_at(g_m.safe_impact) && !g_seq.st.fix, "the cycle ends as usual: Impact at safe, watch released");
+    g_r.pt[0].press = keep0;
+    g_r.pt[1].press = lim1;
+    g_btn[1].k_gf_mm = 800000; /* jumps far above the limit within one step */
+    check(start_test(1) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.state == INSPECT_ST_ERROR &&
+              g_seq.st.error == INSPECT_ERR_OVERLOAD,
+          "a test above 1.5 x the limit: error after all");
+    check(g_seq.st.clamp && g_seq.st.fix, "a test that ends in an error keeps the watch held");
+    reset();
+    g_btn[1].k_gf_mm = 600;
+    g_r.pt[1].press = keep;
+    check(start_test(1) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done && !r->limit_hit && !g_seq.st.clamp &&
+              !g_seq.st.fix,
+          "back to normal: a test on a watch held from before also releases it");
+}
+
 static void test_fixture(void)
 {
     printf("Fixture: clamp, then fix; released the other way round\n");
-    inspect_seq_hold(&g_seq, false);
+    inspect_seq_hold(&g_seq, false, &g_m);
+    idle(400);
     (void)fix_changed();
     g_m.clamp_ms = 200;
     g_m.fix_ms = 100;
@@ -838,15 +1330,48 @@ static void test_fixture(void)
           "then clamp off, then the cycle is done");
     check(start(INSPECT_RUN_DRY, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done && !g_seq.st.clamp,
           "a dry run leaves the fixture alone");
+    /* By hand (teaching with the watch held): the same order and waits */
+    check(inspect_seq_hold(&g_seq, true, &g_m) && g_seq.st.clamp && !g_seq.st.fix, "hold by hand: clamp on at once");
+    check(start(INSPECT_RUN_HOME, -1, false) == INSPECT_ERR_BUSY, "no run starts while the fixture switches");
+    check(idle(190) && g_seq.st.clamp && !g_seq.st.fix, "fix still off 190 ms later");
+    check(idle(20) && g_seq.st.clamp && g_seq.st.fix, "fix on 200 ms after clamp");
+    check(inspect_seq_hold(&g_seq, true, &g_m) && g_seq.st.clamp && g_seq.st.fix, "held again: nothing switches");
+    check(inspect_seq_hold(&g_seq, false, &g_m) && g_seq.st.clamp && !g_seq.st.fix, "release by hand: fix off first");
+    check(idle(90) && g_seq.st.clamp && idle(20) && !g_seq.st.clamp, "clamp off 100 ms after fix");
+    check(start(INSPECT_RUN_DRY, 0, false) == INSPECT_ERR_NONE && run(60000, NULL), "then runs start again");
+    check(inspect_seq_hold(&g_seq, true, &g_m) && idle(400) && start(INSPECT_RUN_GOTO, 1, false) == INSPECT_ERR_NONE &&
+              run(60000, NULL) && g_seq.st.done && g_seq.st.clamp && g_seq.st.fix,
+          "held by hand, a go-to keeps the watch held");
+    check(inspect_seq_hold(&g_seq, false, &g_m) && idle(400) && !g_seq.st.clamp && !g_seq.st.fix, "released again");
+
+    /* Fix only (machine.use_clamp 0, user 2026-12-06): the clamp output never comes on */
+    g_m.use_clamp = 0;
+    (void)fix_changed();
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE, "without the clamp: cycle starts");
+    const uint32_t t3 = g_now;
+    check(run(5000, fix_changed) && g_seq.st.fix && !g_seq.st.clamp && g_now - t3 < 20, "fix comes on at once");
+    const uint32_t t4 = g_now;
+    check(run(5000, in_first_tare) && g_now - t4 >= 100 && g_now - t4 < 110 && !g_seq.st.clamp,
+          "the cycle goes on fix_ms after that");
+    check(run(60000, fix_changed) && !g_seq.st.fix && !g_seq.st.clamp && at_load(), "at the load position: fix off");
+    const uint32_t t5 = g_now;
+    check(run(5000, NULL) && g_seq.st.done && !g_seq.st.clamp && g_now - t5 >= 100 && g_now - t5 < 120,
+          "then the cycle is done fix_ms later (no clamp to wait for)");
+    check(inspect_seq_hold(&g_seq, true, &g_m) && g_seq.st.fix && !g_seq.st.clamp, "hold by hand: fix on at once");
+    check(start(INSPECT_RUN_DRY, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.fix && !g_seq.st.clamp,
+          "nothing left switching: a run may start at once, the watch stays held");
+    check(inspect_seq_hold(&g_seq, false, &g_m) && !g_seq.st.fix && !g_seq.st.clamp, "release by hand: fix off at once");
+    g_m.use_clamp = 1;
     g_m.clamp_ms = g_m.fix_ms = 300;
 }
 
 static void test_hold_and_emergency(void)
 {
     printf("Fixture and emergency stop\n");
-    /* The tests before ended in errors, which keep the watch held. */
-    check(g_seq.st.clamp && g_seq.st.fix && inspect_seq_hold(&g_seq, false) && !g_seq.st.clamp && !g_seq.st.fix,
-          "after an error the watch stays held until released by hand");
+    /* An error keeps the watch held (test_test_point); the last test released it at its end. */
+    check(!g_seq.st.clamp && !g_seq.st.fix && inspect_seq_hold(&g_seq, true, &g_m) && idle(400) && g_seq.st.clamp &&
+              g_seq.st.fix && inspect_seq_hold(&g_seq, false, &g_m) && idle(400) && !g_seq.st.clamp && !g_seq.st.fix,
+          "held and released by hand");
     check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(60000, in_move_xa) && g_seq.st.clamp && g_seq.st.fix,
           "clamp and fix on before X and A move");
     run(60000, in_press);
@@ -858,7 +1383,7 @@ static void test_hold_and_emergency(void)
           "emergency during the press: ERROR 'Emergency stop'");
     check(fabs(g_ax[INSPECT_AX_IMPACT].pos - at) < 50 && !g_xa_moved_unsafe, "no recovery move: Impact stays");
     check(g_seq.st.clamp && g_seq.st.fix, "the watch stays held");
-    check(inspect_seq_hold(&g_seq, false) && !g_seq.st.clamp, "released by hand when stopped");
+    check(inspect_seq_hold(&g_seq, false, &g_m) && idle(400) && !g_seq.st.clamp, "released by hand when stopped");
     reset();
     read_in(&in);
     inspect_seq_emergency(&g_seq, &in);
@@ -885,6 +1410,9 @@ static void test_not_homed(void)
 
 int main(void)
 {
+#ifdef SEQ_LOG
+    inspect_log_init();
+#endif
     setup();
     test_recipe_edit();
     test_home();
@@ -892,7 +1420,10 @@ int main(void)
     test_four_points();
     test_contact_offset();
     test_trace_click();
-    test_checks();
+    test_zones();
+    test_stop_force();
+    test_xa_exact();
+    test_slow_step();
     test_no_part();
     test_collision();
     test_overload();
@@ -900,9 +1431,15 @@ int main(void)
     test_drive_fault();
     test_bus_and_force_loss();
     test_dry_and_goto();
+    test_test_point();
     test_hold_and_emergency();
     test_fixture();
     test_not_homed();
     printf("\n%d checks, %d failed\n", g_checks, g_fail);
+#ifdef SEQ_LOG
+    if (getenv("SEQ_LOG_PRINT")) {
+        inspect_log_print(0);
+    }
+#endif
     return g_fail ? 1 : 0;
 }

@@ -24,14 +24,23 @@
  *      run meanwhile.
  * The PPA mapping of the strips is the one of esp_lvgl_port 2.9.0 (common/ppa/lcd_ppa.c), which
  * showed the picture the right way up on the 4" and 4.3" glasses.
+ *
+ * PPA that never finishes (machine, 2026-12-05: the screen froze three times while axes were jogged;
+ * a JTAG snapshot showed taskLVGL in ppa_do_operation() waiting forever for the transaction's
+ * semaphore, holding the LVGL lock): each PPA operation is waited for at most PPA_WAIT_MS. After a
+ * time-out the PPA is not used again (its stuck transaction can not be taken back) and the CPU
+ * rotates and copies the pixels itself until the next reset: slower, but the screen keeps working.
+ * The console command `cpu` reports it.
  */
 
 #include <string.h>
 #include "board_display.h"
 #include "driver/ppa.h"
+#include "esp_cache.h"
 #include "esp_check.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_ops.h"
+#include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -49,6 +58,9 @@ static const char *TAG = "hmi_flip";
 #define FB_BYTES    (FB_W * FB_H * 2)
 #define DIRTY_MAX   32
 #define SWAP_WAIT_MS 100 /* a frame takes 16.7 ms at 60 Hz */
+#define PPA_WAIT_MS 200  /* a full-screen copy takes a few ms */
+#define FLIP_STR_(x) #x
+#define FLIP_STR(x)  FLIP_STR_(x)
 
 typedef struct {
     int16_t x, y, w, h; /* frame buffer coordinates */
@@ -58,6 +70,9 @@ static struct {
     esp_lcd_panel_handle_t panel;
     ppa_client_handle_t ppa;
     SemaphoreHandle_t swapped; /* given by every frame boundary */
+    SemaphoreHandle_t ppa_done; /* given by the end of each PPA transaction */
+    bool cpu_draw;             /* the PPA timed out once: the CPU does its work from now on */
+    int64_t cpu_draw_since_ms;
     uint8_t *front, *back;
     bool frame_open;           /* strips of a frame are going into back */
     bool swap_pending;         /* back was handed over, the boundary not awaited yet */
@@ -80,8 +95,33 @@ static IRAM_ATTR bool frame_done_cb(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pa
     return woken == pdTRUE;
 }
 
-static void ppa_run(ppa_srm_oper_config_t *op)
+static IRAM_ATTR bool ppa_done_cb(ppa_client_handle_t client, ppa_event_data_t *edata, void *ctx)
 {
+    (void)client;
+    (void)edata;
+    (void)ctx;
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(s_f.ppa_done, &woken);
+    return woken == pdTRUE;
+}
+
+/* From now on the CPU draws. Both buffers were written by the PPA's DMA: drop the cache lines the
+ * CPU may hold of them (it never wrote them, so none is dirty) before it reads one. */
+static void start_cpu_draw(const char *why)
+{
+    s_f.cpu_draw = true;
+    s_f.cpu_draw_since_ms = esp_timer_get_time() / 1000;
+    ESP_LOGE(TAG, "PPA %s: the CPU draws the screen from now on (until a reset)", why);
+    (void)esp_cache_msync(s_f.front, FB_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    (void)esp_cache_msync(s_f.back, FB_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+}
+
+/* @return true: the PPA did it; false: the caller does it with the CPU. */
+static bool ppa_run(ppa_srm_oper_config_t *op)
+{
+    if (s_f.cpu_draw) {
+        return false;
+    }
     op->in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
     op->out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
     op->out.buffer = s_f.back;
@@ -90,10 +130,27 @@ static void ppa_run(ppa_srm_oper_config_t *op)
     op->out.pic_h = FB_H;
     op->scale_x = 1.0f;
     op->scale_y = 1.0f;
-    op->mode = PPA_TRANS_MODE_BLOCKING;
+    op->mode = PPA_TRANS_MODE_NON_BLOCKING; /* waited for below, with a time-out */
+    (void)xSemaphoreTake(s_f.ppa_done, 0);
     const esp_err_t err = ppa_do_scale_rotate_mirror(s_f.ppa, op);
-    if (err != ESP_OK && s_f.ppa_errors++ < 5) {
-        ESP_LOGE(TAG, "PPA: %s", esp_err_to_name(err));
+    if (err != ESP_OK) {
+        if (s_f.ppa_errors++ < 5) {
+            ESP_LOGE(TAG, "PPA: %s", esp_err_to_name(err));
+        }
+        return false;
+    }
+    if (xSemaphoreTake(s_f.ppa_done, pdMS_TO_TICKS(PPA_WAIT_MS)) != pdTRUE) {
+        start_cpu_draw("did not finish in " FLIP_STR(PPA_WAIT_MS) " ms");
+        return false;
+    }
+    return true;
+}
+
+static inline void fb_written(const uint8_t *fb, int y0, int x, int w, int rows)
+{
+    for (int y = y0; y < y0 + rows; y++) {
+        (void)esp_cache_msync((void *)(fb + ((size_t)y * FB_W + (size_t)x) * 2), (size_t)w * 2,
+                              ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
     }
 }
 
@@ -123,7 +180,31 @@ static void copy_rect(const rect_t *r)
         .out = {.block_offset_x = r->x, .block_offset_y = r->y},
         .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
     };
-    ppa_run(&op);
+    if (ppa_run(&op)) {
+        return;
+    }
+    for (int y = r->y; y < r->y + r->h; y++) {
+        const size_t off = ((size_t)y * FB_W + (size_t)r->x) * 2;
+        memcpy(s_f.back + off, s_f.front + off, (size_t)r->w * 2);
+    }
+    fb_written(s_f.back, r->y, r->x, r->w, r->h);
+}
+
+/* CPU in place of the PPA: pixel (x1 + i, y1 + j) of the strip goes where to_fb() puts it. */
+static void cpu_strip(lv_display_t *disp, const rect_t *r, int w, int h, const uint8_t *px)
+{
+    const uint16_t *src = (const uint16_t *)px;
+    uint16_t *fb = (uint16_t *)s_f.back;
+    const bool r270 = lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270;
+    for (int j = 0; j < h; j++) {
+        const uint16_t *row = src + (size_t)j * (size_t)w;
+        const int fx = r270 ? r->x + (h - 1 - j) : r->x + j;
+        for (int i = 0; i < w; i++) {
+            const int fy = r270 ? r->y + i : r->y + (w - 1 - i);
+            fb[(size_t)fy * FB_W + (size_t)fx] = row[i];
+        }
+    }
+    fb_written(s_f.back, r->y, r->x, r->w, r->h);
 }
 
 /*
@@ -207,7 +288,9 @@ static void flip_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
         .rotation_angle = lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270 ? PPA_SRM_ROTATION_ANGLE_270
                                                                                    : PPA_SRM_ROTATION_ANGLE_90,
     };
-    ppa_run(&op);
+    if (!ppa_run(&op)) {
+        cpu_strip(disp, &r, w, h, px);
+    }
 
     if (lv_display_flush_is_last(disp)) {
         /* Select back for the next scanned frame (no copy: it is one of the driver's buffers).
@@ -236,12 +319,29 @@ esp_err_t hmi_flip_start(lv_display_t *disp, esp_lcd_panel_handle_t panel)
     ESP_RETURN_ON_FALSE(s_f.swapped, ESP_ERR_NO_MEM, TAG, "semaphore");
     const ppa_client_config_t ppa = {.oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 1};
     ESP_RETURN_ON_ERROR(ppa_register_client(&ppa, &s_f.ppa), TAG, "PPA client");
+    s_f.ppa_done = xSemaphoreCreateBinary();
+    ESP_RETURN_ON_FALSE(s_f.ppa_done, ESP_ERR_NO_MEM, TAG, "semaphore");
+    const ppa_event_callbacks_t ppa_cbs = {.on_trans_done = ppa_done_cb};
+    ESP_RETURN_ON_ERROR(ppa_client_register_event_callbacks(s_f.ppa, &ppa_cbs), TAG, "PPA callback");
     /* Replaces esp_lvgl_port's on_color_trans_done (it called lv_display_flush_ready, which
      * flip_flush does itself). */
     const esp_lcd_dpi_panel_event_callbacks_t cbs = {.on_frame_buf_complete = frame_done_cb};
     ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_register_event_callbacks(panel, &cbs, NULL), TAG, "DPI callbacks");
     lv_display_set_flush_cb(disp, flip_flush);
     ESP_LOGI(TAG, "two frame buffers, swapped at the frame boundary");
+    return ESP_OK;
+}
+
+esp_err_t hmi_flip_use_cpu(void)
+{
+    if (!lvgl_port_lock(1000)) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (!s_f.cpu_draw) {
+        start_cpu_draw("switched off from the console");
+    }
+    lv_obj_invalidate(lv_screen_active()); /* redraw it all, to see the CPU's picture */
+    lvgl_port_unlock();
     return ESP_OK;
 }
 
@@ -254,6 +354,8 @@ bool hmi_flip_stats(hmi_flip_stats_t *out)
 {
     taskENTER_CRITICAL(&s_st_mux);
     *out = s_f.st;
+    out->cpu_draw = s_f.cpu_draw;
+    out->cpu_draw_since_ms = s_f.cpu_draw_since_ms;
     out->wait_us_avg = s_f.st.frames ? (uint32_t)(s_f.wait_sum / s_f.st.frames) : 0;
     out->sync_us_avg = s_f.st.frames ? (uint32_t)(s_f.sync_sum / s_f.st.frames) : 0;
     memset(&s_f.st, 0, sizeof(s_f.st));
@@ -268,6 +370,11 @@ bool hmi_flip_stats(hmi_flip_stats_t *out)
 {
     (void)out;
     return false;
+}
+
+esp_err_t hmi_flip_use_cpu(void)
+{
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 #endif /* CONFIG_BOARD_LCD_DOUBLE_FB */

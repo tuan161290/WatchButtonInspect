@@ -112,3 +112,12 @@
 #define BOARD_QR_UART_PORT        2
 #define BOARD_QR_TX_GPIO          26
 #define BOARD_QR_RX_GPIO          27
+
+/* ---- Chart link to a PC (components/chartlink; user, 2026-12-07) ----
+ * The force curves for the web page on a PC, TX only, through a 3.3 V USB-UART adapter (CH340):
+ *   P6 pin 21  GPIO1  UART3 TX  -> adapter RXD
+ *   P6 pin 19  GND              -- adapter GND
+ * GPIO1 is free: the RTC clock is the internal RC (CONFIG_RTC_CLK_SRC_INT_RC), no 32 kHz crystal. */
+#define BOARD_CHART_UART_PORT     3
+#define BOARD_CHART_TX_GPIO       1
+#define BOARD_CHART_TX_PIN        21   /* header P6 pin */

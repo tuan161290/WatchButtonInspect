@@ -20,6 +20,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "inspect.h"
+#include "inspect_log.h"
 #include "machine_alarm.h"
 #include "machine_params.h"
 #include "machine_store.h"
@@ -28,7 +29,7 @@
 static const char *TAG = "inspect";
 
 #define STEP_MS          2
-#define TASK_STACK       4096
+#define TASK_STACK       6144   /* the run log formats floats in this task */
 #define TASK_PRIO        6      /* above LVGL (4): a force threshold must not wait for a redraw */
 #define ASSUMED_UNITS    10000u /* units per rev when the drive reports none, as the HMI assumes */
 #define TRACE_CAP        16384  /* samples of one press and its dwell: 16 s at 1000 SPS (PSRAM) */
@@ -36,10 +37,20 @@ static const char *TAG = "inspect";
 /* 2 (2026-11-26): taught Start and End per point instead of standby + search; approach_mm in place
  * of release_mm. Version 1 data is converted when loaded (recipe_from_v1, machine load).
  * Recipe 3 (2026-12-04): stroke_mm in place of the taught End, check positions with force limits.
+ * Recipe 4 (2026-12-05): zones (the press distance in up to 10 equal parts, the average force of each)
+ * in place of the three check positions; no stops at the positions any more (recipe_from_v3).
+ * Recipe 5 (2026-12-06): the same layout; the zones are positions on the way in and back (a hill,
+ * inspect_recipe.h), so the limits of version 4 mean something else: they are cleared and every point
+ * gets 9 zones (recipe_from_v4).
+ * Still recipe 5 (2026-12-07): stop_gf and from_contact took the place of the 10th zone, which version 5
+ * never used and kept zero; so version 5 data loads with both off, and firmware before them reads a
+ * recipe written now as before (the options are lost there, nothing else).
  * Machine 3 (2026-11-26): vacuum_ms added at the end; versions 1 and 2 load into the front.
- * Machine 4 (2026-12-05): vacuum_ms is clamp_ms, and fix_ms took the reserved place behind it. */
-#define MACHINE_VERSION  4
-#define RECIPE_VERSION   3
+ * Machine 4 (2026-12-05): vacuum_ms is clamp_ms, and fix_ms took the reserved place behind it.
+ * Machine 5 (2026-12-06): use_clamp and 3 reserved bytes added at the end; versions 3 and 4 load into
+ * the front and get the default (the clamp not used: the user's fixture holds the watch with fix only). */
+#define MACHINE_VERSION  5
+#define RECIPE_VERSION   5
 #define KEY_MACHINE      "insp_m"
 
 typedef struct {
@@ -49,12 +60,20 @@ typedef struct {
     inspect_machine_t m;
 } machine_blob_t;
 
-/* Machine versions 1 and 2: the same fields without the last 4 bytes (clamp_ms, fix_ms). */
+/* Machine versions 3 and 4: the same fields without the last 4 bytes (use_clamp, reserved). */
 typedef struct {
     uint16_t version;
     uint8_t slot;
     uint8_t reserved;
     uint8_t m[sizeof(inspect_machine_t) - 4];
+} machine_blob_v4_t;
+
+/* Machine versions 1 and 2: without the last 8 bytes (also clamp_ms, fix_ms). */
+typedef struct {
+    uint16_t version;
+    uint8_t slot;
+    uint8_t reserved;
+    uint8_t m[sizeof(inspect_machine_t) - 8];
 } machine_blob_v2_t;
 
 typedef struct {
@@ -62,6 +81,38 @@ typedef struct {
     uint16_t reserved;
     inspect_recipe_t r;
 } recipe_blob_t;
+
+/* Version 3 layout of a recipe, only to convert it: three check positions, each with a force range. */
+typedef struct {
+    float at_mm, min_gf, max_gf;
+} check_v3_t;
+
+typedef struct {
+    float press_mm_s, contact_gf, limit_gf, stroke_mm;
+    uint16_t dwell_ms, stop_ms;
+    uint8_t repeat, stop, reserved[2];
+    check_v3_t chk[3];
+} press_v3_t;
+
+typedef struct {
+    char name[INSPECT_NAME_LEN];
+    uint8_t enabled;
+    uint8_t reserved[3];
+    int32_t pos[INSPECT_AX_COUNT];
+    press_v3_t press;
+} point_v3_t;
+
+typedef struct {
+    uint16_t version;
+    uint16_t reserved;
+    char name[INSPECT_NAME_LEN];
+    uint8_t n_points;
+    uint8_t reserved2[3];
+    point_v3_t pt[INSPECT_MAX_POINTS];
+} recipe_blob_v3_t;
+
+/* The size version 3 was stored with ("insp_r0", 1496 bytes on the machine, 2026-12-05). */
+_Static_assert(sizeof(recipe_blob_v3_t) == 1496, "recipe version 3 layout");
 
 /* Version 2 layout of a recipe, only to convert it. */
 typedef struct {
@@ -111,6 +162,7 @@ static EXT_RAM_BSS_ATTR inspect_recipe_t s_recipe;
 static EXT_RAM_BSS_ATTR recipe_blob_t s_blob;
 static EXT_RAM_BSS_ATTR recipe_blob_v1_t s_blob_v1;
 static EXT_RAM_BSS_ATTR recipe_blob_v2_t s_blob_v2;
+static EXT_RAM_BSS_ATTR recipe_blob_v3_t s_blob_v3;
 static EXT_RAM_BSS_ATTR inspect_trace_pt_t s_trace[TRACE_CAP];
 static inspect_sample_t s_samples[STEP_SAMPLES];
 static inspect_machine_t s_machine;
@@ -233,6 +285,7 @@ static void read_inputs(void)
             .fault = a->cia_state == ECAT_CIA_FAULT || a->cia_state == ECAT_CIA_FAULT_REACTION,
             .error = a->error,
             .pos = a->position,
+            .moves = a->move.n,
         };
     }
     float gf = 0.0f;
@@ -269,6 +322,21 @@ static void make_scale(inspect_scale_t *sc)
         a->inpos = (int32_t)(upr / 50.0) < 20 ? 20 : (int32_t)(upr / 50.0);
         if (role == INSPECT_AX_IMPACT && cfg.unit == MACHINE_UNIT_MM && cfg.dist_per_rev > 0.0f) {
             sc->impact_units_per_mm = upr / cfg.dist_per_rev;
+        }
+    }
+}
+
+/* Units of the run log's positions, as inspect_axis_scale() gives them. Call with the lock held. */
+static void log_scale_locked(void)
+{
+    for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+        machine_axis_cfg_t cfg;
+        machine_axis_get(s_machine.axis[role], &cfg);
+        const double upr = (double)units_per_rev(role);
+        if (cfg.unit != MACHINE_UNIT_REV && cfg.dist_per_rev > 0.0f) {
+            inspect_log_scale(role, upr / cfg.dist_per_rev, cfg.unit == MACHINE_UNIT_MM ? "mm" : "deg");
+        } else {
+            inspect_log_scale(role, upr, "rev");
         }
     }
 }
@@ -347,12 +415,19 @@ static void inspect_task(void *arg)
     bool was_error = false, all_points = false;
     uint8_t last_state = INSPECT_ST_IDLE;
     TickType_t wake = xTaskGetTickCount();
+    int64_t last_end = 0; /* end of the step before, for the run log's pause check */
 
     for (;;) {
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(STEP_MS));
         lock();
+        const int64_t t_lock = esp_timer_get_time();
         read_inputs();
-        inspect_seq_step(&s_seq, &s_in, (uint32_t)(esp_timer_get_time() / 1000));
+        const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        const int64_t t_seq = esp_timer_get_time();
+        inspect_seq_step(&s_seq, &s_in, now_ms);
+        const int64_t t_done = esp_timer_get_time();
+        inspect_log_step(&s_seq, &s_in, &s_axes, s_idx, now_ms);
+        inspect_log_timing(now_ms, (uint32_t)(t_done - t_seq), last_end ? (uint32_t)(t_lock - last_end) : 0);
         const bool error = s_seq.st.state == INSPECT_ST_ERROR;
         const bool changed = s_seq.st.state != last_state;
         if (changed || error != was_error) {
@@ -384,6 +459,7 @@ static void inspect_task(void *arg)
             was_error = error;
         }
         last_state = st.state;
+        last_end = esp_timer_get_time(); /* the pause before the next step: its sleep and any hold-up */
     }
 }
 
@@ -397,17 +473,25 @@ inspect_err_t inspect_run(const inspect_request_t *rq, const char **why)
         if (why) {
             *why = "";
         }
+        lock();
+        inspect_log_refused(rq, INSPECT_ERR_NO_WATCH, "the watch sensor sees no watch",
+                            (uint32_t)(esp_timer_get_time() / 1000));
+        unlock();
         return INSPECT_ERR_NO_WATCH;
     }
     if (rq->run == INSPECT_RUN_CYCLE && rq->point < 0 && s_hooks && !s_hooks->may_start(s_hooks->ctx, &detail)) {
         if (why) {
             *why = detail;
         }
+        lock();
+        inspect_log_refused(rq, INSPECT_ERR_NO_CODE, detail, (uint32_t)(esp_timer_get_time() / 1000));
+        unlock();
         return INSPECT_ERR_NO_CODE;
     }
     lock();
     read_inputs();
     make_scale(&sc);
+    log_scale_locked();
     inspect_err_t err = s_emg ? INSPECT_ERR_EMERGENCY
                               : inspect_seq_start(&s_seq, rq, &s_machine, &s_recipe, &sc, &s_in,
                                                   (uint32_t)(esp_timer_get_time() / 1000));
@@ -441,6 +525,9 @@ inspect_err_t inspect_run(const inspect_request_t *rq, const char **why)
             }
         }
     }
+    if (err != INSPECT_ERR_NONE) {
+        inspect_log_refused(rq, err, s_why, (uint32_t)(esp_timer_get_time() / 1000));
+    }
     unlock();
     if (why) {
         *why = s_why;
@@ -458,9 +545,13 @@ void inspect_stop(void)
 void inspect_reset(void)
 {
     lock();
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     if (!s_emg) {
         read_inputs();
+        inspect_log_note(now_ms, "Reset%s", s_seq.st.state == INSPECT_ST_ERROR ? ": the error is cleared" : "");
         inspect_seq_reset(&s_seq, &s_in);
+    } else {
+        inspect_log_note(now_ms, "Reset refused: the emergency stop is pressed");
     }
     unlock();
 }
@@ -472,6 +563,7 @@ void inspect_emergency(bool pressed)
     s_emg = pressed;
     if (pressed && !was) {
         read_inputs();
+        inspect_log_note((uint32_t)(esp_timer_get_time() / 1000), "EMERGENCY STOP pressed");
         inspect_seq_emergency(&s_seq, &s_in);
         for (int role = 0; role < INSPECT_AX_COUNT; role++) {
             (void)axis_cmd(role, ECAT_AXIS_QUICK_STOP, 0, 0, 0, 0); /* quick stop, then servo off */
@@ -493,7 +585,9 @@ void inspect_watch_set(bool used, bool present)
 esp_err_t inspect_hold(bool on)
 {
     lock();
-    const bool ok = inspect_seq_hold(&s_seq, on);
+    const bool ok = inspect_seq_hold(&s_seq, on, &s_machine);
+    inspect_log_note((uint32_t)(esp_timer_get_time() / 1000), "Hold watch %s%s", on ? "on" : "off",
+                     ok ? "" : ": refused, a run is in progress");
     unlock();
     return ok ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
@@ -552,6 +646,61 @@ static void recipe_key(uint8_t slot, char *key, size_t len)
     snprintf(key, len, "insp_r%u", (unsigned)slot);
 }
 
+/* Version 4 had the same layout, with zones that were equal parts of the way in. Their limits are
+ * cleared (they no longer fit the zones), every point gets the default zones.
+ * @return true if there were limits */
+static bool recipe_from_v4(inspect_recipe_t *r)
+{
+    bool limits = false;
+    for (int i = 0; i < INSPECT_MAX_POINTS; i++) {
+        inspect_press_t *q = &r->pt[i].press;
+        for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
+            limits = limits || inspect_zone_set(&q->zone[z]);
+        }
+        /* its 10th zone lies where stop_gf and from_contact are now */
+        inspect_zone_t tenth;
+        memcpy(&tenth, &q->stop_gf, sizeof(tenth));
+        limits = limits || inspect_zone_set(&tenth);
+        memset(q->zone, 0, sizeof(q->zone));
+        q->stop_gf = 0.0f;
+        q->from_contact = 0;
+        memset(q->reserved, 0, sizeof(q->reserved));
+        q->n_zones = INSPECT_ZONES_N_MAX;
+    }
+    return limits;
+}
+
+/* Everything is kept but the checks: the press gets the default zones, without force ranges (none were
+ * set on the machine on 2026-12-05).
+ * @return true if a check had a range (now lost) */
+static bool recipe_from_v3(const recipe_blob_v3_t *o, inspect_recipe_t *r)
+{
+    bool ranges = false;
+    inspect_recipe_init(r, NULL);
+    memcpy(r->name, o->name, sizeof(r->name));
+    r->n_points = o->n_points > INSPECT_MAX_POINTS ? INSPECT_MAX_POINTS : o->n_points;
+    for (int i = 0; i < r->n_points; i++) {
+        const point_v3_t *a = &o->pt[i];
+        inspect_point_t *b = &r->pt[i];
+        memcpy(b->name, a->name, sizeof(b->name));
+        b->enabled = a->enabled;
+        memcpy(b->pos, a->pos, sizeof(b->pos));
+        inspect_press_defaults(&b->press);
+        b->press.press_mm_s = a->press.press_mm_s;
+        b->press.contact_gf = a->press.contact_gf;
+        b->press.limit_gf = a->press.limit_gf;
+        b->press.stroke_mm = a->press.stroke_mm;
+        b->press.dwell_ms = a->press.dwell_ms;
+        b->press.repeat = a->press.repeat;
+        bool set = false;
+        for (int k = 0; k < 3; k++) {
+            set = set || a->press.chk[k].max_gf > 0.0f;
+        }
+        ranges = ranges || set;
+    }
+    return ranges;
+}
+
 /* Everything but End is kept. The stroke is the default: End was in drive units, and their mm are not
  * known for sure before the bus runs. The force limits start unset. */
 static void recipe_from_v2(const recipe_blob_v2_t *o, inspect_recipe_t *r)
@@ -604,6 +753,27 @@ static void recipe_load_locked(uint8_t slot)
     if (machine_store_load(key, &s_blob, sizeof(s_blob)) == ESP_OK && s_blob.version == RECIPE_VERSION) {
         s_recipe = s_blob.r;
         inspect_recipe_sanitize(&s_recipe);
+    } else if (machine_store_load(key, &s_blob, sizeof(s_blob)) == ESP_OK && s_blob.version == 4) {
+        s_recipe = s_blob.r;
+        const bool limits = recipe_from_v4(&s_recipe);
+        inspect_recipe_sanitize(&s_recipe);
+        if (limits) {
+            ESP_LOGW(TAG, "recipe %u converted from version 4: the zones are now %d positions in and back, "
+                     "their force limits were cleared: set them again", (unsigned)slot + 1, INSPECT_ZONES_N_MAX);
+        } else {
+            ESP_LOGI(TAG, "recipe %u converted from version 4: %d zones in and back", (unsigned)slot + 1,
+                     INSPECT_ZONES_N_MAX);
+        }
+    } else if (machine_store_load(key, &s_blob_v3, sizeof(s_blob_v3)) == ESP_OK && s_blob_v3.version == 3) {
+        const bool ranges = recipe_from_v3(&s_blob_v3, &s_recipe);
+        inspect_recipe_sanitize(&s_recipe);
+        if (ranges) {
+            ESP_LOGW(TAG, "recipe %u converted from version 3: the force ranges of the checks were dropped, "
+                     "set the zone limits", (unsigned)slot + 1);
+        } else {
+            ESP_LOGI(TAG, "recipe %u converted from version 3: %d zones per point, no force ranges yet",
+                     (unsigned)slot + 1, INSPECT_ZONES_N_MAX);
+        }
     } else if (machine_store_load(key, &s_blob_v2, sizeof(s_blob_v2)) == ESP_OK && s_blob_v2.version == 2) {
         recipe_from_v2(&s_blob_v2, &s_recipe);
         inspect_recipe_sanitize(&s_recipe);
@@ -691,22 +861,32 @@ esp_err_t inspect_start(void)
         return ESP_ERR_INVALID_STATE;
     }
     s_started = true;
+    inspect_log_init();
     lock();
     for (int role = 0; role < INSPECT_AX_COUNT; role++) {
         s_idx[role] = -1;
     }
     machine_blob_t b;
+    machine_blob_v4_t o4;
     machine_blob_v2_t o;
     inspect_machine_t d;
     inspect_machine_defaults(&d);
-    if (machine_store_load(KEY_MACHINE, &b, sizeof(b)) == ESP_OK &&
-        (b.version == MACHINE_VERSION || b.version == 3) && b.slot < INSPECT_RECIPE_SLOTS) {
+    if (machine_store_load(KEY_MACHINE, &b, sizeof(b)) == ESP_OK && b.version == MACHINE_VERSION &&
+        b.slot < INSPECT_RECIPE_SLOTS) {
         s_machine = b.m;
-        if (b.version == 3) {
-            s_machine.fix_ms = d.fix_ms;
-        }
         s_slot = b.slot;
         inspect_machine_sanitize(&s_machine);
+    } else if (machine_store_load(KEY_MACHINE, &o4, sizeof(o4)) == ESP_OK && (o4.version == 3 || o4.version == 4) &&
+               o4.slot < INSPECT_RECIPE_SLOTS) {
+        s_machine = d;
+        memcpy(&s_machine, o4.m, sizeof(o4.m));
+        if (o4.version == 3) {
+            s_machine.fix_ms = d.fix_ms;
+        }
+        s_slot = o4.slot;
+        inspect_machine_sanitize(&s_machine);
+        ESP_LOGW(TAG, "machine setup converted from version %u: the clamp is not used (fix only)",
+                 (unsigned)o4.version);
     } else if (machine_store_load(KEY_MACHINE, &o, sizeof(o)) == ESP_OK && (o.version == 1 || o.version == 2) &&
                o.slot < INSPECT_RECIPE_SLOTS) {
         /* Same fields in front; version 1 has release_mm where approach_mm is now. */

@@ -133,10 +133,16 @@ typedef struct {
     uint32_t sync_us_avg, sync_us_max; /*!< Copying the last frame's changes into the hidden buffer */
     uint32_t copied, skipped;          /*!< Areas copied / not copied (redrawn anyway) */
     uint32_t copied_kpx;               /*!< Pixels copied, thousands */
+    bool cpu_draw;                     /*!< The PPA stopped answering: the CPU draws until a reset */
+    int64_t cpu_draw_since_ms;         /*!< When it did (ms since start-up) */
 } hmi_flip_stats_t;
 
 /** @return false without CONFIG_BOARD_LCD_DOUBLE_FB. Any task. */
 bool hmi_flip_stats(hmi_flip_stats_t *out);
+
+/** Stop using the PPA and let the CPU draw, as after a PPA time-out (console test of that path).
+ *  @return ESP_ERR_NOT_SUPPORTED without CONFIG_BOARD_LCD_DOUBLE_FB. Not from the LVGL task. */
+esp_err_t hmi_flip_use_cpu(void);
 
 /** Print the last touches (point, down/up, text of the widget hit) on the console. */
 void hmi_touchlog_print(void);

@@ -8,7 +8,10 @@
  * Handshakes follow CiA402 and the traps the PGM project hit (docs/REFERENCE_PGM.md 3.3):
  *   - enable: Shutdown 0x06 -> Switch on 0x07 -> Enable operation 0x0F, driven by the statusword;
  *   - PP: 0x607A first, then controlword bit 4 up until statusword bit 12 (set-point acknowledge),
- *     bit 4 down, and only then trust bit 10 (target reached), which may still be set from before;
+ *     bit 4 down, and only then trust bit 10 (target reached), which may still be set from before:
+ *     even after the handshake the CL3B kept it a few ms (a press ended "done" 0.9 mm from its
+ *     target), so the bit counts once it was seen low after the acknowledge, or ECAT_TR_STALE_MS
+ *     after it (a move to where the axis stands never clears it);
  *   - HM: bit 4 starts homing; bit 12 = attained, bit 13 = error. A stale "attained" is ignored
  *     until bit 12 was seen low or HOMING_SETTLE_US has passed;
  *   - halt (bit 8) stops PP/PV/HM with the profile deceleration and stays set until the next
@@ -83,6 +86,9 @@ typedef struct {
     bool halt;
     bool setpoint;            /* controlword bit 4 */
     bool saw_bit12_low;
+    bool saw_tr_low;          /* PP: "target reached" seen low since the set-point was acknowledged */
+    int64_t t_cmd;            /* PP: when the move was taken */
+    int64_t t_ack;            /* PP: when the drive acknowledged the set-point */
     uint8_t phase;
     int64_t t_phase;
     int64_t jog_deadline;
@@ -99,6 +105,7 @@ static volatile bool s_testing; /* ecat_axis_selftest() owns the axes */
 static bool s_bus_ok = true;
 static uint8_t s_wkc_bad;
 static volatile bool s_shutdown;
+static int64_t s_now; /* time of the cycle being run, for the move diagnostics */
 static QueueHandle_t s_q;
 static uint32_t s_cycle_us = 1000;
 
@@ -173,8 +180,28 @@ static int32_t sat32(int64_t v)
     return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v;
 }
 
+static uint32_t us_since(int64_t t)
+{
+    const int64_t d = s_now - t;
+    return d <= 0 ? 0u : d > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)d;
+}
+
+/* The running PP move ends `how` (its diagnostics only). */
+static void move_close(axis_t *a, uint8_t how)
+{
+    ecat_move_diag_t *m = &a->st.move;
+    if (a->st.job != ECAT_JOB_MOVING || m->end != ECAT_MOVE_RUNNING) {
+        return;
+    }
+    m->end = how;
+    m->sw_end = a->st.statusword;
+    m->end_pos = a->st.position;
+    m->done_us = us_since(a->t_cmd);
+}
+
 static void start_job(axis_t *a, uint8_t job, int64_t now)
 {
+    move_close(a, ECAT_MOVE_HALTED);
     a->st.job = job;
     a->phase = 0;
     a->t_phase = now;
@@ -188,6 +215,7 @@ static void next_phase(axis_t *a, int64_t now)
 
 static void end_job(axis_t *a, uint8_t err)
 {
+    move_close(a, err != ECAT_AXERR_NONE ? ECAT_MOVE_FAILED : ECAT_MOVE_REACHED);
     a->st.job = ECAT_JOB_IDLE;
     a->phase = 0;
     a->setpoint = false;
@@ -197,6 +225,7 @@ static void end_job(axis_t *a, uint8_t err)
 /* Stop at once: halt, no new set-point, servo stays as it is. */
 static void halt_now(axis_t *a, int64_t now, uint8_t err)
 {
+    move_close(a, err != ECAT_AXERR_NONE ? ECAT_MOVE_FAILED : ECAT_MOVE_HALTED);
     a->halt = true;
     a->tvel = 0;
     a->setpoint = false;
@@ -206,6 +235,7 @@ static void halt_now(axis_t *a, int64_t now, uint8_t err)
 
 static void switch_off(axis_t *a, uint8_t err)
 {
+    move_close(a, ECAT_MOVE_FAILED);
     a->power = false;
     a->halt = false;
     end_job(a, err);
@@ -335,6 +365,11 @@ static void apply_cmd(axis_t *a, const ecat_axis_cmd_t *c, int64_t now)
         a->setpoint = false;
         start_job(a, ECAT_JOB_MOVING, now);
         a->st.error = ECAT_AXERR_NONE;
+        a->t_cmd = now;
+        a->t_ack = now;
+        a->saw_tr_low = false;
+        a->st.move = (ecat_move_diag_t){.n = a->st.move.n + 1, .end = ECAT_MOVE_RUNNING, .from = a->st.position,
+                                        .target = a->tpos, .tr_low_us = UINT32_MAX};
         break;
     case ECAT_AXIS_HOME:
         a->mode = MODE_HM;
@@ -391,19 +426,26 @@ static void run_job(axis_t *a, uint16_t sw, int64_t now)
         case 1: /* new set-point up until acknowledged */
             if (sw & SW_BIT12) {
                 a->setpoint = false;
+                a->t_ack = now;
+                a->st.move.ack_us = us_since(a->t_cmd);
                 next_phase(a, now);
             } else if (dt > ACK_TIMEOUT_US) {
                 halt_now(a, now, ECAT_AXERR_SETPOINT_TIMEOUT);
             }
             break;
-        case 2: /* acknowledge back down (or not, on some drives) */
-            if (!(sw & SW_BIT12) || dt > ACK_TIMEOUT_US) {
-                next_phase(a, now);
-            }
-            break;
-        default: /* moving */
-            if (sw & SW_TARGET_REACHED) {
+        default: /* 2: acknowledge back down (or not, on some drives); then moving */
+            if (!(sw & SW_TARGET_REACHED)) {
+                if (!a->saw_tr_low) {
+                    a->saw_tr_low = true;
+                    a->st.move.tr_low_us = us_since(a->t_ack);
+                }
+            } else if (a->phase > 2 && (a->saw_tr_low || now - a->t_ack >= (int64_t)ECAT_TR_STALE_MS * 1000)) {
+                move_close(a, a->saw_tr_low ? ECAT_MOVE_REACHED : ECAT_MOVE_REACHED_LATE);
                 end_job(a, ECAT_AXERR_NONE);
+                break;
+            }
+            if (a->phase == 2 && (!(sw & SW_BIT12) || dt > ACK_TIMEOUT_US)) {
+                next_phase(a, now);
             }
             break;
         }
@@ -1043,6 +1085,7 @@ void ecat_axes_block_slave(uint16_t slave)
 
 void ecat_axes_cycle(bool wkc_ok, int64_t now_us)
 {
+    s_now = now_us;
     s_wkc_bad = wkc_ok ? 0 : (s_wkc_bad < UINT8_MAX ? s_wkc_bad + 1 : s_wkc_bad);
     const bool bus_ok = s_wkc_bad < BUS_ERR_CYCLES;
     if (!bus_ok && s_bus_ok) {
@@ -1158,6 +1201,18 @@ const char *ecat_cia_state_text(uint8_t state)
     }
 }
 
+const char *ecat_move_end_text(uint8_t end)
+{
+    switch (end) {
+    case ECAT_MOVE_RUNNING:      return "running";
+    case ECAT_MOVE_REACHED:      return "reached";
+    case ECAT_MOVE_REACHED_LATE: return "reached (target-reached bit never dropped)";
+    case ECAT_MOVE_HALTED:       return "halted";
+    case ECAT_MOVE_FAILED:       return "failed";
+    default:                     return "none";
+    }
+}
+
 const char *ecat_axis_job_text(uint8_t job)
 {
     switch (job) {
@@ -1237,6 +1292,8 @@ typedef struct {
     bool homed_bit;
     int home_ms;
     bool refuse_csp;      /* stays in PP when asked for CSP */
+    int tr_stale;         /* PP: "target reached" stays set this many cycles after a new set-point */
+    int tr_hold;
     int64_t min_pos;      /* range and largest step per cycle, for the path checks */
     int64_t max_pos;
     int64_t max_step;
@@ -1305,6 +1362,7 @@ static void sim_step(sim_t *d)
             d->target = d->out.target_position;
             d->pp_active = true;
             d->ack = true;
+            d->tr_hold = d->tr_stale;
         }
         if (!b4) {
             d->ack = false;
@@ -1322,7 +1380,12 @@ static void sim_step(sim_t *d)
                 d->pos += diff > 0 ? step : -step;
             }
         }
-        bits |= (d->ack ? SW_BIT12 : 0) | (d->pp_active ? 0 : SW_TARGET_REACHED);
+        bool reached = !d->pp_active;
+        if (d->tr_hold > 0) {
+            d->tr_hold--;
+            reached = true; /* still the bit of the last target, like the CL3B after a press */
+        }
+        bits |= (d->ack ? SW_BIT12 : 0) | (reached ? SW_TARGET_REACHED : 0);
     } else if (st == ECAT_CIA_OP_ENABLED && mode == MODE_PV) {
         d->vel = halt ? 0 : d->out.target_velocity;
         d->pos += d->vel / 1000;
@@ -1660,6 +1723,26 @@ int ecat_axis_selftest(void)
     sim_cmd(ECAT_AXIS_MOVE_REL, 0, -400, 100000);
     check(sim_run_until_idle(&d, 200) && a->st.position == 600, "relative move by -400");
 
+    /* The drive keeps "target reached" of the last target for 8 ms after taking the new one. */
+    d.tr_stale = 8;
+    sim_cmd(ECAT_AXIS_MOVE_ABS, 0, 4000, 100000);
+    check(sim_run_until_idle(&d, 300) && a->st.position == 4000 && a->st.error == ECAT_AXERR_NONE,
+          "a target-reached bit that lags the new set-point does not end the move early");
+    check(a->st.move.end == ECAT_MOVE_REACHED && a->st.move.from == 600 && a->st.move.target == 4000 &&
+              a->st.move.end_pos == 4000 && a->st.move.ack_us > 0 && a->st.move.tr_low_us >= 6000 &&
+              a->st.move.done_us >= a->st.move.ack_us + a->st.move.tr_low_us,
+          "the move's diagnostics: reached, the bit low some ms after the acknowledge");
+    const uint32_t n_moves = a->st.move.n;
+    sim_cmd(ECAT_AXIS_MOVE_ABS, 0, 4000, 100000);
+    check(sim_run_until_idle(&d, 300) && a->st.position == 4000 && a->st.error == ECAT_AXERR_NONE,
+          "a move to where the axis stands ends although the bit never drops");
+    check(a->st.move.n == n_moves + 1 && a->st.move.end == ECAT_MOVE_REACHED_LATE &&
+              a->st.move.tr_low_us == UINT32_MAX && a->st.move.done_us >= ECAT_TR_STALE_MS * 1000u,
+          "... and says so in its diagnostics");
+    d.tr_stale = 0;
+    sim_cmd(ECAT_AXIS_MOVE_ABS, 0, 600, 100000);
+    check(sim_run_until_idle(&d, 300) && a->st.position == 600, "back to 600");
+
     sim_cmd(ECAT_AXIS_MOVE_ABS, 0, 100600, 10000);
     sim_run(&d, 5, true);
     sim_cmd(ECAT_AXIS_MOVE_ABS, 0, 0, 10000);
@@ -1670,6 +1753,7 @@ int ecat_axis_selftest(void)
     int32_t p = a->st.position;
     sim_run(&d, 50, true);
     check(a->st.job == ECAT_JOB_IDLE && a->st.position == p && p < 100600, "stop halts the move, no resume");
+    check(a->st.move.end == ECAT_MOVE_HALTED && a->st.move.target == 100600, "the halted move says halted");
     sim_cmd(ECAT_AXIS_MOVE_ABS, 0, 0, 1000000);
     check(sim_run_until_idle(&d, 300) && a->st.position == 0, "move after a stop");
 

@@ -1,7 +1,8 @@
 /*
  * Shell of every page, after the EthercatHMI mockup (its docs/HMI_THEME.md section 1), fitted to
  * the 4" 800x480 display used bare-handed (user, 2026-11-26):
- *   title bar 800x56: app tile, machine name, status chips (machine state, EtherCAT); no clock
+ *   title bar 800x56: app tile, machine name, the current X, Y and A in small type (user, 2026-12-07:
+ *   seen on every page; Y is the Impact axis, AX1), status chips (machine state, EtherCAT); no clock
  *   (user, 2026-11-26), no mode, user or CPU chip (the CPU load is on the console, 'cpu');
  *   navigation rail 96 px: Main, Teaching, Jog, Alarms, and Settings at the bottom (the IO monitor
  *   is a Settings sub-page);
@@ -11,8 +12,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include "esp_attr.h"
 #include "esp_lvgl_port.h"
 #include "hmi_internal.h"
+#include "inspect.h"
 #include "machine_alarm.h"
 
 #define CHIP_H        40
@@ -21,6 +24,9 @@
 #define NAV_ICON      30
 #define NAV_LABEL_PX  HMI_FS_TINY
 #define TILE          34 /* app tile of the title bar */
+#define POS_PERIOD_MS 250 /* refresh of the X, Y, A positions */
+#define POS_PX        HMI_FS_TINY
+#define NAME_PX       20 /* machine name; was HMI_FS_LARGE before X, Y, A came into the title bar */
 
 typedef enum {
     CHIP_NEUTRAL,
@@ -62,6 +68,20 @@ static bool s_auto, s_running;
 static char s_state_text[24] = "Stopped";
 static hmi_status_t s_state_kind = HMI_STATUS_NEUTRAL;
 
+/* Current positions in the title bar, in the order X, Y, A; Y is the Impact role (user's names) */
+static const struct {
+    int role;
+    const char *letter;
+    int16_t width; /* minimum, so the values do not shift as digits change */
+} s_pos_ax[] = {
+    {INSPECT_AX_X, "X", 64},      /* "X 12.345" rev */
+    {INSPECT_AX_IMPACT, "Y", 64}, /* "Y 46.695" mm */
+    {INSPECT_AX_A, "A", 76},      /* "A -158.15" deg */
+};
+#define POS_N (int)(sizeof(s_pos_ax) / sizeof(s_pos_ax[0]))
+static lv_obj_t *s_pos_label[POS_N];
+static EXT_RAM_BSS_ATTR inspect_view_t s_pos_v;
+
 /* ---- Chips ---- */
 
 static void chip_style(chip_t *c, chip_kind_t kind)
@@ -90,7 +110,7 @@ static void chip_create(chip_t *c, lv_obj_t *parent, bool with_icon)
 {
     c->obj = hmi_box(parent, LV_FLEX_FLOW_ROW, 6);
     lv_obj_set_height(c->obj, CHIP_H);
-    lv_obj_set_style_pad_hor(c->obj, 12, 0);
+    lv_obj_set_style_pad_hor(c->obj, 10, 0);
     lv_obj_set_style_radius(c->obj, CHIP_H / 2, 0);
     lv_obj_set_style_bg_opa(c->obj, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(c->obj, 1, 0);
@@ -168,6 +188,36 @@ static void update_badge(void)
     hmi_show(s_badge, true);
 }
 
+/* X, Y, A: the value in the axis' unit; amber while not homed, red on a fault, a dash if absent */
+static void update_positions(void)
+{
+    inspect_view(&s_pos_v);
+    for (int i = 0; i < POS_N; i++) {
+        const inspect_axis_view_t *a = &s_pos_v.ax[s_pos_ax[i].role];
+        char t[24];
+        uint32_t color = HMI_TEXT;
+        if (!s_pos_v.bus_ok || !a->present) {
+            snprintf(t, sizeof(t), "%s -", s_pos_ax[i].letter);
+            color = HMI_TEXT_2;
+        } else {
+            double upp;
+            const char *unit;
+            inspect_axis_scale(s_pos_ax[i].role, &upp, &unit);
+            const int dec = strcmp(unit, "deg") == 0 ? 2 : 3;
+            snprintf(t, sizeof(t), "%s %.*f", s_pos_ax[i].letter, dec, upp != 0.0 ? (double)a->pos / upp : 0.0);
+            color = a->fault ? HMI_CRITICAL : !a->homed ? HMI_CAUTION : HMI_TEXT;
+        }
+        hmi_set_text(s_pos_label[i], t);
+        lv_obj_set_style_text_color(s_pos_label[i], HMI_C(color), 0);
+    }
+}
+
+static void pos_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    update_positions();
+}
+
 static void shell_timer_cb(lv_timer_t *t)
 {
     update_bus_chip();
@@ -192,11 +242,22 @@ static void title_bar_create(lv_obj_t *scr)
     lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
     lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     hmi_icon(tile, HMI_ICON_APP, 20, HMI_WHITE);
-    hmi_label(bar, CONFIG_HMI_MACHINE_NAME, HMI_FS_LARGE, HMI_SEMIBOLD, HMI_TEXT);
+    /* The name takes what the positions and chips leave, cut with dots (a long state chip) */
+    lv_obj_t *name = hmi_label(bar, CONFIG_HMI_MACHINE_NAME, NAME_PX, HMI_SEMIBOLD, HMI_TEXT);
+    lv_obj_set_width(name, 0);
+    lv_obj_set_flex_grow(name, 1);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(name, lv_font_get_line_height(hmi_font(NAME_PX, HMI_SEMIBOLD)));
 
     lv_obj_t *chips = hmi_box(bar, LV_FLEX_FLOW_ROW, 6);
-    lv_obj_set_flex_grow(chips, 1);
     lv_obj_set_flex_align(chips, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *pos = hmi_box(chips, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_style_pad_right(pos, 4, 0);
+    lv_obj_set_flex_align(pos, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    for (int i = 0; i < POS_N; i++) {
+        s_pos_label[i] = hmi_label(pos, "", POS_PX, HMI_REGULAR, HMI_TEXT);
+        lv_obj_set_style_min_width(s_pos_label[i], s_pos_ax[i].width, 0); /* a longer value widens it */
+    }
     chip_create(&s_state_chip, chips, false);
     chip_create(&s_bus_chip, chips, false);
 
@@ -438,5 +499,7 @@ void hmi_shell_create(void)
     update_bus_chip();
     update_badge();
     lv_timer_create(shell_timer_cb, 500, NULL);
+    update_positions();
+    lv_timer_create(pos_timer_cb, POS_PERIOD_MS, NULL);
     hmi_shell_show(HMI_PAGE_MAIN);
 }

@@ -60,8 +60,9 @@ void result_rec_points(result_rec_t *r, const inspect_recipe_t *recipe, const in
         }
         r->pt[r->n].no = (uint8_t)(i + 1);
         r->pt[r->n].verdict = res->verdict;
-        r->pt[r->n].have = res->chk_have;
-        memcpy(r->pt[r->n].gf, res->chk_gf, sizeof(r->pt[r->n].gf));
+        r->pt[r->n].n_zones = res->n_zones > INSPECT_ZONES_MAX ? INSPECT_ZONES_MAX : res->n_zones;
+        r->pt[r->n].have = res->zone_have;
+        memcpy(r->pt[r->n].gf, res->zone_gf, sizeof(r->pt[r->n].gf));
         r->n++;
     }
 }
@@ -92,7 +93,7 @@ size_t result_csv_line(const result_rec_t *r, char *out, size_t len)
     put(&b, ",%s", verdict_text(r->verdict));
     for (int i = 0; i < r->n; i++) {
         put(&b, ",");
-        for (int k = 0; k < INSPECT_CHECKS; k++) {
+        for (int k = 0; k < r->pt[i].n_zones; k++) {
             if (r->pt[i].have & (1u << k)) {
                 const double gf = r->pt[i].gf[k];
                 put(&b, "%.1f-", gf > 0.0 ? gf : 0.0);

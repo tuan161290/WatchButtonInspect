@@ -49,19 +49,29 @@ static void shot(const char *dir, const char *name)
     fclose(f);
 }
 
+/* The first label that reads `text`, NULL if none. */
+static lv_obj_t *find_text(lv_obj_t *obj, const char *text)
+{
+    if (lv_obj_check_type(obj, &lv_label_class) && strcmp(lv_label_get_text(obj), text) == 0) {
+        return obj;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) {
+        lv_obj_t *l = find_text(lv_obj_get_child(obj, i), text);
+        if (l) {
+            return l;
+        }
+    }
+    return NULL;
+}
+
 /* Click the first object whose label reads `text`: its parent gets LV_EVENT_CLICKED. */
 static bool click_text(lv_obj_t *obj, const char *text)
 {
-    if (lv_obj_check_type(obj, &lv_label_class) && strcmp(lv_label_get_text(obj), text) == 0) {
-        lv_obj_send_event(lv_obj_get_parent(obj), LV_EVENT_CLICKED, NULL);
-        return true;
+    lv_obj_t *l = find_text(obj, text);
+    if (l) {
+        lv_obj_send_event(lv_obj_get_parent(l), LV_EVENT_CLICKED, NULL);
     }
-    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) {
-        if (click_text(lv_obj_get_child(obj, i), text)) {
-            return true;
-        }
-    }
-    return false;
+    return l != NULL;
 }
 
 /* Report objects whose children reach past their bottom edge (content cut off or scrolling). */
@@ -95,24 +105,69 @@ static bool open_dropdown(lv_obj_t *obj)
     return false;
 }
 
-/* Scenes: a page with something done on it. Both are on Manual > Interpolation (CONFIG_ECAT_PATH). */
+/* Scenes: a page with something done on it. interp_run and dropdown are on Manual > Interpolation
+ * (CONFIG_ECAT_PATH); main_details is the Main page with its first chart held. */
 static bool scene(const char *name)
 {
     /* A page with one button tapped: Teaching dialogs (teach_teach, teach_press, teach_edit) and
      * the Known weight view of Settings > Load cell (loadcell_weight). */
-    static const char *const scenes[][3] = {{"teach_teach", "teach", "Teach"},
-                                            {"teach_press", "teach", "Press"},
-                                            {"teach_edit", "teach", "Edit"},
-                                            {"teach_limits", "teach", "Limits"},
-                                            {"loadcell_weight", "loadcell", "Weight"}};
+    /* teach_ready: the Ready row selected; teach_ready_teach: then its Teach (asks first). */
+    static const char *const scenes[][4] = {{"teach_teach", "teach", "Teach", NULL},
+                                            {"teach_press", "teach", "Press", NULL},
+                                            {"teach_edit", "teach", "Edit", NULL},
+                                            {"teach_limits", "teach", "Limits", NULL},
+                                            {"teach_ready", "teach", "Ready", NULL},
+                                            {"teach_ready_teach", "teach", "Ready", "Teach"},
+                                            {"teach_hold", "teach", "Hold watch", NULL},
+                                            {"teach_speed", "teach", "Ready", "Speed"},
+                                            {"jog_all_off", "jog", "All off", NULL},
+                                            {"main_bypass", "main", "Bypass\nsensor", NULL},
+                                            {"main_test", "main", "Test", NULL},
+                                            {"main_test_set", "main", "Set Start -0.246", NULL},
+                                            {"jog_all_reset", "jog", "All reset", NULL},
+                                            {"jog_all_org", "jog", "All ORG", NULL},
+                                            {"loadcell_weight", "loadcell", "Weight", NULL}};
     for (size_t i = 0; i < sizeof(scenes) / sizeof(scenes[0]); i++) {
         if (strcmp(name, scenes[i][0]) == 0) {
             hmi_open_page(scenes[i][1]);
             pump(500);
-            click_text(lv_screen_active(), scenes[i][2]);
-            pump(300);
+            for (int k = 2; k < 4 && scenes[i][k]; k++) {
+                click_text(lv_screen_active(), scenes[i][k]);
+                pump(300);
+            }
             return true;
         }
+    }
+    if (strcmp(name, "teach_ready_taught") == 0) {
+        /* Ready taught where Impact stands (11.482 mm): points left behind it are named in red */
+        hmi_open_page("teach");
+        pump(500);
+        click_text(lv_screen_active(), "Ready");
+        pump(300);
+        click_text(lv_screen_active(), "Teach");
+        pump(300);
+        click_text(lv_layer_top(), "Teach");
+        pump(500);
+        return true;
+    }
+    if (strcmp(name, "teach_behind") == 0) {
+        /* then P1, now behind Ready: what a run would refuse, said when it is selected */
+        hmi_open_page("teach");
+        pump(500);
+        click_text(lv_screen_active(), "HOME");
+        pump(300);
+        return true;
+    }
+    if (strcmp(name, "main_details") == 0) {
+        /* A long press on the first chart (its card holds the row with the point name) */
+        hmi_open_page("main");
+        pump(500);
+        lv_obj_t *l = find_text(lv_screen_active(), "1  HOME");
+        if (l) {
+            lv_obj_send_event(lv_obj_get_parent(lv_obj_get_parent(l)), LV_EVENT_LONG_PRESSED, NULL);
+        }
+        pump(500);
+        return true;
     }
 #if CONFIG_ECAT_PATH
     lv_obj_t *scr = lv_screen_active();

@@ -3,7 +3,7 @@
 # are also built on the PC by firmware/test/run_test.py.
 
 idf_component_register(
-    SRCS "inspect_recipe.c" "inspect_seq.c" "inspect.c" "inspect_console.c"
+    SRCS "inspect_recipe.c" "inspect_seq.c" "inspect.c" "inspect_console.c" "inspect_log.c"
     INCLUDE_DIRS "include"
     REQUIRES esp_common
     PRIV_REQUIRES ecat machine console esp_timer freertos log

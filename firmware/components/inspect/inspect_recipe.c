@@ -30,16 +30,44 @@ void inspect_press_defaults(inspect_press_t *p)
     p->limit_gf = 500.0f;
     p->stroke_mm = 0.5f;
     p->dwell_ms = 0;
-    p->stop_ms = 100;
     p->repeat = 1;
-    for (int i = 0; i < INSPECT_CHECKS; i++) {
-        p->chk[i].at_mm = 0.2f * (float)i; /* limits not set */
-    }
+    p->n_zones = INSPECT_ZONES_N_MAX; /* limits not set */
 }
 
-bool inspect_check_set(const inspect_check_t *c)
+bool inspect_zone_set(const inspect_zone_t *z)
 {
-    return c->max_gf > 0.0f;
+    return z->max_gf > 0.0f;
+}
+
+int inspect_zones_in(const inspect_press_t *q)
+{
+    const int n = q->n_zones < 1 ? 1 : q->n_zones;
+    return (n + 1) / 2;
+}
+
+float inspect_zone_step_mm(const inspect_press_t *q)
+{
+    return q->stroke_mm / (float)inspect_zones_in(q);
+}
+
+float inspect_zone_mm(const inspect_press_t *q, int i, bool *back)
+{
+    const int m = inspect_zones_in(q);
+    const bool b = i >= m;
+    if (back) {
+        *back = b;
+    }
+    /* in: 1..m steps from Start; back: m-1 down to 1 */
+    return inspect_zone_step_mm(q) * (float)(b ? 2 * m - 1 - i : i + 1);
+}
+
+void inspect_press_set_zones(inspect_press_t *q, int n)
+{
+    n = n < 1 ? 1 : n > INSPECT_ZONES_N_MAX ? INSPECT_ZONES_N_MAX : n;
+    q->n_zones = (uint8_t)(n % 2 ? n : n + 1); /* N_MAX is odd: n + 1 stays within it */
+    for (int i = q->n_zones; i < INSPECT_ZONES_N_MAX; i++) {
+        q->zone[i] = (inspect_zone_t){0};
+    }
 }
 
 void inspect_machine_defaults(inspect_machine_t *m)
@@ -56,6 +84,7 @@ void inspect_machine_defaults(inspect_machine_t *m)
     m->approach_mm = 0.5f;
     m->clamp_ms = 300;
     m->fix_ms = 300;
+    m->use_clamp = 0; /* only the fix solenoid (user, 2026-12-06) */
 }
 
 void inspect_recipe_init(inspect_recipe_t *r, const char *name)
@@ -90,9 +119,7 @@ int inspect_recipe_add(inspect_recipe_t *r, int at, const char *name, const int3
     }
     if (r->n_points > 0) {
         p.press = r->pt[at > 0 ? at - 1 : 0].press;
-        for (int i = 0; i < INSPECT_CHECKS; i++) {
-            p.press.chk[i].min_gf = p.press.chk[i].max_gf = 0.0f;
-        }
+        memset(p.press.zone, 0, sizeof(p.press.zone));
     } else {
         inspect_press_defaults(&p.press);
     }
@@ -136,19 +163,17 @@ static void press_sanitize(inspect_press_t *p)
     if (p->dwell_ms > INSPECT_DWELL_MS_MAX) {
         p->dwell_ms = INSPECT_DWELL_MS_MAX;
     }
-    if (p->stop_ms > INSPECT_DWELL_MS_MAX) {
-        p->stop_ms = INSPECT_DWELL_MS_MAX;
-    }
     p->repeat = p->repeat < 1 ? 1 : p->repeat > INSPECT_REPEAT_MAX ? INSPECT_REPEAT_MAX : p->repeat;
-    p->stop = p->stop ? 1 : 0;
-    memset(p->reserved, 0, sizeof(p->reserved));
     p->stroke_mm = clampf(p->stroke_mm, 0.0f, INSPECT_STROKE_MM_MAX);
-    for (int i = 0; i < INSPECT_CHECKS; i++) {
-        inspect_check_t *c = &p->chk[i];
-        c->at_mm = clampf(c->at_mm, 0.0f, INSPECT_STROKE_MM_MAX);
-        c->min_gf = clampf(c->min_gf, 0.0f, INSPECT_FORCE_GF_MAX);
-        c->max_gf = clampf(c->max_gf, 0.0f, INSPECT_FORCE_GF_MAX);
+    inspect_press_set_zones(p, p->n_zones);
+    for (int i = 0; i < p->n_zones; i++) {
+        inspect_zone_t *z = &p->zone[i];
+        z->min_gf = clampf(z->min_gf, 0.0f, INSPECT_FORCE_GF_MAX);
+        z->max_gf = clampf(z->max_gf, 0.0f, INSPECT_FORCE_GF_MAX);
     }
+    p->stop_gf = clampf(p->stop_gf, 0.0f, INSPECT_FORCE_GF_MAX);
+    p->from_contact = p->from_contact ? 1 : 0;
+    memset(p->reserved, 0, sizeof(p->reserved));
 }
 
 void inspect_recipe_sanitize(inspect_recipe_t *r)
@@ -187,6 +212,8 @@ void inspect_machine_sanitize(inspect_machine_t *m)
     if (m->fix_ms > INSPECT_SETTLE_MS_MAX) {
         m->fix_ms = INSPECT_SETTLE_MS_MAX;
     }
+    m->use_clamp = m->use_clamp ? 1 : 0;
+    memset(m->reserved, 0, sizeof(m->reserved));
 }
 
 static const char *point_check(const inspect_point_t *p, const inspect_machine_t *m)
@@ -195,7 +222,7 @@ static const char *point_check(const inspect_point_t *p, const inspect_machine_t
     const int dir = m->impact_dir < 0 ? -1 : 1;
     /* 64-bit: the difference of two int32 positions may not fit an int32. */
     if (((int64_t)p->pos[INSPECT_AX_IMPACT] - m->safe_impact) * dir <= 0) {
-        return "Start is not in front of the safe position (check the Impact direction)";
+        return "Start is behind Ready: check Ready or I+ / I-";
     }
     if (!(q->stroke_mm >= 0.01f)) {
         return "Press distance must be above 0";
@@ -206,18 +233,24 @@ static const char *point_check(const inspect_point_t *p, const inspect_machine_t
     if (!(q->limit_gf > q->contact_gf)) {
         return "Limit force must be above the contact force";
     }
-    for (int i = 0; i < INSPECT_CHECKS; i++) {
-        const inspect_check_t *c = &q->chk[i];
-        if (i > 0 && !(c->at_mm > q->chk[i - 1].at_mm)) {
-            return "The check positions must rise from 1 to 3";
-        }
-        if (c->at_mm > q->stroke_mm + 1e-4f) {
-            return "A check position is past the press distance";
-        }
-        if (c->min_gf > 0.0f && !(c->max_gf > c->min_gf)) {
+    if (q->stop_gf > 0.0f && !(q->stop_gf > q->contact_gf)) {
+        return "Stop force must be above the contact force (or 0: off)";
+    }
+    if (q->stop_gf > 0.0f && !(q->stop_gf < q->limit_gf)) {
+        return "Stop force must be below the limit force";
+    }
+    if (q->n_zones < 1 || q->n_zones > INSPECT_ZONES_N_MAX || q->n_zones % 2 == 0) {
+        return "The number of zones must be 1, 3, 5, 7 or 9";
+    }
+    if (inspect_zone_step_mm(q) < INSPECT_ZONE_MM_MIN - 1e-6f) {
+        return "Zones closer than 0.01 mm: fewer zones or a longer press";
+    }
+    for (int i = 0; i < q->n_zones; i++) {
+        const inspect_zone_t *z = &q->zone[i];
+        if (z->min_gf > 0.0f && !(z->max_gf > z->min_gf)) {
             return "Max force must be above Min";
         }
-        if (inspect_check_set(c) && !(q->limit_gf > c->max_gf)) {
+        if (inspect_zone_set(z) && !(q->limit_gf > z->max_gf)) {
             return "Limit force must be above every Max force";
         }
     }

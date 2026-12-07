@@ -4,9 +4,12 @@
  *   Date,Time,QR,Model,Result,P1,P2,...,Counter
  *   2026-12-04,14:05:32,R9ABC123,Watch 7,NG,0.4-144.0-129.5-NG,0.6-151.2-160.8-OK,128
  *
- * P<n> is a point of the cycle: the force in gf at its three check positions and its result, joined
- * with '-'. A force below 0 (noise of a free probe) is written 0.0, so '-' is always the separator;
- * a force that was not measured is "x". Points left out of the cycle have no column.
+ * P<n> is a point of the cycle: the force in gf at each of its zones in the order Impact passes them
+ * (as many as the point has, up to 9: first the way in, then the way back; three in the example) and
+ * its result, joined with '-'. A force below 0 (noise of a free probe) is written 0.0, so '-' is
+ * always the separator; a zone that was not measured is "x". Points left out of the cycle have no
+ * column. (Until 2026-12-05: the force at three positions; until 12-06 the average over equal parts
+ * of the way in; the layout of the file has not been settled with the user yet.)
  *
  * Portable C, no ESP-IDF: also built on the PC by firmware/test.
  */
@@ -24,7 +27,7 @@ extern "C" {
 #endif
 
 #define RESULT_QR_LEN   128  /*!< With the end zero */
-#define RESULT_LINE_MAX 1024 /*!< Enough for the longest line: 16 points and a QR full of quotes */
+#define RESULT_LINE_MAX 2048 /*!< Enough for the longest line: 16 points of 10 zones and a QR full of quotes */
 
 typedef struct {
     struct tm local;     /*!< When the cycle ended; tm_year 0: the clock was not set */
@@ -36,8 +39,9 @@ typedef struct {
     struct {
         uint8_t no;      /*!< Number in the recipe, from 1 */
         uint8_t verdict;
-        uint8_t have;    /*!< Bit per check */
-        float gf[INSPECT_CHECKS];
+        uint8_t n_zones;
+        uint16_t have;   /*!< Bit per zone */
+        float gf[INSPECT_ZONES_MAX]; /*!< Average force of each zone */
     } pt[INSPECT_MAX_POINTS];
 } result_rec_t;
 

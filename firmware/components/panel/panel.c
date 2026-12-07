@@ -30,7 +30,6 @@ static const char *TAG = "panel";
 #define POLL_MS       10
 #define DEBOUNCE      3     /* equal samples in a row: 30 ms */
 #define TWO_HAND_US   500000
-#define SLOW_BLINK_US 500000
 #define FAST_BLINK_US 150000
 #define TASK_STACK    4096
 #define TASK_PRIO     5
@@ -214,16 +213,6 @@ static void link_cycle(void)
     }
 }
 
-static bool all_homed(void)
-{
-    for (int i = 0; i < INSPECT_AX_COUNT; i++) {
-        if (!s_v.ax[i].present || !s_v.ax[i].homed) {
-            return false;
-        }
-    }
-    return true;
-}
-
 static void beep(int beeps, int half_ms)
 {
     s_buz.start = esp_timer_get_time();
@@ -294,16 +283,14 @@ static void outputs(int64_t now)
     const inspect_status_t *st = &s_v.seq;
     const bool running = st->busy && st->run == INSPECT_RUN_CYCLE;
     const bool error = st->state == INSPECT_ST_ERROR || s_v.emergency;
-    const bool ready = !st->busy && !error && s_v.bus_ok && all_homed() && !s_p.active[PANEL_IN_STOP];
-    const bool slow = (now / SLOW_BLINK_US) % 2 == 0;
     const bool fast = (now / FAST_BLINK_US) % 2 == 0;
     /* What the buzzer says: the end of a cycle, or a new error (not one that was there at start-up) */
     static bool was_running, was_error = true;
     if (error && !was_error) {
         beep(5, 500);
-    } else if (was_running && !st->busy && st->done && st->verdict == INSPECT_V_OK) {
+    } else if (was_running && !st->busy && st->done && !st->test && st->verdict == INSPECT_V_OK) {
         beep(1, 150);
-    } else if (was_running && !st->busy && st->done && st->verdict == INSPECT_V_NG) {
+    } else if (was_running && !st->busy && st->done && !st->test && st->verdict == INSPECT_V_NG) {
         beep(3, 200);
     }
     was_running = running;
@@ -313,9 +300,9 @@ static void outputs(int64_t now)
                       (t / s_buz.half_us) % 2 == 0;
 
     bool want[PANEL_OUT_COUNT] = {
-        [PANEL_OUT_OK] = !st->busy && st->verdict == INSPECT_V_OK,
-        [PANEL_OUT_NG] = !st->busy && st->verdict == INSPECT_V_NG,
-        [PANEL_OUT_START_LAMP] = running || (ready && slow),
+        [PANEL_OUT_OK] = !st->busy && !st->test && st->verdict == INSPECT_V_OK, /* a Test (Main) lights neither */
+        [PANEL_OUT_NG] = !st->busy && !st->test && st->verdict == INSPECT_V_NG,
+        [PANEL_OUT_START_LAMP] = running, /* no "ready" blinking (user, 2026-12-06) */
         [PANEL_OUT_STOP_LAMP] = error ? fast : !st->busy,
         [PANEL_OUT_RESET_LAMP] = error && !s_v.emergency && fast,
         [PANEL_OUT_BUZZER] = buzz,

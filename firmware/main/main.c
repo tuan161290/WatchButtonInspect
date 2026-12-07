@@ -3,10 +3,12 @@
  * EtherCAT master, axes, HMI, alarms, console) on the Waveshare ESP32-P4-Module-DEV-KIT with the
  * 4" display (components/board, components/hmi), plus the load cell (components/loadcell), the
  * inspection sequence (components/inspect), the operator panel, buzzer and fixture solenoids
- * (components/panel), and the results: QR scanner, counter, USB flash disk (components/result).
+ * (components/panel), the results: QR scanner, counter, USB flash disk (components/result), and the
+ * curves for the web page on a PC (components/chartlink).
  */
 
 #include "app_core.h"
+#include "chartlink.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "inspect.h"
@@ -58,6 +60,11 @@ void app_main(void)
     const esp_err_t res = result_start();
     if (res != ESP_OK) {
         ESP_LOGE(TAG, "results not started completely (%s)", esp_err_to_name(res));
+    }
+    /* The curves for the web page on a PC; nothing depends on it. */
+    const esp_err_t chart = chartlink_start();
+    if (chart != ESP_OK) {
+        ESP_LOGE(TAG, "chart link not started (%s)", esp_err_to_name(chart));
     }
     /* Without the ADC the machine still homes, jogs and runs dry; only measuring is refused. */
     const esp_err_t err = loadcell_start();

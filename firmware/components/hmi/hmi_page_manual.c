@@ -1,6 +1,11 @@
 /*
  * Jog (mockup Manual.dc.html, own rail item on the 4" layout): pick an axis, see its position and
  * drive state, switch the servo on/off, reset alarms, home, and jog it (continuous or by steps).
+ * The header acts on every drive of the bus (user, 2026-12-05 .. 12-06, short names to save room):
+ * All reset (as Reset on Main and the panel: leaves a stopped run's error, clears the alarm of every
+ * drive), All on (resets a drive fault first, as homing does, and says which drive stayed off), All ORG
+ * (the machine's homing, as ORG on Main: Impact first, then X and A, all three to Ready; asks first)
+ * and All off.
  *
  * Axes come from ecat_axes_read() (the drives of the accepted topology, bus in OP); commands go
  * through ecat_axis_command(). Continuous jog is hold-to-run: the command is repeated every
@@ -21,6 +26,7 @@
 #include "esp_attr.h"
 #include "ecat_axis.h"
 #include "hmi_internal.h"
+#include "inspect.h"
 #include "machine_params.h"
 
 #define POLL_MS               50
@@ -30,6 +36,8 @@
  * two jog buttons. Pulses, drive error and Move to are left out (Teaching has Go to). */
 #define LEFT_W                300
 #define SEG_H                 HMI_TOUCH_H
+#define NOTICE_MS             4000
+#define ALL_ON_MS             5000 /* All servo on gives up on a drive still in fault after this */
 
 static const double s_steps[] = {0.01, 0.1, 1.0, 10.0}; /* in the axis' position unit (mm or rev) */
 static const char *const s_step_labels[] = {"0.01", "0.1", "1.0", "10"};
@@ -70,9 +78,15 @@ static struct {
     lv_obj_t *plus_label, *minus_label;
     lv_obj_t *plus_btn, *minus_btn;
     lv_obj_t *hint;
+    /* All servo on / off: what they did, shown on the message line for NOTICE_MS */
+    char notice[64];
+    bool notice_bad;
+    uint32_t notice_at;  /* 0: none */
+    uint32_t all_on_at;  /* All servo on waiting for fault resets, 0: not */
 } s_m;
 
 static EXT_RAM_BSS_ATTR ecat_axes_status_t s_ax; /* snapshot, ~1 KB, PSRAM: not on the LVGL stack */
+static EXT_RAM_BSS_ATTR inspect_view_t s_iv;    /* All reset / All ORG: the machine's run */
 
 static void build(void);
 
@@ -209,6 +223,187 @@ static void open_ethercat_cb(lv_event_t *e)
 
 static void update(void);
 
+/* ---- All axes: servo on / off ---- */
+
+/* ms since a time stamp taken as lv_tick_get() | 1; signed, so the stamp may be 1 ms ahead (the | 1
+ * makes 0 mean "none"), where lv_tick_elaps() would wrap to almost 2^32 */
+static int32_t since(uint32_t t)
+{
+    return (int32_t)(lv_tick_get() - t);
+}
+
+static bool in_fault(const ecat_axis_status_t *a)
+{
+    return a->cia_state == ECAT_CIA_FAULT || a->cia_state == ECAT_CIA_FAULT_REACTION;
+}
+
+static void notice(const char *text, bool bad)
+{
+    strlcpy(s_m.notice, text, sizeof(s_m.notice));
+    s_m.notice_bad = bad;
+    s_m.notice_at = lv_tick_get() | 1;
+    update();
+}
+
+/* One step of All servo on: servo on for every available drive that is off and idle; a drive in fault
+ * gets a fault reset first (as homing does), then servo on once the reset is through.
+ * @return true when every available drive is on */
+static bool all_on_step(bool first)
+{
+    bool all = true, queued = true;
+    for (uint8_t i = 0; i < s_ax.n_axes; i++) {
+        const ecat_axis_status_t *a = &s_ax.axis[i];
+        if (!a->available || a->enabled) {
+            continue;
+        }
+        all = false;
+        if (a->job != ECAT_JOB_IDLE) {
+            continue; /* resetting or switching on */
+        }
+        if (in_fault(a)) {
+            if (first) {
+                queued = hmi_axis_cmd(i, a->name, a->units_per_rev, ECAT_AXIS_RESET, 0, 0, 0) && queued;
+            }
+        } else {
+            queued = hmi_axis_cmd(i, a->name, a->units_per_rev, ECAT_AXIS_ENABLE, 0, 0, 0) && queued;
+        }
+    }
+    if (!queued) {
+        notice("Command not sent: queue full", true);
+    }
+    return all;
+}
+
+/* The drives that are available and still off, as "AX1, AX3" */
+static void names_off(char *t, size_t n)
+{
+    t[0] = '\0';
+    for (uint8_t i = 0; i < s_ax.n_axes; i++) {
+        const ecat_axis_status_t *a = &s_ax.axis[i];
+        if (a->available && !a->enabled) {
+            if (t[0]) {
+                strlcat(t, ", ", n);
+            }
+            strlcat(t, a->name, n);
+        }
+    }
+}
+
+/* Poll: follow All servo on until every drive is on, or give up */
+static void all_on_poll(void)
+{
+    if (!s_m.all_on_at) {
+        return;
+    }
+    char t[64], names[40];
+    if (all_on_step(false)) {
+        s_m.all_on_at = 0;
+        notice("Servo on: every axis", false);
+    } else if (since(s_m.all_on_at) > ALL_ON_MS) {
+        s_m.all_on_at = 0;
+        names_off(names, sizeof(names));
+        snprintf(t, sizeof(t), "Still off: %s", names);
+        notice(t, true);
+    }
+}
+
+static void all_on_cb(lv_event_t *e)
+{
+    (void)e;
+    ecat_axes_read(&s_ax);
+    if (all_on_step(true)) {
+        notice("Every servo is on already", false);
+        return;
+    }
+    s_m.all_on_at = lv_tick_get() | 1;
+    notice("Switching every servo on...", false);
+}
+
+static void all_off_cb(lv_event_t *e)
+{
+    (void)e;
+    jog_stop();
+    s_m.all_on_at = 0;
+    ecat_axes_read(&s_ax);
+    bool queued = true;
+    for (uint8_t i = 0; i < s_ax.n_axes; i++) {
+        const ecat_axis_status_t *a = &s_ax.axis[i];
+        queued = hmi_axis_cmd(i, a->name, a->units_per_rev, ECAT_AXIS_DISABLE, 0, 0, 0) && queued;
+    }
+    notice(queued ? "Servo off: every axis" : "Command not sent: queue full", !queued);
+}
+
+/* ---- All axes: reset, ORG ---- */
+
+static void all_reset_cb(lv_event_t *e)
+{
+    (void)e;
+    inspect_view(&s_iv);
+    if (s_iv.emergency) {
+        notice("Release the emergency stop first", true);
+        return;
+    }
+    if (s_iv.seq.busy) {
+        notice("Not while a run is in progress", true);
+        return;
+    }
+    jog_stop();
+    s_m.all_on_at = 0;
+    ecat_axes_read(&s_ax); /* before the reset: which drives were in alarm */
+    inspect_reset();       /* the run's error; the machine's three axes get their reset there too */
+    char names[40] = "", t[64];
+    bool queued = true;
+    for (uint8_t i = 0; i < s_ax.n_axes; i++) {
+        const ecat_axis_status_t *a = &s_ax.axis[i];
+        if (!a->available || (!in_fault(a) && a->error == ECAT_AXERR_NONE)) {
+            continue;
+        }
+        queued = hmi_axis_cmd(i, a->name, a->units_per_rev, ECAT_AXIS_RESET, 0, 0, 0) && queued;
+        if (names[0]) {
+            strlcat(names, ", ", sizeof(names));
+        }
+        strlcat(names, a->name, sizeof(names));
+    }
+    if (!queued) {
+        snprintf(t, sizeof(t), "Command not sent: queue full");
+    } else if (names[0]) {
+        snprintf(t, sizeof(t), "Reset: %s", names);
+    } else {
+        snprintf(t, sizeof(t), "Reset: no axis in alarm");
+    }
+    notice(t, !queued);
+}
+
+static void all_home_confirm_cb(bool ok, void *user)
+{
+    (void)user;
+    if (!ok) {
+        return;
+    }
+    jog_stop();
+    s_m.all_on_at = 0;
+    const inspect_request_t rq = {.run = INSPECT_RUN_HOME, .point = -1};
+    const char *why = "";
+    const inspect_err_t err = inspect_run(&rq, &why);
+    char t[64];
+    if (err == INSPECT_ERR_NONE) {
+        snprintf(t, sizeof(t), "Homing: Impact first, then X and A");
+    } else {
+        snprintf(t, sizeof(t), "%s%s%s", inspect_err_text(err), why && *why ? ": " : "", why ? why : "");
+    }
+    notice(t, err != INSPECT_ERR_NONE);
+}
+
+static void all_home_cb(lv_event_t *e)
+{
+    (void)e;
+    jog_stop();
+    hmi_confirm("Home all axes?",
+                "The servos switch on. Impact homes first and backs off to Ready, then X and A home and go to "
+                "Ready. Keep hands out of the machine.",
+                "Home", false, all_home_confirm_cb, NULL);
+}
+
 static void axis_pick_cb(int index, void *user)
 {
     (void)user;
@@ -294,8 +489,16 @@ static void update(void)
     } else {
         strlcpy(t, a->enabled ? "Ready" : "Servo off", sizeof(t));
     }
+    bool bad = a->error != ECAT_AXERR_NONE;
+    if (s_m.notice_at && !s_m.all_on_at && since(s_m.notice_at) > NOTICE_MS) {
+        s_m.notice_at = 0;
+    }
+    if (s_m.notice_at) { /* All servo on / off said something: it stands for a moment */
+        strlcpy(t, s_m.notice, sizeof(t));
+        bad = s_m.notice_bad;
+    }
     set_text(s_m.message, t);
-    lv_obj_set_style_text_color(s_m.message, HMI_C(a->error != ECAT_AXERR_NONE ? HMI_CRITICAL : HMI_TEXT_2), 0);
+    lv_obj_set_style_text_color(s_m.message, HMI_C(bad ? HMI_CRITICAL : HMI_TEXT_2), 0);
 
     set_text(s_m.servo_label, a->enabled ? "Servo off" : "Servo on");
 
@@ -334,6 +537,7 @@ static void poll_cb(lv_timer_t *t)
         build();
         return;
     }
+    all_on_poll();
     update();
 }
 
@@ -404,9 +608,23 @@ lv_obj_t *hmi_manual_header(lv_obj_t *root, hmi_manual_view_t view)
     return row;
 }
 
+static void header_button(lv_obj_t *row, const char *text, lv_event_cb_t cb)
+{
+    lv_obj_t *b = hmi_control(row, LV_SIZE_CONTENT, HMI_HEADER_H);
+    lv_obj_set_style_pad_hor(b, 16, 0);
+    hmi_label(b, text, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+}
+
 static void header(void)
 {
     lv_obj_t *row = hmi_manual_header(s_m.root, HMI_MANUAL_JOG);
+    if (s_ax.in_op && s_ax.n_axes > 0) { /* every drive of the bus at once, in the order of use */
+        header_button(row, "All reset", all_reset_cb);
+        header_button(row, "All on", all_on_cb);
+        header_button(row, "All ORG", all_home_cb);
+        header_button(row, "All off", all_off_cb);
+    }
     s_m.status_tag = hmi_tag(row, true);
 }
 

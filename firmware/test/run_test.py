@@ -4,6 +4,10 @@
     mb_test   the Modbus link to the IO board: the master of components/panel against the slave
               of stm32/io_board
     result_test  the result file's lines and the scanner input (components/result)
+    chart_test the lines of the chart link to the web page on a PC (components/chartlink)
+    axis_test the CiA402 axis layer (components/ecat/ecat_axis.c) against its simulated drive
+    log_test  seq_test again with the run log (components/inspect/inspect_log.c) following it;
+              SEQ_LOG_PRINT=1 prints the log
 
     python firmware/test/run_test.py
 
@@ -23,6 +27,9 @@ BUILD = os.path.join(tempfile.gettempdir(), "watchbtn_test")
 INSPECT = os.path.join(COMPS, "inspect")
 PANEL = os.path.join(COMPS, "panel")
 RESULT = os.path.join(COMPS, "result")
+ECAT = os.path.join(COMPS, "ecat")
+CHARTLINK = os.path.join(COMPS, "chartlink")
+STUBS = os.path.join(HERE, "pc_stubs")
 TESTS = [
     ("seq_test", [os.path.join(HERE, "seq_test.c"), os.path.join(INSPECT, "inspect_seq.c"),
                   os.path.join(INSPECT, "inspect_recipe.c")],
@@ -33,6 +40,17 @@ TESTS = [
     ("result_test", [os.path.join(HERE, "result_test.c"), os.path.join(RESULT, "result_csv.c"),
                      os.path.join(INSPECT, "inspect_recipe.c")],
      [os.path.join(RESULT, "include"), os.path.join(INSPECT, "include")]),
+    ("chart_test", [os.path.join(HERE, "chart_test.c"), os.path.join(CHARTLINK, "chartlink_fmt.c"),
+                    os.path.join(INSPECT, "inspect_recipe.c")],
+     [os.path.join(CHARTLINK, "include"), os.path.join(INSPECT, "include")]),
+    ("axis_test", [os.path.join(HERE, "axis_test.c"), os.path.join(ECAT, "ecat_axis.c")],
+     [STUBS, os.path.join(ECAT, "include")],
+     ["/experimental:c11atomics", "/Zc:preprocessor", '/FI"%s"' % os.path.join(STUBS, "axis_compat.h")]),
+    ("log_test", [os.path.join(HERE, "seq_test.c"), os.path.join(INSPECT, "inspect_seq.c"),
+                  os.path.join(INSPECT, "inspect_recipe.c"), os.path.join(INSPECT, "inspect_log.c"),
+                  os.path.join(HERE, "log_stubs.c")],
+     [os.path.join(INSPECT, "include"), INSPECT, os.path.join(ECAT, "include"), STUBS],
+     ["/DSEQ_LOG", "/Zc:preprocessor", '/FI"%s"' % os.path.join(STUBS, "log_compat.h")]),
 ]
 
 
@@ -47,12 +65,12 @@ def find_vs():
     sys.exit("Visual Studio with the C++ tools (cl.exe) not found")
 
 
-def build(devcmd, name, sources, includes):
+def build(devcmd, name, sources, includes, flags=()):
     out = os.path.join(BUILD, name)
     os.makedirs(out, exist_ok=True)
     exe = os.path.join(out, name + ".exe")
-    cl = 'cl /nologo /std:c17 /W4 /WX /wd4204 /wd4221 /D_CRT_SECURE_NO_WARNINGS %s /Fo"%s\\\\" /Fe"%s" %s' % (
-        " ".join('/I"%s"' % i for i in includes), out, exe, " ".join('"%s"' % s for s in sources))
+    cl = 'cl /nologo /std:c17 /W4 /WX /wd4204 /wd4221 /D_CRT_SECURE_NO_WARNINGS %s %s /Fo"%s\\\\" /Fe"%s" %s' % (
+        " ".join(flags), " ".join('/I"%s"' % i for i in includes), out, exe, " ".join('"%s"' % s for s in sources))
     # 2>nul: VsDevCmd prints "'vswhere.exe' is not recognized" on some installs; it still works.
     cmd = 'cmd /c ""%s" -arch=x64 -host_arch=x64 -no_logo 2>nul && %s"' % (devcmd, cl)
     if subprocess.run(cmd, shell=True).returncode != 0:
@@ -63,8 +81,11 @@ def build(devcmd, name, sources, includes):
 def main():
     devcmd = find_vs()
     failed = 0
-    for name, sources, includes in TESTS:
-        exe = build(devcmd, name, sources, includes)
+    only = sys.argv[1:]
+    for name, sources, includes, *flags in TESTS:
+        if only and name not in only:
+            continue
+        exe = build(devcmd, name, sources, includes, flags[0] if flags else ())
         if subprocess.run([exe]).returncode != 0:
             failed += 1
     sys.exit(1 if failed else 0)
