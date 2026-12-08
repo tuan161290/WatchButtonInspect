@@ -111,7 +111,7 @@ static int cmd_cpu(int argc, char **argv)
 
 static int cmd_bench(int argc, char **argv)
 {
-    static const char *const pages[] = {"main", "jog",    "teach",    "io",     "alarms",  "settings",
+    static const char *const pages[] = {"main", "results", "jog", "teach",  "io",     "alarms",  "settings",
                                         "time", "servo", "ethercat", "system", "network", "info"};
     const int rounds = argc > 1 ? atoi(argv[1]) : 2;
     if (argc > 2 || rounds < 1 || rounds > 10) {
@@ -877,7 +877,7 @@ static int cmd_screenshot(int argc, char **argv)
 static int cmd_page(int argc, char **argv)
 {
     if (argc != 2 || !hmi_open_page(argv[1])) {
-        printf("Use: page main|manual|teach|" PAGE_INTERP "io|alarms|settings|servo|ethercat|system|info|loadcell\n");
+        printf("Use: page main|results|manual|teach|" PAGE_INTERP "io|alarms|settings|servo|ethercat|system|info|loadcell\n");
         return 1;
     }
     return 0;

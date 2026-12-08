@@ -72,6 +72,8 @@ static SemaphoreHandle_t s_lock;
 static result_cfg_t s_cfg = {.baud = 9600};
 static EXT_RAM_BSS_ATTR result_status_t s_st;
 static EXT_RAM_BSS_ATTR result_rec_t s_wait[RESULT_WAIT_MAX];
+static EXT_RAM_BSS_ATTR result_rec_t s_hist[RESULT_HIST_MAX]; /* watch seq at [(seq - 1) % MAX] */
+static uint32_t s_hist_seq;
 static uint32_t s_head;    /* oldest line waiting */
 static uint32_t s_qr_seq;  /* +1 with every code */
 static uint32_t s_run_seq; /* the code the running cycle started with */
@@ -127,21 +129,23 @@ static void finished(void *ctx, const inspect_recipe_t *recipe, const inspect_st
     s_st.ok += st->verdict == INSPECT_V_OK;
     s_st.ng += st->verdict == INSPECT_V_NG;
     s_cnt_dirty = true;
+    result_rec_t *r = &s_hist[s_hist_seq % RESULT_HIST_MAX];
+    memset(r, 0, sizeof(*r));
+    if (machine_clock_valid()) {
+        const time_t t = time(NULL);
+        localtime_r(&t, &r->local);
+    }
+    memcpy(r->qr, s_run_qr, sizeof(r->qr));
+    result_rec_points(r, recipe, st);
+    r->counter = s_st.total;
+    r->seq = ++s_hist_seq;
     if (s_cfg.save_usb) {
         if (s_st.waiting == RESULT_WAIT_MAX) {
             s_head = (s_head + 1) % RESULT_WAIT_MAX;
             s_st.waiting--;
             s_st.lost++;
         }
-        result_rec_t *r = &s_wait[(s_head + s_st.waiting) % RESULT_WAIT_MAX];
-        memset(r, 0, sizeof(*r));
-        if (machine_clock_valid()) {
-            const time_t t = time(NULL);
-            localtime_r(&t, &r->local);
-        }
-        memcpy(r->qr, s_run_qr, sizeof(r->qr));
-        result_rec_points(r, recipe, st);
-        r->counter = s_st.total;
+        s_wait[(s_head + s_st.waiting) % RESULT_WAIT_MAX] = *r;
         s_st.waiting++;
     }
     if (s_run_seq == s_qr_seq) {
@@ -549,6 +553,31 @@ void result_counter_reset(void)
     s_cnt_dirty = true;
     unlock();
     wake();
+}
+
+uint32_t result_hist_seq(void)
+{
+    if (s_lock == NULL) {
+        return 0;
+    }
+    lock();
+    const uint32_t seq = s_hist_seq;
+    unlock();
+    return seq;
+}
+
+bool result_hist_get(uint32_t i, result_rec_t *out)
+{
+    if (s_lock == NULL) {
+        return false;
+    }
+    lock();
+    const bool ok = i < s_hist_seq && i < RESULT_HIST_MAX;
+    if (ok) {
+        *out = s_hist[(s_hist_seq - 1 - i) % RESULT_HIST_MAX];
+    }
+    unlock();
+    return ok;
 }
 
 /* ---- Console ---- */

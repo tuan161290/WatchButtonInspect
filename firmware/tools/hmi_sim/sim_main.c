@@ -124,9 +124,12 @@ static bool scene(const char *name)
                                             {"teach_hold", "teach", "Hold watch", NULL},
                                             {"teach_speed", "teach", "Ready", "Speed"},
                                             {"jog_all_off", "jog", "All off", NULL},
-                                            {"main_bypass", "main", "Bypass\nsensor", NULL},
+                                            {"main_bypass", "main", "Bypass sensor", NULL},
                                             {"main_test", "main", "Test", NULL},
                                             {"main_test_set", "main", "Set Start -0.246", NULL},
+                                            {"results_ng", "results", "NG 7", NULL},
+                                            {"results_detail", "results", "128", NULL},
+                                            {"results_ng_detail", "results", "NG 7", "128"},
                                             {"jog_all_reset", "jog", "All reset", NULL},
                                             {"jog_all_org", "jog", "All ORG", NULL},
                                             {"loadcell_weight", "loadcell", "Weight", NULL}};
@@ -165,7 +168,7 @@ static bool scene(const char *name)
         /* A long press on the first chart (its card holds the row with the point name) */
         hmi_open_page("main");
         pump(500);
-        lv_obj_t *l = find_text(lv_screen_active(), "1  HOME");
+        lv_obj_t *l = find_text(lv_screen_active(), "HOME");
         if (l) {
             lv_obj_send_event(lv_obj_get_parent(lv_obj_get_parent(l)), LV_EVENT_LONG_PRESSED, NULL);
         }
@@ -235,7 +238,7 @@ static bool open_dialog(const char *name)
 
 int main(int argc, char **argv)
 {
-    static const char *const all[] = {"main",     "jog",      "teach",
+    static const char *const all[] = {"main",     "results",  "jog",      "teach",
 #if CONFIG_ECAT_PATH
                                       "interp",
 #endif

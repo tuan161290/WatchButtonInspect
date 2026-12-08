@@ -30,22 +30,29 @@ extern "C" {
 #define RESULT_LINE_MAX 2048 /*!< Enough for the longest line: 16 points of 10 zones and a QR full of quotes */
 
 typedef struct {
+    uint8_t no;          /*!< Number in the recipe, from 1 */
+    uint8_t verdict;
+    uint8_t n_zones;
+    bool no_contact;     /*!< The contact force was not reached by End */
+    uint16_t have;       /*!< Bit per zone */
+    uint16_t bad;        /*!< Bit per zone: out of its range */
+    float peak_gf;       /*!< Highest force of the press */
+    float gf[INSPECT_ZONES_MAX]; /*!< Average force of each zone */
+} result_pt_t;
+
+typedef struct {
     struct tm local;     /*!< When the cycle ended; tm_year 0: the clock was not set */
     char qr[RESULT_QR_LEN];
     char model[INSPECT_NAME_LEN];
     uint8_t verdict;     /*!< inspect_verdict_t */
     uint8_t n;           /*!< Points tested */
     uint32_t counter;    /*!< Counter of the machine after this watch */
-    struct {
-        uint8_t no;      /*!< Number in the recipe, from 1 */
-        uint8_t verdict;
-        uint8_t n_zones;
-        uint16_t have;   /*!< Bit per zone */
-        float gf[INSPECT_ZONES_MAX]; /*!< Average force of each zone */
-    } pt[INSPECT_MAX_POINTS];
+    uint32_t seq;        /*!< Watch since start-up, from 1 (result.h history) */
+    uint32_t tact_ms;    /*!< Tact time of the cycle */
+    result_pt_t pt[INSPECT_MAX_POINTS]; /*!< The tested ones, n of them */
 } result_rec_t;
 
-/** Fill the points and the verdict of `r` from a finished cycle. */
+/** Fill the points, the verdict and the tact time of `r` from a finished cycle. */
 void result_rec_points(result_rec_t *r, const inspect_recipe_t *recipe, const inspect_status_t *st);
 
 /** Both end with "\r\n". @return length, 0 if `out` is too small */

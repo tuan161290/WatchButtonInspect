@@ -52,6 +52,7 @@ void result_rec_points(result_rec_t *r, const inspect_recipe_t *recipe, const in
     memcpy(r->model, recipe->name, sizeof(r->model));
     r->model[sizeof(r->model) - 1] = '\0';
     r->verdict = st->verdict;
+    r->tact_ms = st->run_ms;
     r->n = 0;
     for (int i = 0; i < recipe->n_points && i < INSPECT_MAX_POINTS; i++) {
         const inspect_result_t *res = &st->res[i];
@@ -61,7 +62,10 @@ void result_rec_points(result_rec_t *r, const inspect_recipe_t *recipe, const in
         r->pt[r->n].no = (uint8_t)(i + 1);
         r->pt[r->n].verdict = res->verdict;
         r->pt[r->n].n_zones = res->n_zones > INSPECT_ZONES_MAX ? INSPECT_ZONES_MAX : res->n_zones;
+        r->pt[r->n].no_contact = res->no_contact;
         r->pt[r->n].have = res->zone_have;
+        r->pt[r->n].bad = res->zone_bad;
+        r->pt[r->n].peak_gf = res->peak_gf;
         memcpy(r->pt[r->n].gf, res->zone_gf, sizeof(r->pt[r->n].gf));
         r->n++;
     }

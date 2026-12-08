@@ -70,6 +70,12 @@
 #define HMI_TITLE_PX  26  /* page titles */
 #define HMI_FS_BIG    40  /* KPI values */
 #define HMI_FS_HUGE   48  /* the clock on Settings > Time, the live force */
+/* v3 ramp (Windows type ramp x 1.1, canvas mockup "v3"): pages redone for v3 use these */
+#define HMI_FS_CAPTION 13 /* captions, units, card numbers */
+#define HMI_FS_TEXT    15 /* body, buttons, list rows */
+#define HMI_FS_STRONG  17 /* card titles, emphasised lines */
+#define HMI_FS_VALUE   20 /* counters */
+#define HMI_BTN_H      46 /* v3 buttons */
 #define HMI_TOUCH_H   64  /* buttons, fields, segmented controls: about 7 mm */
 #define HMI_ROW_H     60  /* list rows */
 #define HMI_ICON_BTN  26  /* icon inside a button */
@@ -168,7 +174,24 @@ lv_obj_t *hmi_pill(lv_obj_t *parent, const char *text, bool selected, bool enabl
 
 /** Small rounded tag (24 px) with optional dot; recolour it with hmi_tag_set(). */
 lv_obj_t *hmi_tag(lv_obj_t *parent, bool dot);
+/** v3 badge (22 px, 13 px semibold): OK, NG, Now; recolour it with hmi_tag_set(). */
+/**
+ * v3 dialog on the top layer (Windows 11 ContentDialog): `body` a white column (pad 24, gap 12), `footer`
+ * a grey row below a line (pad 20, buttons at the right). h <= 0: as high as the content, else fixed
+ * with `body` taking the room. Delete the returned overlay to close it.
+ */
+lv_obj_t *hmi_dialog(int32_t w, int32_t h, lv_obj_t **body, lv_obj_t **footer);
+lv_obj_t *hmi_badge(lv_obj_t *parent);
 void hmi_tag_set(lv_obj_t *tag, const char *text, uint32_t bg, uint32_t fg);
+/**
+ * v3 SelectorBar: text items in a row, the selected one semibold with an accent line below it.
+ * A tap selects the item, then `cb` gets LV_EVENT_CLICKED with the index as
+ * lv_obj_get_index(lv_event_get_current_target_obj(e)) and `user` as its user data.
+ */
+lv_obj_t *hmi_selector_bar(lv_obj_t *parent, const char *const *labels, int n, int selected, lv_event_cb_t cb,
+                           void *user);
+void hmi_selector_bar_select(lv_obj_t *bar, int index);
+void hmi_selector_bar_set_text(lv_obj_t *bar, int index, const char *text);
 
 /** 12 px status lamp: filled when on, an outline ring when off. */
 lv_obj_t *hmi_lamp(lv_obj_t *parent);
@@ -297,6 +320,7 @@ void hmi_icon_set(lv_obj_t *icon, hmi_icon_t glyph);
  * a Settings sub-page; Jog and Teaching are the views of the Manual page, each with its own item. */
 typedef enum {
     HMI_PAGE_MAIN,
+    HMI_PAGE_RESULTS, /* the last watches (user, 2026-12-08: v3) */
     HMI_PAGE_TEACH,
     HMI_PAGE_JOG,
     HMI_PAGE_ALARMS,
@@ -322,6 +346,8 @@ bool hmi_shell_running(void);
 lv_obj_t *hmi_page_header(lv_obj_t *page, const char *title, const char *caption, uint32_t caption_color);
 
 void hmi_page_main_create(lv_obj_t *page);
+/** The last watches: list, filter, the forces of one (hmi_page_results.c). */
+void hmi_page_results_create(lv_obj_t *page);
 /** Follow the inspection sequence in the title-bar state chip (shell timer, every page). */
 void hmi_inspect_tick(void);
 void hmi_page_io_create(lv_obj_t *page);

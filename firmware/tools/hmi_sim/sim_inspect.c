@@ -479,3 +479,66 @@ bool result_disk_missing(const result_cfg_t *cfg, const result_status_t *st)
 {
     return cfg->save_usb && (st->disk != RESULT_DISK_OK || st->write_error);
 }
+
+/* History: the 128 watches of the counter, 7 of them NG at P1 zone 7 as on the Main page; one about
+ * every 51 s up to 11:20:05. SIM_HIST_EMPTY: none since power on. */
+#define SIM_HIST_N 128
+
+static bool hist_ng(uint32_t seq)
+{
+    static const uint32_t ng[] = {128, 119, 97, 76, 52, 31, 9};
+    for (size_t i = 0; i < sizeof(ng) / sizeof(ng[0]); i++) {
+        if (ng[i] == seq) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t result_hist_seq(void)
+{
+    return getenv("SIM_HIST_EMPTY") ? 0 : SIM_HIST_N;
+}
+
+bool result_hist_get(uint32_t i, result_rec_t *out)
+{
+    const uint32_t n = result_hist_seq();
+    if (i >= n || i >= RESULT_HIST_MAX) {
+        return false;
+    }
+    init();
+    const uint32_t seq = n - i;
+    memset(out, 0, sizeof(*out));
+    int back_s = 0;
+    for (uint32_t k = n; k > seq; k--) {
+        back_s += 49 + (int)(k * 7 % 5);
+    }
+    out->local = (struct tm){.tm_year = 126, .tm_mon = 11, .tm_mday = 8, .tm_hour = 11, .tm_min = 20, .tm_sec = 5 - back_s,
+                             .tm_isdst = -1};
+    (void)mktime(&out->local);
+    snprintf(out->qr, sizeof(out->qr), "R9XT%08X", (unsigned)(seq * 2654435761u));
+    snprintf(out->model, sizeof(out->model), "%s", s_r.name);
+    out->seq = seq;
+    out->counter = seq;
+    out->tact_ms = 47800 + seq * 37 % 1800;
+    const bool ng = hist_ng(seq);
+    out->verdict = ng ? INSPECT_V_NG : INSPECT_V_OK;
+    out->n = (uint8_t)s_r.n_points;
+    for (int p = 0; p < s_r.n_points; p++) {
+        const inspect_press_t *q = &s_r.pt[p].press;
+        out->pt[p].no = (uint8_t)(p + 1);
+        out->pt[p].n_zones = q->n_zones;
+        out->pt[p].have = (uint16_t)((1u << q->n_zones) - 1);
+        out->pt[p].verdict = INSPECT_V_OK;
+        for (int z = 0; z < q->n_zones; z++) {
+            out->pt[p].gf[z] = zone_avg(q, z) + (float)((int)((seq * 31 + p * 7 + z * 13) % 11) - 5) * 0.6f;
+            out->pt[p].peak_gf = fmaxf(out->pt[p].peak_gf, out->pt[p].gf[z] + 8.0f);
+        }
+        if (ng && p == 0) {
+            out->pt[p].gf[6] = q->zone[6].max_gf + 4.0f;
+            out->pt[p].bad = 1u << 6;
+            out->pt[p].verdict = INSPECT_V_NG;
+        }
+    }
+    return true;
+}

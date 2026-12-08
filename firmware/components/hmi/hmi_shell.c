@@ -51,6 +51,7 @@ static const struct {
     hmi_icon_t icon;
 } s_pages[HMI_PAGE_COUNT] = {
     [HMI_PAGE_MAIN] = {"Home", HMI_ICON_PLAY_CIRCLE},
+    [HMI_PAGE_RESULTS] = {"Results", HMI_ICON_HISTORY},
     [HMI_PAGE_TEACH] = {"Teaching", HMI_ICON_TARGET},
     [HMI_PAGE_JOG] = {"Manual", HMI_ICON_MOVE},
     [HMI_PAGE_ALARMS] = {"Alarms", HMI_ICON_BELL},
@@ -379,6 +380,8 @@ static void show(hmi_page_t page, bool again)
     lv_obj_clean(s_page_area);
     if (page == HMI_PAGE_MAIN) {
         hmi_page_main_create(s_page_area);
+    } else if (page == HMI_PAGE_RESULTS) {
+        hmi_page_results_create(s_page_area);
     } else if (page == HMI_PAGE_TEACH) {
         hmi_page_manual_create(s_page_area, HMI_MANUAL_TEACH);
     } else if (page == HMI_PAGE_JOG) {
@@ -415,6 +418,7 @@ static const struct {
     int sub; /* hmi_settings_sub_t, or -1; for Manual: hmi_manual_view_t */
 } s_page_names[] = {
     {"main", HMI_PAGE_MAIN, -1},
+    {"results", HMI_PAGE_RESULTS, -1},
     {"manual", HMI_PAGE_JOG, HMI_MANUAL_JOG},
     {"jog", HMI_PAGE_JOG, HMI_MANUAL_JOG},
     {"teach", HMI_PAGE_TEACH, HMI_MANUAL_TEACH},

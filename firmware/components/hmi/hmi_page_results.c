@@ -1,0 +1,566 @@
+/*
+ * Results page (v3, user 2026-12-08): the last watches since power on, newest first, from the
+ * history of result.h (RESULT_HIST_MAX of them, RAM only; the USB disk keeps everything).
+ *
+ * - SelectorBar All / OK / NG with how many of each the history holds. The arrows page through
+ *   the list ROWS at a time: no scrolling, so a glove works too.
+ * - A row: result, time, QR code, where it was NG, tact time and the counter after it.
+ * - A tap on a row: that watch in a dialog, every point with the force of every zone (out of range
+ *   red); Newer / Older go along the list as filtered.
+ * The list follows new watches: it is read again whenever result_hist_seq() changes.
+ */
+
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include "esp_attr.h"
+#include "hmi_internal.h"
+#include "inspect.h"
+#include "machine_clock.h"
+#include "result.h"
+
+#define NONE    "\xE2\x80\x94"
+#define ROWS    8
+#define ROW_H   40
+#define HEAD_H  32
+#define POLL_MS 500
+
+/* Columns of the list, px; the QR code takes the rest */
+#define COL_RES  84
+#define COL_TIME 92
+#define COL_NG   150
+#define COL_TACT 60
+#define COL_NO   52
+#define COL_GAP  12
+
+/* Columns of the dialog */
+#define DT_NAME  128
+#define DT_RES   84
+#define DT_PEAK  70
+#define DT_ROW_H 36
+
+enum { F_ALL, F_OK, F_NG, F_COUNT };
+
+typedef struct {
+    lv_obj_t *obj, *badge, *time, *qr, *ng, *tact, *no;
+} row_t;
+
+static EXT_RAM_BSS_ATTR struct {
+    lv_obj_t *root, *bar, *range, *up, *down, *card, *empty, *empty_title, *empty_text;
+    row_t row[ROWS];
+    lv_timer_t *poll;
+    uint32_t seq;                     /* history read at this seq */
+    int filter;
+    int first;                        /* list position of the top row */
+    int n;                            /* watches listed */
+    uint32_t list[RESULT_HIST_MAX];   /* seq of each, newest first */
+    int count[F_COUNT];
+    /* Dialog */
+    lv_obj_t *ov, *dt_title, *dt_badge, *dt_line, *dt_qr, *dt_table, *dt_newer, *dt_older;
+    uint32_t dt_seq;
+} s_h;
+
+static EXT_RAM_BSS_ATTR result_rec_t s_rec;
+static EXT_RAM_BSS_ATTR inspect_recipe_t s_rcp;
+
+/* ---- Text ---- */
+
+static void add(char *t, size_t len, size_t *n, const char *fmt, ...)
+{
+    if (*n + 1 >= len) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    const int k = vsnprintf(t + *n, len - *n, fmt, ap);
+    va_end(ap);
+    *n = k < 0 ? *n : *n + (size_t)k >= len ? len - 1 : *n + (size_t)k;
+}
+
+/* Where a watch was NG: "P1 zone 7", "P1 zones 6, 7", "P2 not touched"; points joined with ", " */
+static void ng_text(const result_rec_t *r, char *t, size_t len)
+{
+    size_t n = 0;
+    t[0] = '\0';
+    for (int i = 0; i < r->n; i++) {
+        if (r->pt[i].verdict != INSPECT_V_NG) {
+            continue;
+        }
+        add(t, len, &n, "%sP%u", n ? ", " : "", r->pt[i].no);
+        if (r->pt[i].no_contact) {
+            add(t, len, &n, " not touched");
+            continue;
+        }
+        int bad = 0;
+        for (int z = 0; z < INSPECT_ZONES_MAX; z++) {
+            bad += (r->pt[i].bad >> z) & 1;
+        }
+        for (int z = 0, k = 0; z < INSPECT_ZONES_MAX; z++) {
+            if (r->pt[i].bad & (1u << z)) {
+                add(t, len, &n, k++ ? ", %d" : bad > 1 ? " zones %d" : " zone %d", z + 1);
+            }
+        }
+    }
+}
+
+/* Today's watches with the time only, older ones with the date; `full` always both */
+static void time_text(const struct tm *tm, bool full, char *t, size_t len)
+{
+    if (tm->tm_year == 0) {
+        snprintf(t, len, full ? "No date (clock not set)" : NONE);
+        return;
+    }
+    bool today = false;
+    if (!full && machine_clock_valid()) {
+        const time_t now = time(NULL);
+        struct tm n;
+        localtime_r(&now, &n);
+        today = n.tm_year == tm->tm_year && n.tm_mon == tm->tm_mon && n.tm_mday == tm->tm_mday;
+    }
+    strftime(t, len, full ? "%Y-%m-%d %H:%M:%S" : today ? "%H:%M:%S" : "%m-%d %H:%M", tm);
+}
+
+static void verdict_badge(lv_obj_t *b, uint8_t v)
+{
+    if (v == INSPECT_V_OK) {
+        hmi_tag_set(b, "OK", HMI_SUCCESS_BG, HMI_SUCCESS);
+    } else if (v == INSPECT_V_NG) {
+        hmi_tag_set(b, "NG", HMI_CRITICAL, HMI_WHITE);
+    } else {
+        hmi_tag_set(b, "No limits", HMI_CAUTION_BG, HMI_CAUTION);
+    }
+}
+
+static void gf_text(char *t, size_t n, float v)
+{
+    snprintf(t, n, v < 99.95f && v > -99.95f ? "%.1f" : "%.0f", (double)v);
+}
+
+/* ---- History ---- */
+
+static bool rec_get(uint32_t seq, result_rec_t *out)
+{
+    const uint32_t now = result_hist_seq();
+    return seq > 0 && seq <= now && result_hist_get(now - seq, out) && out->seq == seq;
+}
+
+static bool match(int f, uint8_t v)
+{
+    return f == F_ALL || (f == F_OK && v == INSPECT_V_OK) || (f == F_NG && v == INSPECT_V_NG);
+}
+
+/* Position of `seq` in the list, -1 not in it */
+static int list_pos(uint32_t seq)
+{
+    for (int i = 0; i < s_h.n; i++) {
+        if (s_h.list[i] == seq) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void reload(void)
+{
+    s_h.seq = result_hist_seq();
+    memset(s_h.count, 0, sizeof(s_h.count));
+    s_h.n = 0;
+    for (uint32_t i = 0; i < RESULT_HIST_MAX && result_hist_get(i, &s_rec); i++) {
+        s_h.count[F_ALL]++;
+        s_h.count[F_OK] += s_rec.verdict == INSPECT_V_OK;
+        s_h.count[F_NG] += s_rec.verdict == INSPECT_V_NG;
+        if (match(s_h.filter, s_rec.verdict)) {
+            s_h.list[s_h.n++] = s_rec.seq;
+        }
+    }
+    if (s_h.first >= s_h.n) {
+        s_h.first = s_h.n > 0 ? (s_h.n - 1) / ROWS * ROWS : 0;
+    }
+}
+
+/* ---- List ---- */
+
+/* A button with an icon (and a label): greyed out and not taking a tap when off */
+static void pager_set(lv_obj_t *b, bool on)
+{
+    lv_obj_set_state(b, LV_STATE_DISABLED, !on);
+    hmi_icon_set_color(lv_obj_get_child(b, 0), on ? HMI_TEXT : HMI_TEXT_OFF);
+    lv_obj_t *label = lv_obj_get_child(b, 1);
+    if (label) {
+        lv_obj_set_style_text_color(label, HMI_C(on ? HMI_TEXT : HMI_TEXT_OFF), 0);
+    }
+}
+
+static void show(void)
+{
+    static const char *const names[F_COUNT] = {"All", "OK", "NG"};
+    char t[96];
+    for (int f = 0; f < F_COUNT; f++) {
+        snprintf(t, sizeof(t), "%s %d", names[f], s_h.count[f]);
+        hmi_selector_bar_set_text(s_h.bar, f, t);
+    }
+    if (s_h.n > 0) {
+        const int last = s_h.first + ROWS < s_h.n ? s_h.first + ROWS : s_h.n;
+        snprintf(t, sizeof(t), "%d\xE2\x80\x93%d of %d", s_h.first + 1, last, s_h.n);
+    } else {
+        t[0] = '\0';
+    }
+    hmi_set_text(s_h.range, t);
+    pager_set(s_h.up, s_h.first > 0);
+    pager_set(s_h.down, s_h.first + ROWS < s_h.n);
+
+    for (int k = 0; k < ROWS; k++) {
+        row_t *w = &s_h.row[k];
+        const int j = s_h.first + k;
+        const bool on = j < s_h.n && rec_get(s_h.list[j], &s_rec);
+        lv_obj_set_hidden(w->obj, !on);
+        if (!on) {
+            continue;
+        }
+        verdict_badge(w->badge, s_rec.verdict);
+        time_text(&s_rec.local, false, t, sizeof(t));
+        hmi_set_text(w->time, t);
+        hmi_set_text(w->qr, s_rec.qr[0] ? s_rec.qr : NONE);
+        ng_text(&s_rec, t, sizeof(t));
+        hmi_set_text(w->ng, t);
+        snprintf(t, sizeof(t), "%.1f s", s_rec.tact_ms / 1000.0);
+        hmi_set_text(w->tact, t);
+        snprintf(t, sizeof(t), "%" PRIu32, s_rec.counter);
+        hmi_set_text(w->no, t);
+    }
+
+    const bool empty = s_h.n == 0;
+    hmi_show(s_h.empty, empty);
+    if (empty) {
+        if (s_h.count[F_ALL] == 0) {
+            hmi_set_text(s_h.empty_title, "No watches since power on");
+        } else {
+            snprintf(t, sizeof(t), "No %s watch among the last %d", names[s_h.filter], s_h.count[F_ALL]);
+            hmi_set_text(s_h.empty_title, t);
+        }
+    }
+}
+
+static void filter_cb(lv_event_t *e)
+{
+    s_h.filter = (int)lv_obj_get_index(lv_event_get_current_target_obj(e));
+    s_h.first = 0;
+    reload();
+    show();
+}
+
+static void page_cb(lv_event_t *e)
+{
+    const int dir = (int)(intptr_t)lv_event_get_user_data(e);
+    const int first = s_h.first + dir * ROWS;
+    if (first >= 0 && first < s_h.n) {
+        s_h.first = first;
+        show();
+    }
+}
+
+static lv_obj_t *pager_button(lv_obj_t *parent, hmi_icon_t icon, int dir)
+{
+    lv_obj_t *b = hmi_control(parent, 46, 40);
+    hmi_icon(b, icon, 16, HMI_TEXT);
+    lv_obj_add_event_cb(b, page_cb, LV_EVENT_CLICKED, (void *)(intptr_t)dir);
+    return b;
+}
+
+/* A cell of a row: fixed width (0: the rest), one line cut with dots */
+static lv_obj_t *cell(lv_obj_t *row, int32_t w, const char *text, int px, hmi_weight_t weight, uint32_t color,
+                      bool right)
+{
+    lv_obj_t *l = hmi_label(row, text, px, weight, color);
+    lv_obj_set_width(l, w);
+    if (w == 0) {
+        lv_obj_set_flex_grow(l, 1);
+    }
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(l, lv_font_get_line_height(hmi_font(px, weight)));
+    if (right) {
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0);
+    }
+    return l;
+}
+
+static lv_obj_t *list_row(lv_obj_t *card, int32_t h)
+{
+    lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, COL_GAP);
+    lv_obj_set_size(r, LV_PCT(100), h);
+    lv_obj_set_style_pad_hor(r, 16, 0);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(r, 1, 0);
+    lv_obj_set_style_border_color(r, HMI_C(HMI_SUBTLE), 0);
+    return r;
+}
+
+static void dt_open(uint32_t seq);
+
+static void row_cb(lv_event_t *e)
+{
+    const int j = s_h.first + (int)(intptr_t)lv_event_get_user_data(e);
+    if (j < s_h.n) {
+        dt_open(s_h.list[j]);
+    }
+}
+
+/* ---- Dialog: one watch ---- */
+
+static void dt_close(void)
+{
+    if (s_h.ov) {
+        lv_obj_delete(s_h.ov);
+        s_h.ov = NULL;
+    }
+}
+
+static void dt_close_cb(lv_event_t *e)
+{
+    (void)e;
+    dt_close();
+}
+
+/* Newer / Older: is there one along the list (it moves when a watch is added) */
+static void dt_nav(void)
+{
+    const int pos = list_pos(s_h.dt_seq);
+    pager_set(s_h.dt_newer, pos > 0);
+    pager_set(s_h.dt_older, pos >= 0 && pos + 1 < s_h.n);
+}
+
+static const char *point_name(const result_rec_t *r, int no)
+{
+    return strcmp(r->model, s_rcp.name) == 0 && no >= 1 && no <= s_rcp.n_points ? s_rcp.pt[no - 1].name : "";
+}
+
+static void dt_fill(void)
+{
+    if (!rec_get(s_h.dt_seq, &s_rec)) {
+        dt_close(); /* dropped out of the history */
+        return;
+    }
+    char t[160], v[16];
+    snprintf(t, sizeof(t), "Watch %" PRIu32, s_rec.counter);
+    hmi_set_text(s_h.dt_title, t);
+    verdict_badge(s_h.dt_badge, s_rec.verdict);
+    time_text(&s_rec.local, true, t, sizeof(t));
+    size_t n = strlen(t);
+    add(t, sizeof(t), &n, " \xC2\xB7 %s \xC2\xB7 Tact %.1f s", s_rec.model, s_rec.tact_ms / 1000.0);
+    hmi_set_text(s_h.dt_line, t);
+    snprintf(t, sizeof(t), s_rec.qr[0] ? "QR %s" : "No QR code", s_rec.qr);
+    hmi_set_text(s_h.dt_qr, t);
+
+    /* The table: a header with the zone numbers, then a row per point */
+    lv_obj_clean(s_h.dt_table);
+    int zones = 1;
+    for (int i = 0; i < s_rec.n; i++) {
+        zones = s_rec.pt[i].n_zones > zones ? s_rec.pt[i].n_zones : zones;
+    }
+    lv_obj_t *h = list_row(s_h.dt_table, 28);
+    lv_obj_set_style_pad_hor(h, 4, 0);
+    lv_obj_set_style_pad_column(h, 4, 0);
+    lv_obj_set_style_border_color(h, HMI_C(HMI_STROKE), 0);
+    cell(h, DT_NAME, "Point", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
+    cell(h, DT_RES, "Result", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
+    for (int z = 0; z < zones; z++) {
+        snprintf(v, sizeof(v), "%d", z + 1);
+        lv_obj_t *c = cell(h, 0, v, HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
+        lv_obj_set_style_text_align(c, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    cell(h, DT_PEAK, "Peak", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, true);
+
+    for (int i = 0; i < s_rec.n; i++) {
+        const result_pt_t *p = &s_rec.pt[i];
+        lv_obj_t *r = list_row(s_h.dt_table, DT_ROW_H);
+        lv_obj_set_style_pad_hor(r, 4, 0);
+        lv_obj_set_style_pad_column(r, 4, 0);
+        snprintf(t, sizeof(t), "P%u %s", p->no, point_name(&s_rec, p->no));
+        cell(r, DT_NAME, t, HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT, false);
+        lv_obj_t *bc = hmi_box(r, LV_FLEX_FLOW_ROW, 0);
+        lv_obj_set_width(bc, DT_RES);
+        verdict_badge(hmi_badge(bc), p->verdict);
+        for (int z = 0; z < zones; z++) {
+            const bool have = z < p->n_zones && (p->have & (1u << z)), bad = z < p->n_zones && (p->bad & (1u << z));
+            if (have) {
+                gf_text(v, sizeof(v), p->gf[z]);
+            }
+            lv_obj_t *c = cell(r, 0, z >= p->n_zones ? "" : have ? v : NONE, HMI_FS_TEXT, bad ? HMI_SEMIBOLD : HMI_REGULAR,
+                               bad ? HMI_CRITICAL : have ? HMI_TEXT : HMI_TEXT_3, false);
+            lv_obj_set_style_text_align(c, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_height(c, 26);
+            lv_obj_set_style_pad_top(c, 3, 0);
+            if (bad) {
+                lv_obj_set_style_bg_color(c, HMI_C(HMI_CRITICAL_BG), 0);
+                lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+                lv_obj_set_style_radius(c, 4, 0);
+            }
+        }
+        if (p->no_contact) {
+            cell(r, DT_PEAK, "No contact", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_CRITICAL, true);
+        } else {
+            snprintf(t, sizeof(t), "%.0f gf", (double)p->peak_gf);
+            cell(r, DT_PEAK, t, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2, true);
+        }
+    }
+    dt_nav();
+}
+
+static void dt_step_cb(lv_event_t *e)
+{
+    const int pos = list_pos(s_h.dt_seq) + (int)(intptr_t)lv_event_get_user_data(e);
+    if (pos >= 0 && pos < s_h.n) {
+        s_h.dt_seq = s_h.list[pos];
+        if (pos < s_h.first || pos >= s_h.first + ROWS) { /* the list follows, under the dialog */
+            s_h.first = pos / ROWS * ROWS;
+            show();
+        }
+        dt_fill();
+    }
+}
+
+static lv_obj_t *dt_button(lv_obj_t *row, const char *text, hmi_icon_t icon, int dir)
+{
+    lv_obj_t *b = hmi_control(row, 150, HMI_BTN_H);
+    hmi_icon(b, icon, 16, HMI_TEXT);
+    hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(b, dt_step_cb, LV_EVENT_CLICKED, (void *)(intptr_t)dir);
+    return b;
+}
+
+static void dt_open(uint32_t seq)
+{
+    if (s_h.ov) {
+        return;
+    }
+    inspect_recipe_get(&s_rcp); /* names of the points */
+    s_h.dt_seq = seq;
+    lv_obj_t *top, *row;
+    s_h.ov = hmi_dialog(780, 466, &top, &row);
+    lv_obj_set_style_pad_row(top, 6, 0);
+    lv_obj_set_style_pad_hor(top, 20, 0);
+    lv_obj_set_style_pad_ver(top, 16, 0);
+    lv_obj_set_style_pad_hor(row, 20, 0);
+    lv_obj_set_style_pad_ver(row, 12, 0);
+
+    lv_obj_t *t = hmi_box(top, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_set_width(t, LV_PCT(100));
+    lv_obj_set_flex_align(t, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    s_h.dt_title = hmi_label(t, "", HMI_FS_VALUE, HMI_SEMIBOLD, HMI_TEXT);
+    s_h.dt_badge = hmi_badge(t);
+    s_h.dt_line = hmi_label(top, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2);
+    s_h.dt_qr = hmi_label(top, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
+    lv_obj_set_width(s_h.dt_qr, LV_PCT(100));
+    lv_label_set_long_mode(s_h.dt_qr, LV_LABEL_LONG_MODE_DOTS);
+
+    s_h.dt_table = hmi_box(top, LV_FLEX_FLOW_COLUMN, 0);
+    lv_obj_set_width(s_h.dt_table, LV_PCT(100));
+    lv_obj_set_flex_grow(s_h.dt_table, 1);
+    lv_obj_set_style_pad_top(s_h.dt_table, 8, 0);
+    hmi_scroll_area(s_h.dt_table); /* up to 16 points */
+
+    s_h.dt_newer = dt_button(row, "Newer", HMI_ICON_CHEVRON_LEFT, -1);
+    s_h.dt_older = dt_button(row, "Older", HMI_ICON_CHEVRON_RIGHT, 1);
+    lv_obj_t *b = hmi_filled_button(row, HMI_BTN_H, HMI_ACCENT, 6);
+    lv_obj_set_width(b, 150);
+    hmi_label(b, "Close", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
+    lv_obj_add_event_cb(b, dt_close_cb, LV_EVENT_CLICKED, NULL);
+    dt_fill();
+}
+
+/* ---- Page ---- */
+
+static void poll_cb(lv_timer_t *tm)
+{
+    (void)tm;
+    if (result_hist_seq() != s_h.seq) {
+        reload();
+        show();
+        if (s_h.ov) {
+            dt_nav();
+        }
+    }
+}
+
+static void deleted_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_h.poll) {
+        lv_timer_delete(s_h.poll);
+        s_h.poll = NULL;
+    }
+    dt_close(); /* it lies on the top layer, not on the page */
+}
+
+void hmi_page_results_create(lv_obj_t *page)
+{
+    memset(&s_h, 0, sizeof(s_h));
+    s_h.root = hmi_box(page, LV_FLEX_FLOW_COLUMN, 10);
+    lv_obj_set_size(s_h.root, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_event_cb(s_h.root, deleted_cb, LV_EVENT_DELETE, NULL);
+
+    /* Toolbar: filter, range, page up / down */
+    lv_obj_t *bar = hmi_box(s_h.root, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_width(bar, LV_PCT(100));
+    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    static const char *const names[F_COUNT] = {"All", "OK", "NG"};
+    s_h.bar = hmi_selector_bar(bar, names, F_COUNT, F_ALL, filter_cb, NULL);
+    hmi_spacer(bar);
+    s_h.range = hmi_label(bar, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_style_pad_right(s_h.range, 4, 0);
+    s_h.up = pager_button(bar, HMI_ICON_CHEVRON_UP, -1);
+    s_h.down = pager_button(bar, HMI_ICON_CHEVRON_DOWN, 1);
+
+    /* The list */
+    s_h.card = hmi_card(s_h.root, 0, 0, 0);
+    lv_obj_set_width(s_h.card, LV_PCT(100));
+    lv_obj_set_flex_grow(s_h.card, 1);
+    lv_obj_set_style_clip_corner(s_h.card, true, 0);
+    lv_obj_t *h = list_row(s_h.card, HEAD_H);
+    lv_obj_set_style_border_color(h, HMI_C(HMI_STROKE), 0);
+    cell(h, COL_RES, "Result", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
+    cell(h, COL_TIME, "Time", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
+    cell(h, 0, "QR code", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
+    cell(h, COL_NG, "NG at", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
+    cell(h, COL_TACT, "Tact", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, true);
+    cell(h, COL_NO, "Counter", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, true);
+    for (int k = 0; k < ROWS; k++) {
+        row_t *w = &s_h.row[k];
+        w->obj = list_row(s_h.card, ROW_H);
+        lv_obj_set_clickable(w->obj, true);
+        lv_obj_set_style_bg_color(w->obj, HMI_C(HMI_SUBTLE), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(w->obj, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_add_event_cb(w->obj, row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+        lv_obj_t *bc = hmi_box(w->obj, LV_FLEX_FLOW_ROW, 0);
+        lv_obj_set_width(bc, COL_RES);
+        w->badge = hmi_badge(bc);
+        w->time = cell(w->obj, COL_TIME, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT, false);
+        w->qr = cell(w->obj, 0, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT, false);
+        w->ng = cell(w->obj, COL_NG, "", HMI_FS_TEXT, HMI_REGULAR, HMI_CRITICAL, false);
+        w->tact = cell(w->obj, COL_TACT, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2, true);
+        w->no = cell(w->obj, COL_NO, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_3, true);
+    }
+
+    /* Nothing to list: said in the middle of the card */
+    s_h.empty = hmi_box(s_h.card, LV_FLEX_FLOW_COLUMN, 6);
+    lv_obj_set_ignore_layout(s_h.empty, true);
+    lv_obj_set_width(s_h.empty, 420);
+    lv_obj_align(s_h.empty, LV_ALIGN_CENTER, 0, HEAD_H / 2);
+    lv_obj_set_flex_align(s_h.empty, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    hmi_icon(s_h.empty, HMI_ICON_HISTORY, 48, HMI_TEXT_3);
+    s_h.empty_title = hmi_label(s_h.empty, "", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT_2);
+    char t[128];
+    snprintf(t, sizeof(t), "The last %d watches are listed here until the power is switched off; the USB disk "
+             "keeps them all.", RESULT_HIST_MAX);
+    s_h.empty_text = hmi_label(s_h.empty, t, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_3);
+    lv_obj_set_width(s_h.empty_text, LV_PCT(100));
+    lv_obj_set_style_text_align(s_h.empty_text, LV_TEXT_ALIGN_CENTER, 0);
+    hmi_show(s_h.empty, false);
+
+    reload();
+    show();
+    s_h.poll = lv_timer_create(poll_cb, POLL_MS, NULL);
+}

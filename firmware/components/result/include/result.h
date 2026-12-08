@@ -73,6 +73,18 @@ void result_counter_reset(void);
 /** Saving is on and there is no usable disk. */
 bool result_disk_missing(const result_cfg_t *cfg, const result_status_t *st);
 
+/*
+ * History for the Results page (user, 2026-12-08): the last RESULT_HIST_MAX watches, also with
+ * saving off. In RAM only: empty after a power off (the file on the disk keeps everything).
+ */
+#define RESULT_HIST_MAX 200
+
+/** Watches since start-up: the seq of the newest one, 0 none. Changes with every watch. */
+uint32_t result_hist_seq(void);
+
+/** The i-th latest watch, 0 the newest. @return false: i is past the history */
+bool result_hist_get(uint32_t i, result_rec_t *out);
+
 #ifdef __cplusplus
 }
 #endif

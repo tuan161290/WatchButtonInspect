@@ -52,13 +52,18 @@ int main(void)
         inspect_recipe_add(&r, -1, NULL, pos);
     }
     st.verdict = INSPECT_V_NG;
-    st.res[0] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .n_zones = 3, .zone_have = 7, .zone_gf = {0.4f, 144.0f, 129.5f}};
+    st.run_ms = 48312;
+    st.res[0] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .n_zones = 3, .zone_have = 7,
+                                   .zone_bad = 4, .peak_gf = 151.5f, .zone_gf = {0.4f, 144.0f, 129.5f}};
     st.res[1] = (inspect_result_t){.status = INSPECT_RES_NONE}; /* left out of the cycle */
     st.res[2] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_OK, .n_zones = 3, .zone_have = 7, .zone_gf = {-0.3f, 151.2f, 1300.04f}};
     rec.local = (struct tm){.tm_year = 126, .tm_mon = 11, .tm_mday = 4, .tm_hour = 14, .tm_min = 5, .tm_sec = 32};
     strcpy(rec.qr, "R9ABC123");
     rec.counter = 128;
     result_rec_points(&rec, &r, &st);
+    check(rec.n == 2 && rec.pt[0].no == 1 && rec.pt[1].no == 3 && rec.tact_ms == 48312 && rec.pt[0].bad == 4 &&
+              rec.pt[0].peak_gf == 151.5f && rec.pt[1].bad == 0 && !rec.pt[1].no_contact,
+          "record for the history: tested points, tact, bad zones and peak");
     check(result_csv_header(&rec, t, sizeof(t)) && same(t, "Date,Time,QR,Model,Result,P1,P3,Counter\r\n"), "header: a column per tested point");
     check(result_csv_line(&rec, t, sizeof(t)) &&
           same(t, "2026-12-04,14:05:32,R9ABC123,Watch 7,NG,0.4-144.0-129.5-NG,0.0-151.2-1300.0-OK,128\r\n"),

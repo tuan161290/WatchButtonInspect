@@ -185,6 +185,76 @@ lv_obj_t *hmi_tag(lv_obj_t *parent, bool dot)
     return t;
 }
 
+lv_obj_t *hmi_badge(lv_obj_t *parent)
+{
+    lv_obj_t *t = hmi_box(parent, LV_FLEX_FLOW_ROW, 0);
+    lv_obj_set_height(t, 22);
+    lv_obj_set_style_pad_hor(t, 9, 0);
+    lv_obj_set_style_radius(t, 11, 0);
+    lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+    lv_obj_set_flex_align(t, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    hmi_label(t, "", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2);
+    return t;
+}
+
+/* ---- SelectorBar: an item is a box holding its label and, floating at its foot, the accent line ---- */
+
+void hmi_selector_bar_select(lv_obj_t *bar, int index)
+{
+    const int n = (int)lv_obj_get_child_count(bar);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *it = lv_obj_get_child(bar, i);
+        lv_obj_t *label = lv_obj_get_child(it, 0);
+        lv_obj_set_style_text_font(label, hmi_font(HMI_FS_TEXT, i == index ? HMI_SEMIBOLD : HMI_REGULAR), 0);
+        lv_obj_set_style_text_color(label, HMI_C(i == index ? HMI_TEXT : HMI_TEXT_2), 0);
+        lv_obj_set_hidden(lv_obj_get_child(it, 1), i != index);
+    }
+}
+
+void hmi_selector_bar_set_text(lv_obj_t *bar, int index, const char *text)
+{
+    lv_obj_t *it = lv_obj_get_child(bar, index);
+    if (it) {
+        hmi_set_text(lv_obj_get_child(it, 0), text);
+    }
+}
+
+static void selector_clicked_cb(lv_event_t *e)
+{
+    lv_obj_t *it = lv_event_get_current_target_obj(e);
+    hmi_selector_bar_select(lv_obj_get_parent(it), (int)lv_obj_get_index(it));
+}
+
+lv_obj_t *hmi_selector_bar(lv_obj_t *parent, const char *const *labels, int n, int selected, lv_event_cb_t cb,
+                           void *user)
+{
+    lv_obj_t *bar = hmi_box(parent, LV_FLEX_FLOW_ROW, 2);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *it = hmi_box(bar, LV_FLEX_FLOW_ROW, 0);
+        lv_obj_set_height(it, 40);
+        lv_obj_set_style_pad_hor(it, 14, 0);
+        lv_obj_set_style_radius(it, 6, 0);
+        lv_obj_set_flex_align(it, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_clickable(it, true);
+        lv_obj_set_style_bg_color(it, HMI_C(HMI_SUBTLE), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(it, LV_OPA_COVER, LV_STATE_PRESSED);
+        hmi_label(it, labels[i], HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2);
+        lv_obj_t *line = hmi_box(it, -1, 0);
+        lv_obj_set_ignore_layout(line, true);
+        lv_obj_set_size(line, 16, 3);
+        lv_obj_set_style_radius(line, 2, 0);
+        lv_obj_set_style_bg_color(line, HMI_C(HMI_ACCENT), 0);
+        lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
+        lv_obj_align(line, LV_ALIGN_BOTTOM_MID, 0, 0);
+        lv_obj_add_event_cb(it, selector_clicked_cb, LV_EVENT_CLICKED, NULL);
+        if (cb) {
+            lv_obj_add_event_cb(it, cb, LV_EVENT_CLICKED, user);
+        }
+    }
+    hmi_selector_bar_select(bar, selected);
+    return bar;
+}
+
 void hmi_tag_set(lv_obj_t *tag, const char *text, uint32_t bg, uint32_t fg)
 {
     const uint32_t n = lv_obj_get_child_count(tag);
@@ -281,14 +351,42 @@ static lv_obj_t *dialog_button(lv_obj_t *row, const char *text, bool filled, uin
 {
     lv_obj_t *b;
     if (filled) {
-        b = hmi_filled_button(row, HMI_TOUCH_H, color, 4);
+        b = hmi_filled_button(row, HMI_BTN_H, color, 6);
         lv_obj_set_width(b, w);
-        hmi_label(b, text, HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
+        hmi_label(b, text, HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     } else {
-        b = hmi_control(row, w, HMI_TOUCH_H);
-        hmi_label(b, text, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+        b = hmi_control(row, w, HMI_BTN_H);
+        hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     }
     return b;
+}
+
+/* A Windows 11 ContentDialog: the content on white, the buttons on a grey footer below a line. */
+lv_obj_t *hmi_dialog(int32_t w, int32_t h, lv_obj_t **body, lv_obj_t **footer)
+{
+    lv_obj_t *card;
+    lv_obj_t *ov = modal_open(w, &card);
+    lv_obj_set_style_pad_all(card, 0, 0);
+    lv_obj_set_style_pad_row(card, 0, 0);
+    lv_obj_set_style_clip_corner(card, true, 0);
+    lv_obj_set_style_border_color(card, HMI_C(HMI_STROKE_ELEV), 0);
+    *body = hmi_box(card, LV_FLEX_FLOW_COLUMN, 12);
+    lv_obj_set_width(*body, LV_PCT(100));
+    lv_obj_set_style_pad_all(*body, 24, 0);
+    if (h > 0) {
+        lv_obj_set_height(card, h);
+        lv_obj_set_flex_grow(*body, 1);
+    }
+    *footer = hmi_box(card, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_width(*footer, LV_PCT(100));
+    lv_obj_set_style_pad_all(*footer, 20, 0);
+    lv_obj_set_style_bg_color(*footer, HMI_C(HMI_LAYER), 0);
+    lv_obj_set_style_bg_opa(*footer, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_side(*footer, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_border_width(*footer, 1, 0);
+    lv_obj_set_style_border_color(*footer, HMI_C(HMI_STROKE), 0);
+    lv_obj_set_flex_align(*footer, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    return ov;
 }
 
 void hmi_confirm(const char *title, const char *body, const char *ok_text, bool danger, hmi_confirm_cb_t cb,
@@ -298,21 +396,21 @@ void hmi_confirm(const char *title, const char *body, const char *ok_text, bool 
     LV_ASSERT_MALLOC(c);
     c->cb = cb;
     c->user = user;
-    lv_obj_t *card;
-    c->ov = modal_open(600, &card);
+    lv_obj_t *top, *row;
+    c->ov = hmi_dialog(520, 0, &top, &row);
     lv_obj_add_event_cb(c->ov, free_user_data_cb, LV_EVENT_DELETE, c);
 
-    hmi_label(card, title, HMI_FS_HEAD, HMI_SEMIBOLD, HMI_TEXT);
-    lv_obj_t *text = hmi_label(card, body, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_t *t = hmi_label(top, title, HMI_FS_VALUE, HMI_SEMIBOLD, HMI_TEXT);
+    lv_obj_set_width(t, LV_PCT(100));
+    lv_obj_t *text = hmi_label(top, body, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_set_width(text, LV_PCT(100));
 
-    lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, 8);
-    lv_obj_set_width(row, LV_PCT(100));
-    lv_obj_set_style_pad_top(row, 12, 0);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_add_event_cb(dialog_button(row, "Cancel", false, 0, 150), confirm_cancel_cb, LV_EVENT_CLICKED, c);
-    lv_obj_add_event_cb(dialog_button(row, ok_text, true, danger ? HMI_CRITICAL : HMI_ACCENT, 190), confirm_ok_cb,
-                        LV_EVENT_CLICKED, c);
+    lv_obj_t *ok = dialog_button(row, ok_text, true, danger ? HMI_CRITICAL : HMI_ACCENT, 0);
+    lv_obj_t *cancel = dialog_button(row, "Cancel", false, 0, 0);
+    lv_obj_set_flex_grow(ok, 1);
+    lv_obj_set_flex_grow(cancel, 1);
+    lv_obj_add_event_cb(ok, confirm_ok_cb, LV_EVENT_CLICKED, c);
+    lv_obj_add_event_cb(cancel, confirm_cancel_cb, LV_EVENT_CLICKED, c);
 }
 
 /* ---- Numeric keypad ---- */
