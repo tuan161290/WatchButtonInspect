@@ -1,9 +1,10 @@
 /*
  * Shell of every page: v3, the Windows 11 look of the canvas mockup "v3" (user, 2026-12-07: "thanh
  * thoát như Windows"; 2026-12-08: no PIN, so no user button and no locks):
- *   title bar 800x44 on Mica: app tile, machine name, the current X, Y and A (user, 2026-12-07: seen
- *   on every page; Y is the Impact axis, AX1), the machine state pill, EtherCAT and IO board icons
- *   and the clock (once it is set);
+ *   title bar 800x44 on Mica: the company logo (user, 2026-12-08), machine name, the current X, Y and A (user, 2026-12-07: seen
+ *   on every page; Y is the Impact axis, AX1), the machine state pill, a Timers button (user,
+ *   2026-12-08: the waits of the cycle a tap away, hmi_timers.c), EtherCAT and IO board icons and the
+ *   clock (user, 2026-12-08: always shown, "Set clock" in amber until it is set; a tap sets it);
  *   navigation rail 76 px, as the Microsoft Store: icon over label, the selected item filled with an
  *   accent pill and a filled accent icon; Home, Teaching, Manual, and Alarms and Settings at the
  *   bottom (the IO monitor is a Settings sub-page);
@@ -26,10 +27,10 @@
 #define NAV_ITEM_H    58
 #define NAV_ICON      24
 #define NAV_LABEL_PX  15
-#define TILE          22 /* app tile of the title bar */
 #define TRAY_ICON     18
 #define POS_PERIOD_MS 250 /* refresh of the X, Y, A positions */
 #define POS_PX        18
+#define TITLE_BTN_H   34 /* Timers */
 #define NAME_PX       16
 #define LAYER_RADIUS  8
 
@@ -64,6 +65,7 @@ static lv_obj_t *s_page_area;
 static hmi_page_t s_page = HMI_PAGE_COUNT + 1; /* none yet */
 static pill_t s_state;
 static lv_obj_t *s_bus_icon, *s_io_icon, *s_clock;
+static int s_clock_set = -1; /* what s_clock shows: 1 the time, 0 "Set clock", -1 nothing yet */
 static bool s_auto, s_running;
 static char s_state_text[24] = "Stopped";
 static hmi_status_t s_state_kind = HMI_STATUS_NEUTRAL;
@@ -132,14 +134,44 @@ static void update_tray(void)
     panel_status(&ps);
     hmi_icon_set_color(s_io_icon, ps.link_ok ? HMI_TEXT_2 : HMI_CRITICAL);
 
-    char t[8] = "";
-    if (machine_clock_valid()) {
+    char t[12] = "Set clock";
+    const int set = machine_clock_valid();
+    if (set) {
         const time_t now = time(NULL);
         struct tm tm;
         localtime_r(&now, &tm);
         strftime(t, sizeof(t), "%H:%M", &tm);
     }
     hmi_set_text(s_clock, t);
+    if (set != s_clock_set) {
+        s_clock_set = set;
+        lv_obj_set_style_text_color(s_clock, HMI_C(set ? HMI_TEXT : HMI_CAUTION), 0);
+    }
+}
+
+static void timers_cb(lv_event_t *e)
+{
+    (void)e;
+    hmi_timers_open();
+}
+
+static void clock_done_cb(const struct tm *local, void *user)
+{
+    (void)user;
+    (void)machine_clock_set_local(local);
+    update_tray();
+}
+
+/* A tap on the clock sets it (also in Settings > Results and USB) */
+static void clock_cb(lv_event_t *e)
+{
+    (void)e;
+    struct tm tm = {.tm_year = 126, .tm_mday = 1};
+    if (machine_clock_valid()) {
+        const time_t now = time(NULL);
+        localtime_r(&now, &tm);
+    }
+    hmi_datetime("Set date and time", &tm, clock_done_cb, NULL);
 }
 
 /* Number of alarms in the current list: a red InfoBadge with errors, amber with warnings only. */
@@ -198,19 +230,13 @@ static void shell_timer_cb(lv_timer_t *t)
 
 static void title_bar_create(lv_obj_t *scr)
 {
-    lv_obj_t *bar = hmi_box(scr, LV_FLEX_FLOW_ROW, 12);
+    lv_obj_t *bar = hmi_box(scr, LV_FLEX_FLOW_ROW, 10);
     lv_obj_set_size(bar, BOARD_LCD_H_RES, HMI_TITLE_H);
     lv_obj_set_style_pad_left(bar, 14, 0);
     lv_obj_set_style_pad_right(bar, 14, 0);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-    lv_obj_t *tile = hmi_box(bar, LV_FLEX_FLOW_ROW, 0);
-    lv_obj_set_size(tile, TILE, TILE);
-    lv_obj_set_style_radius(tile, 5, 0);
-    lv_obj_set_style_bg_color(tile, HMI_C(HMI_ACCENT), 0);
-    lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-    lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    hmi_icon(tile, HMI_ICON_APP, 16, HMI_WHITE);
+    lv_image_set_src(lv_image_create(bar), &hmi_logo_small);
     /* The name takes what the rest leaves, cut with dots (a long state text) */
     lv_obj_t *name = hmi_label(bar, CONFIG_HMI_MACHINE_NAME, NAME_PX, HMI_REGULAR, HMI_TEXT);
     lv_obj_set_width(name, 0);
@@ -218,7 +244,7 @@ static void title_bar_create(lv_obj_t *scr)
     lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(name, lv_font_get_line_height(hmi_font(NAME_PX, HMI_REGULAR)));
 
-    lv_obj_t *pos = hmi_box(bar, LV_FLEX_FLOW_ROW, 14);
+    lv_obj_t *pos = hmi_box(bar, LV_FLEX_FLOW_ROW, 12);
     lv_obj_set_flex_align(pos, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
     for (int i = 0; i < POS_N; i++) {
         lv_obj_t *item = hmi_box(pos, LV_FLEX_FLOW_ROW, 5);
@@ -240,10 +266,23 @@ static void title_bar_create(lv_obj_t *scr)
     lv_obj_set_style_radius(s_state.dot, LV_RADIUS_CIRCLE, 0);
     s_state.label = hmi_label(s_state.obj, "", 16, HMI_SEMIBOLD, HMI_TEXT);
 
+    lv_obj_t *timers = hmi_control(bar, LV_SIZE_CONTENT, TITLE_BTN_H);
+    lv_obj_set_style_pad_hor(timers, 8, 0);
+    lv_obj_set_style_pad_column(timers, 6, 0);
+    hmi_icon(timers, HMI_ICON_CLOCK, TRAY_ICON, HMI_TEXT);
+    hmi_label(timers, "Timers", 16, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(timers, timers_cb, LV_EVENT_CLICKED, NULL);
+
     lv_obj_t *tray = hmi_box(bar, LV_FLEX_FLOW_ROW, 8);
     s_bus_icon = hmi_icon(tray, HMI_ICON_NETWORK, TRAY_ICON, HMI_TEXT_OFF);
     s_io_icon = hmi_icon(tray, HMI_ICON_CHIP, TRAY_ICON, HMI_TEXT_OFF);
-    s_clock = hmi_label(bar, "", 16, HMI_REGULAR, HMI_TEXT);
+    /* The clock, the full height of the bar to be easy to tap */
+    lv_obj_t *clock = hmi_box(bar, LV_FLEX_FLOW_ROW, 0);
+    lv_obj_set_height(clock, HMI_TITLE_H);
+    lv_obj_set_clickable(clock, true);
+    lv_obj_set_flex_align(clock, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    s_clock = hmi_label(clock, "", POS_PX, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(clock, clock_cb, LV_EVENT_CLICKED, NULL);
 }
 
 /* ---- Navigation rail ---- */

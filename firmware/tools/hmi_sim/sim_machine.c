@@ -96,7 +96,7 @@ bool machine_store_key_pending(const char *key)
 
 bool machine_clock_valid(void)
 {
-    return true;
+    return getenv("SIM_CLOCK_UNSET") == NULL; /* SIM_CLOCK_UNSET: the RTC lost its time (W001) */
 }
 
 esp_err_t machine_clock_set_local(const struct tm *local)

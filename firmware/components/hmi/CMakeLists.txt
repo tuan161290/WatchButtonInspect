@@ -18,10 +18,10 @@
 # A fix in EthercatHMI's hmi does not reach this copy by itself: carry it over by hand.
 # Check layout changes with tools/hmi_sim (python sim_build.py run).
 idf_component_register(
-    SRCS "hmi.c" "hmi_axis.c" "hmi_cpu.c" "hmi_display.c" "hmi_flip.c" "hmi_icon.c" "hmi_lv_mem.c"
+    SRCS "hmi.c" "hmi_axis.c" "hmi_cpu.c" "hmi_display.c" "hmi_flip.c" "hmi_icon.c" "hmi_logo.c" "hmi_lv_mem.c"
          "hmi_page_alarms.c" "hmi_page_ethercat.c" "hmi_page_info.c" "hmi_page_io.c" "hmi_page_loadcell.c" "hmi_page_result.c" "hmi_page_main.c" "hmi_page_manual.c" "hmi_page_results.c"
          "hmi_page_servo.c" "hmi_page_settings.c" "hmi_page_teach.c"
-         "hmi_screenshot.c" "hmi_shell.c" "hmi_theme.c" "hmi_touchlog.c" "hmi_widgets.c"
+         "hmi_screenshot.c" "hmi_shell.c" "hmi_theme.c" "hmi_timers.c" "hmi_touchlog.c" "hmi_widgets.c"
     INCLUDE_DIRS "include"
     REQUIRES board
     PRIV_REQUIRES esp_driver_ppa esp_timer nvs_flash ecat machine inspect loadcell panel result esp_lcd esp_mm esp_app_format esp_psram spi_flash

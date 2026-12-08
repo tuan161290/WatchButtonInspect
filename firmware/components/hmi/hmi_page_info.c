@@ -212,12 +212,19 @@ static void mem_card(lv_obj_t *body)
 
 static void dev_card(lv_obj_t *body)
 {
+    /* The rows on the left, the company logo on the right (user, 2026-12-08) */
     lv_obj_t *card = hmi_card(body, 14, 16, 0);
     lv_obj_set_width(card, LV_PCT(100));
-    lv_obj_t *title = hmi_card_title(card, "Device");
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(card, 24, 0);
+    lv_obj_t *rows = hmi_box(card, LV_FLEX_FLOW_COLUMN, 0);
+    lv_obj_set_width(rows, 0);
+    lv_obj_set_flex_grow(rows, 1);
+    lv_obj_t *title = hmi_card_title(rows, "Device");
     lv_obj_set_style_pad_bottom(title, 6, 0);
     for (int i = 0; i < DEV_COUNT; i++) {
-        lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, 10);
+        lv_obj_t *r = hmi_box(rows, LV_FLEX_FLOW_ROW, 10);
         lv_obj_set_size(r, LV_PCT(100), DEV_ROW_H);
         lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         hmi_divider_top(r);
@@ -229,6 +236,7 @@ static void dev_card(lv_obj_t *body)
         lv_obj_set_flex_grow(v, 1);
         s_in.dev[i] = v;
     }
+    lv_image_set_src(lv_image_create(card), &hmi_logo_full);
 }
 
 static void deleted_cb(lv_event_t *e)

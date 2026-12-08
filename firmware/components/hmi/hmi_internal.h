@@ -357,6 +357,13 @@ void hmi_manual_open(hmi_manual_view_t view);
 lv_obj_t *hmi_manual_header(lv_obj_t *root, hmi_manual_view_t view);
 /** Teaching view inside the Manual page root (hmi_page_teach.c). */
 void hmi_teach_create(lv_obj_t *root);
+/** Company logo (user, 2026-12-08: HOYEON), ARGB8888 at the size shown (hmi_logo.c, made by
+ *  tools/hmi_logo/make_logo.py): the mark 28 px high (title bar), 44 px (Settings), mark and name 170 px (About). */
+extern const lv_image_dsc_t hmi_logo_small, hmi_logo_mark, hmi_logo_full;
+
+/** The Timers dialog (title bar): the fixed waits of the cycle in the machine setup (hmi_timers.c). */
+void hmi_timers_open(void);
+
 /** Step size (displayed position unit) and speed (motor rpm) of the jog buttons, the same on Manual and Teaching. */
 double hmi_manual_step(void);
 double hmi_manual_speed_rpm(const char *axis_name);

@@ -252,13 +252,7 @@ static void machine_card(lv_obj_t *root)
     lv_obj_set_style_pad_column(c, 14, 0);
     lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_add_event_cb(c, list_deleted_cb, LV_EVENT_DELETE, NULL);
-    lv_obj_t *icon = hmi_box(c, LV_FLEX_FLOW_ROW, 0);
-    lv_obj_set_size(icon, 42, 42);
-    lv_obj_set_style_radius(icon, 10, 0);
-    lv_obj_set_style_bg_color(icon, HMI_C(HMI_ACCENT), 0);
-    lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
-    lv_obj_set_flex_align(icon, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    hmi_icon(icon, HMI_ICON_APP, 24, HMI_WHITE);
+    lv_image_set_src(lv_image_create(c), &hmi_logo_mark); /* the company logo */
     lv_obj_t *text = hmi_box(c, LV_FLEX_FLOW_COLUMN, 0);
     lv_obj_set_width(text, 0);
     lv_obj_set_flex_grow(text, 1);
