@@ -93,23 +93,7 @@ static void report_overflow(lv_obj_t *obj, const char *page)
     }
 }
 
-/* Open the first drop-down list of the screen. */
-static bool open_dropdown(lv_obj_t *obj)
-{
-    if (lv_obj_check_type(obj, &lv_dropdown_class)) {
-        lv_dropdown_open(obj);
-        return true;
-    }
-    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) {
-        if (open_dropdown(lv_obj_get_child(obj, i))) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* Scenes: a page with something done on it. interp_run and dropdown are on Manual > Interpolation
- * (CONFIG_ECAT_PATH); main_details is the Main page with its first chart held. */
+/* Scenes: a page with something done on it; main_details is the Main page with its first chart held. */
 static bool scene(const char *name)
 {
     /* A page with one button tapped: Teaching dialogs (teach_teach, teach_press, teach_edit) and
@@ -123,6 +107,7 @@ static bool scene(const char *name)
                                             {"teach_ready_teach", "teach", "Ready", "Teach"},
                                             {"teach_hold", "teach", "Hold watch", NULL},
                                             {"teach_speed", "teach", "Ready", "Speed"},
+                                            {"teach_step", "teach", "Step", NULL},
                                             {"jog_all_off", "jog", "All off", NULL},
                                             {"main_bypass", "main", "Bypass sensor", NULL},
                                             {"main_test", "main", "Test", NULL},
@@ -177,28 +162,6 @@ static bool scene(const char *name)
         pump(500);
         return true;
     }
-#if CONFIG_ECAT_PATH
-    lv_obj_t *scr = lv_screen_active();
-    if (strcmp(name, "interp_run") == 0) {
-        /* A full circle counter-clockwise around (10, 5), traced while it runs */
-        hmi_open_page("interp");
-        pump(300);
-        click_text(scr, "Arc CCW");
-        pump(100);
-        click_text(scr, "Start");
-        pump(15000);
-        return true;
-    }
-    if (strcmp(name, "dropdown") == 0) {
-        hmi_open_page("interp");
-        pump(300);
-        open_dropdown(scr);
-        pump(300);
-        return true;
-    }
-#else
-    (void)name;
-#endif
     return false;
 }
 
@@ -241,14 +204,8 @@ static bool open_dialog(const char *name)
 int main(int argc, char **argv)
 {
     static const char *const all[] = {"main",     "results",  "jog",      "teach",
-#if CONFIG_ECAT_PATH
-                                      "interp",
-#endif
                                       "io",       "alarms",   "settings", "servo",   "ethercat",
                                       "system",   "info",     "loadcell", "keyboard",
-#if CONFIG_ECAT_PATH
-                                      "interp_run", "dropdown",
-#endif
     };
     if (argc < 2) {
         fprintf(stderr, "use: hmi_sim <out dir> [page ...]\n");
@@ -263,7 +220,7 @@ int main(int argc, char **argv)
     lv_display_set_buffers(d, s_fb, NULL, sizeof(s_fb), LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(d, flush_cb);
 
-    const hmi_config_t cfg = {.panel = BOARD_LCD_PANEL_NEW, .brightness = 80};
+    const hmi_config_t cfg = {.brightness = 80};
     hmi_display_init(d, &cfg);
     hmi_theme_init();
     hmi_shell_create();

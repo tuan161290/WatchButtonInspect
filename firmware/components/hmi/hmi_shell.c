@@ -21,16 +21,16 @@
 #include "machine_clock.h"
 #include "panel.h"
 
-#define PILL_H        28 /* machine state */
+#define PILL_H        32 /* machine state */
 #define NAV_ITEM_W    64
 #define NAV_ITEM_H    58
 #define NAV_ICON      24
-#define NAV_LABEL_PX  13
+#define NAV_LABEL_PX  15
 #define TILE          22 /* app tile of the title bar */
 #define TRAY_ICON     18
 #define POS_PERIOD_MS 250 /* refresh of the X, Y, A positions */
-#define POS_PX        15
-#define NAME_PX       14
+#define POS_PX        18
+#define NAME_PX       16
 #define LAYER_RADIUS  8
 
 typedef struct {
@@ -223,7 +223,7 @@ static void title_bar_create(lv_obj_t *scr)
     for (int i = 0; i < POS_N; i++) {
         lv_obj_t *item = hmi_box(pos, LV_FLEX_FLOW_ROW, 5);
         lv_obj_set_flex_align(item, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-        lv_obj_t *letter = hmi_label(item, s_pos_ax[i].letter, 13, HMI_SEMIBOLD, HMI_TEXT_3);
+        lv_obj_t *letter = hmi_label(item, s_pos_ax[i].letter, 15, HMI_SEMIBOLD, HMI_TEXT_3);
         lv_obj_set_style_pad_bottom(letter, 1, 0); /* on the baseline of the larger value */
         s_pos_label[i] = hmi_label(item, "", POS_PX, HMI_REGULAR, HMI_TEXT);
         lv_obj_set_style_min_width(s_pos_label[i], s_pos_ax[i].width, 0); /* a longer value widens it */
@@ -238,12 +238,12 @@ static void title_bar_create(lv_obj_t *scr)
     s_state.dot = hmi_box(s_state.obj, -1, 0);
     lv_obj_set_size(s_state.dot, 8, 8);
     lv_obj_set_style_radius(s_state.dot, LV_RADIUS_CIRCLE, 0);
-    s_state.label = hmi_label(s_state.obj, "", 14, HMI_SEMIBOLD, HMI_TEXT);
+    s_state.label = hmi_label(s_state.obj, "", 16, HMI_SEMIBOLD, HMI_TEXT);
 
     lv_obj_t *tray = hmi_box(bar, LV_FLEX_FLOW_ROW, 8);
     s_bus_icon = hmi_icon(tray, HMI_ICON_NETWORK, TRAY_ICON, HMI_TEXT_OFF);
     s_io_icon = hmi_icon(tray, HMI_ICON_CHIP, TRAY_ICON, HMI_TEXT_OFF);
-    s_clock = hmi_label(bar, "", 14, HMI_REGULAR, HMI_TEXT);
+    s_clock = hmi_label(bar, "", 16, HMI_REGULAR, HMI_TEXT);
 }
 
 /* ---- Navigation rail ---- */
@@ -289,7 +289,7 @@ static void nav_item_create(nav_item_t *it, lv_obj_t *rail, hmi_page_t page)
         lv_obj_set_style_bg_color(s_badge, HMI_C(HMI_CRITICAL), 0);
         lv_obj_set_style_bg_opa(s_badge, LV_OPA_COVER, 0);
         lv_obj_set_flex_align(s_badge, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        s_badge_label = hmi_label(s_badge, "", 12, HMI_SEMIBOLD, HMI_WHITE);
+        s_badge_label = hmi_label(s_badge, "", 13, HMI_SEMIBOLD, HMI_WHITE);
     }
 }
 
@@ -422,9 +422,6 @@ static const struct {
     {"manual", HMI_PAGE_JOG, HMI_MANUAL_JOG},
     {"jog", HMI_PAGE_JOG, HMI_MANUAL_JOG},
     {"teach", HMI_PAGE_TEACH, HMI_MANUAL_TEACH},
-#if CONFIG_ECAT_PATH
-    {"interp", HMI_PAGE_JOG, HMI_MANUAL_INTERP},
-#endif
     {"io", HMI_PAGE_IO, -1},
     {"alarms", HMI_PAGE_ALARMS, -1},
     {"settings", HMI_PAGE_SETTINGS, -1},

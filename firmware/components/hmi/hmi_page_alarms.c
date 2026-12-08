@@ -283,9 +283,13 @@ static void kv(lv_obj_t *parent, const char *key, const char *value)
 
 static void detail(const machine_alarm_t *a)
 {
-    lv_obj_t *c = hmi_card(s_a.detail, 14, 16, 10);
-    lv_obj_set_size(c, LV_PCT(100), LV_PCT(100));
-    hmi_scroll_area(c); /* a long cause or remedy scrolls on the small screen */
+    lv_obj_t *card = hmi_card(s_a.detail, 12, 16, 8);
+    lv_obj_set_size(card, LV_PCT(100), LV_PCT(100));
+    /* A long cause or remedy scrolls; the Acknowledge button stays at the bottom */
+    lv_obj_t *c = hmi_box(card, LV_FLEX_FLOW_COLUMN, 8);
+    lv_obj_set_width(c, LV_PCT(100));
+    lv_obj_set_flex_grow(c, 1);
+    hmi_scroll_area(c);
     if (a == NULL) {
         hmi_label(c, s_history ? "No alarms in the history since start-up." : "No active alarms.", HMI_FS_TEXT, HMI_REGULAR,
                   HMI_TEXT_2);
@@ -309,7 +313,7 @@ static void detail(const machine_alarm_t *a)
     lv_obj_t *title = hmi_label(col, a->title, HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
     lv_obj_set_width(title, LV_PCT(100));
 
-    lv_obj_t *info = hmi_box(c, LV_FLEX_FLOW_COLUMN, 4);
+    lv_obj_t *info = hmi_box(c, LV_FLEX_FLOW_COLUMN, 2);
     lv_obj_set_width(info, LV_PCT(100));
     stamp_text(a->raised, true, t, sizeof(t));
     kv(info, "Time", t);
@@ -337,15 +341,14 @@ static void detail(const machine_alarm_t *a)
     hmi_label(rem, "Remedy", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(hmi_label(rem, a->remedy, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT), LV_PCT(100));
 
-    hmi_spacer(c);
     const bool can_ack = !hist && !a->acked;
     lv_obj_t *b;
     if (can_ack) {
-        b = hmi_filled_button(c, HMI_BTN_H, HMI_ACCENT, 6);
+        b = hmi_filled_button(card, HMI_BTN_H, HMI_ACCENT, 6);
         hmi_label(b, "Acknowledge", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
         lv_obj_add_event_cb(b, ack_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)a->id);
     } else {
-        b = hmi_box(c, LV_FLEX_FLOW_ROW, 0);
+        b = hmi_box(card, LV_FLEX_FLOW_ROW, 0);
         lv_obj_set_size(b, LV_PCT(100), HMI_BTN_H);
         lv_obj_set_style_radius(b, 6, 0);
         lv_obj_set_style_bg_color(b, HMI_C(HMI_SUBTLE), 0);

@@ -879,61 +879,6 @@ static void ecat_monitor_task(void *arg)
     }
 }
 
-/* ---- LCD panel variant (New/Old), stored in NVS so it can be changed without rebuilding ---- */
-
-#define NVS_BOARD_NS  "board"
-#define NVS_PANEL_KEY "panel"
-
-static board_lcd_panel_t s_panel_active;
-
-static board_lcd_panel_t panel_load(void)
-{
-    nvs_handle_t h;
-    uint8_t v = 0;
-    if (nvs_open(NVS_BOARD_NS, NVS_READONLY, &h) == ESP_OK) {
-        (void)nvs_get_u8(h, NVS_PANEL_KEY, &v);
-        nvs_close(h);
-    }
-    return (v == BOARD_LCD_PANEL_NEW || v == BOARD_LCD_PANEL_OLD) ? (board_lcd_panel_t)v : board_lcd_panel_default();
-}
-
-/* Called from the console task (core 0). */
-bool app_panel_request(const char *arg)
-{
-    if (arg == NULL) {
-        printf("Panel in use: %s. Stored for the next start: %s. menuconfig default: %s.\n",
-               board_lcd_panel_name(s_panel_active), board_lcd_panel_name(panel_load()),
-               board_lcd_panel_name(board_lcd_panel_default()));
-        return true;
-    }
-    board_lcd_panel_t p = strcmp(arg, "new") == 0 ? BOARD_LCD_PANEL_NEW
-                          : strcmp(arg, "old") == 0 ? BOARD_LCD_PANEL_OLD
-                                                    : (board_lcd_panel_t)0;
-    if (p == 0) {
-        printf("Use 'panel new' or 'panel old'.\n");
-        return false;
-    }
-    if (s_in_op) {
-        printf("The bus is in OP and flash is not written in OP: stop the machine and type 'stop' first.\n");
-        return false;
-    }
-    nvs_handle_t h;
-    esp_err_t err = nvs_open(NVS_BOARD_NS, NVS_READWRITE, &h);
-    if (err == ESP_OK) {
-        err = nvs_set_u8(h, NVS_PANEL_KEY, (uint8_t)p);
-        if (err == ESP_OK) {
-            err = nvs_commit(h);
-        }
-        nvs_close(h);
-    }
-    if (err != ESP_OK) {
-        printf("Saving failed: %s\n", esp_err_to_name(err));
-        return false;
-    }
-    printf("Saved: %s panel. Press RESET or power-cycle the board to apply.\n", board_lcd_panel_name(p));
-    return true;
-}
-
 /* Flash is erased only outside OP: an erase stalls both cores for longer than the drives' watchdog.
  * The machine store appends in OP (page programs only) and compacts when this allows it. */
 static bool flash_write_allowed(void)
@@ -966,18 +911,15 @@ void app_core_start(void)
     ecat_axes_init(CONFIG_APP_ECAT_CYCLE_US);
     ecat_io_init();
 
-    /* Machine data and alarms (core 0). No clock on this machine: time stamps count from start-up. */
+    /* Machine data and alarms (core 0). The clock is started by the results (result_start). */
     ESP_ERROR_CHECK(machine_store_init(flash_write_allowed));
     ESP_ERROR_CHECK(machine_alarm_init());
-    machine_timers_init();
 
-    s_panel_active = panel_load();
 #if CONFIG_APP_HMI
     /* Before the EtherCAT tasks: the HMI's 96 KB draw buffer needs one contiguous DMA-capable
      * block of internal RAM, which their stacks would split. This runs in app_main on core 0, so
      * the display and touch interrupts land there. */
     const hmi_config_t hmi_cfg = {
-        .panel = s_panel_active,
         .brightness = CONFIG_HMI_BRIGHTNESS,
         .bus_request = hmi_bus_request,
     };
@@ -985,8 +927,6 @@ void app_core_start(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "HMI start failed (%s); EtherCAT keeps running", esp_err_to_name(err));
     }
-    ESP_LOGI(TAG, "LCD panel: %s. Wrong colours, flicker or a black screen: type 'panel old' or 'panel new', "
-             "then press RESET.", board_lcd_panel_name(s_panel_active));
 #endif
 
     ESP_LOGI(TAG, "EtherCAT master test, cycle %d us, RT core %d", CONFIG_APP_ECAT_CYCLE_US, CONFIG_SOEM_RT_CORE);

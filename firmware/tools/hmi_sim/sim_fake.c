@@ -181,11 +181,6 @@ size_t esp_psram_get_size(void)
 
 /* ---- Board ---- */
 
-const char *board_lcd_panel_name(board_lcd_panel_t panel)
-{
-    return panel == BOARD_LCD_PANEL_OLD ? "Old" : "New";
-}
-
 esp_err_t board_lcd_backlight_set(int percent)
 {
     (void)percent;

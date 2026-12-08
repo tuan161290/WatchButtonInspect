@@ -1,5 +1,6 @@
 /*
- * Process image of the IO couplers (R1EC) for the HMI: IO monitor and output forcing.
+ * Process image of the IO couplers (R1EC): layout, inputs and outputs, read by the alarm supervisor
+ * (Device Status, alarms A401..A404). The operator panel is on the IO board (components/panel).
  *
  * Channels are numbered over the whole bus, in rack and slot order:
  *   digital inputs  X<byte>.<bit>  (X0.0 = first DI channel of the first coupler),
@@ -9,11 +10,8 @@
  * Analog modules: SC-A0400-IV has 4 INT inputs then 4 USINT diagnostics (ESI :3062-3110),
  * SC-A0004-IV 4 INT outputs and 4 USINT diagnostics (ESI :3622-3670).
  *
- * Force mode: the HMI drives single outputs. There is no machine logic yet, so an output
- * that is not forced is 0; leaving force mode switches every forced output off.
- *
- * Threads, as ecat_axis.h: core 0 reads snapshots (seqlock) and queues force commands;
- * core 1 (ecat task) binds, runs ecat_io_cycle() every cycle and unbinds.
+ * Threads, as ecat_axis.h: core 0 reads snapshots (seqlock); core 1 (ecat task) binds, runs
+ * ecat_io_cycle() every cycle and unbinds.
  */
 
 #pragma once
@@ -63,7 +61,6 @@ typedef struct {
     uint32_t gen;            /*!< Layout generation the image belongs to */
     bool in_op;
     bool bus_ok;
-    bool force;              /*!< Force mode is on */
     uint32_t device_status[ECAT_IO_MAX_COUPLERS]; /*!< R1EC Device Status, 0 = no fault */
     uint8_t in[ECAT_IO_MAX_COUPLERS][ECAT_IO_IMAGE_BYTES];
     uint8_t out[ECAT_IO_MAX_COUPLERS][ECAT_IO_IMAGE_BYTES];
@@ -71,21 +68,8 @@ typedef struct {
 
 /* ---- Core 0 ---- */
 
-uint32_t ecat_io_layout_gen(void);
 void ecat_io_layout_read(ecat_io_layout_t *out);
 void ecat_io_image_read(ecat_io_image_t *out);
-
-/** Switch force mode on or off. @return false if the queue is full */
-bool ecat_io_force_mode(bool on);
-
-/** Force output bit `out_bit` of coupler `coupler` (only in force mode). @return false if the queue is full */
-bool ecat_io_force_bit(uint8_t coupler, uint16_t out_bit, bool value);
-
-/** @return bit `bit` of an image row */
-static inline bool ecat_io_bit(const uint8_t *img, uint16_t bit)
-{
-    return bit / 8 < ECAT_IO_IMAGE_BYTES && (img[bit / 8] >> (bit % 8)) & 1u;
-}
 
 /* ---- Core 1, ecat task ---- */
 
@@ -99,7 +83,7 @@ void ecat_io_bind(struct ecx_context *ctx, const ecat_topology_t *bus);
 /** Every cycle after the process data exchange. */
 void ecat_io_cycle(bool wkc_ok);
 
-/** Bus left OP: force mode off, layout empty. */
+/** Bus left OP: layout empty. */
 void ecat_io_unbind(void);
 
 #ifdef __cplusplus

@@ -5,10 +5,10 @@
 #     22 px body text (hmi_internal.h, hmi_shell.c, hmi_page_*.c, hmi_widgets.c dialogs);
 #   - v3 (2026-12-08): Windows 11 Fluent look, Selawik text and Fluent UI System Icons from fonts
 #     (hmi_theme.c, hmi_icon.c, tools/hmi_icons/make_fonts.py), shell as the canvas mockup "v3";
-#   - rail Main, Teaching, Jog, Alarms, Settings; the IO monitor is under Settings;
-#   - no clock and no Wi-Fi (user, 2026-11-26, to save memory): no time in the title bar, no
-#     Settings > Time and > Network (hmi_page_time.c, hmi_page_network.c left out), no Wi-Fi row
-#     in System info; the project's app_core does not start `net`;
+#   - rail Home, Results, Teaching, Manual, Alarms, Settings; the IO monitor is under Settings;
+#   - no Wi-Fi (user, 2026-11-26, to save memory): no Settings > Time and > Network
+#     (hmi_page_time.c, hmi_page_network.c left out), no Wi-Fi row in About; the project's app_core
+#     does not start `net`. The clock is set in Settings > Results and USB;
 #   - IO monitor = the operator panel on the IO board, components/panel (hmi_page_io.c rewritten);
 #   - Settings > Load cell: live reading and calibration, with or without a weight (hmi_page_loadcell.c);
 #   - no tearing: two frame buffers swapped at the frame boundary (hmi_flip.c, 2026-12-01);
@@ -19,8 +19,8 @@
 # Check layout changes with tools/hmi_sim (python sim_build.py run).
 idf_component_register(
     SRCS "hmi.c" "hmi_axis.c" "hmi_cpu.c" "hmi_display.c" "hmi_flip.c" "hmi_icon.c" "hmi_lv_mem.c"
-         "hmi_page_alarms.c" "hmi_page_ethercat.c" "hmi_page_info.c" "hmi_page_interp.c" "hmi_page_io.c" "hmi_page_loadcell.c" "hmi_page_result.c" "hmi_page_main.c" "hmi_page_manual.c" "hmi_page_results.c"
-         "hmi_page_servo.c" "hmi_page_settings.c" "hmi_page_teach.c" "hmi_page_todo.c"
+         "hmi_page_alarms.c" "hmi_page_ethercat.c" "hmi_page_info.c" "hmi_page_io.c" "hmi_page_loadcell.c" "hmi_page_result.c" "hmi_page_main.c" "hmi_page_manual.c" "hmi_page_results.c"
+         "hmi_page_servo.c" "hmi_page_settings.c" "hmi_page_teach.c"
          "hmi_screenshot.c" "hmi_shell.c" "hmi_theme.c" "hmi_touchlog.c" "hmi_widgets.c"
     INCLUDE_DIRS "include"
     REQUIRES board

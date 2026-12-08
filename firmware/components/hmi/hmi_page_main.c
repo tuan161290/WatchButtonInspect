@@ -579,7 +579,7 @@ static lv_obj_t *small_button(lv_obj_t *parent, const char *text, int32_t h, lv_
 
 static lv_obj_t *corner_label(lv_obj_t *parent, lv_align_t align)
 {
-    lv_obj_t *l = hmi_label(parent, "", 12, HMI_REGULAR, HMI_TEXT_3);
+    lv_obj_t *l = hmi_label(parent, "", 13, HMI_REGULAR, HMI_TEXT_3);
     lv_obj_align(l, align, 0, 0);
     return l;
 }
@@ -1272,7 +1272,7 @@ static void details_open(int point)
         snprintf(no, sizeof(no), "%d", i + 1);
         hmi_label(cell, no, HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2);
         s_dt.val[i] = hmi_label(cell, "", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
-        s_dt.lim[i] = hmi_label(cell, "", 12, HMI_REGULAR, HMI_TEXT_2);
+        s_dt.lim[i] = hmi_label(cell, "", 13, HMI_REGULAR, HMI_TEXT_2);
         s_dt.cell[i] = cell;
     }
     s_dt.note = hmi_label(top, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);

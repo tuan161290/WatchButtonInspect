@@ -37,32 +37,20 @@ extern "C" {
 #define BOARD_LCD_V_RES BOARD_LCD_NATIVE_V_RES
 #endif
 
-/**
- * Kept for app_core (console 'panel'), which was written for a board with two glass variants.
- * This display has one: both values select it.
- */
-typedef enum {
-    BOARD_LCD_PANEL_NEW = 1,
-    BOARD_LCD_PANEL_OLD = 2,
-} board_lcd_panel_t;
-
 typedef struct {
     esp_lcd_panel_handle_t panel;
     esp_lcd_panel_io_handle_t io;
 } board_lcd_t;
 
-/** @return BOARD_LCD_PANEL_NEW */
-board_lcd_panel_t board_lcd_panel_default(void);
-
-/** @return the glass chosen in Kconfig ("4-DSI-TOUCH-A" or "4.3-DSI-TOUCH-A") for either value, "?" otherwise */
-const char *board_lcd_panel_name(board_lcd_panel_t panel);
+/** @return the glass chosen in Kconfig, "4-DSI-TOUCH-A" or "4.3-DSI-TOUCH-A" */
+const char *board_lcd_name(void);
 
 /**
  * Bring up the display: panel power-up through its controller (backlight stays off), D-PHY power,
  * DSI bus, ST7701S init. The panel then shows its frame buffer; turn the backlight on with
  * board_lcd_backlight_set().
  */
-esp_err_t board_lcd_init(board_lcd_panel_t panel, board_lcd_t *out);
+esp_err_t board_lcd_init(board_lcd_t *out);
 
 /** Backlight brightness 0..100 %. Requires board_lcd_init(). */
 esp_err_t board_lcd_backlight_set(int percent);

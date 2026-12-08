@@ -1,6 +1,6 @@
 /*
- * Application core shared by every app in firmware/apps: machine data (machine_store, timers,
- * clock, alarms), the LVGL HMI, the EtherCAT master (topology Scan -> Accept -> Save, OP with
+ * Application core shared by every app in firmware/apps: machine data (machine_store, alarms),
+ * the LVGL HMI, the EtherCAT master (topology Scan -> Accept -> Save, OP with
  * cyclic process data on core 1, slave recovery, axes, IO and SDO jobs), the alarm supervisor,
  * and the serial console (this machine's copy: no Wi-Fi, no clock).
  *

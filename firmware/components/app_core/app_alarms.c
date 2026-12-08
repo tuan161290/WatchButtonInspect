@@ -8,8 +8,8 @@
  *   A201..A216 axis stopped by the axis logic (enable/handshake time-out, homing error, bus, ...)
  *   A301..A316 axis not usable (PDO layout)
  *   A401..A404 remote IO coupler fault (R1EC Device Status != 0)
- *   W001 clock not set
- * Machine-sequence alarms will get their own codes once the sequence exists.
+ * Other components raise their own: M1xx inspection errors (inspect.c), W301..W303 results and
+ * clock (result.c).
  */
 
 #include <inttypes.h>

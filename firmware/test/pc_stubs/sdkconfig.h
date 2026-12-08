@@ -1,2 +1,2 @@
-/* PC test of the axis layer: CONFIG_ECAT_PATH off, as on the machine. */
+/* PC test of the axis layer: it reads no project option. */
 #pragma once

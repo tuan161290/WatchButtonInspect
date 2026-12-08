@@ -83,7 +83,7 @@ esp_err_t hmi_start(const hmi_config_t *cfg)
     s_bus_request = cfg->bus_request;
 
     board_lcd_t lcd;
-    ESP_RETURN_ON_ERROR(board_lcd_init(cfg->panel, &lcd), TAG, "display");
+    ESP_RETURN_ON_ERROR(board_lcd_init(&lcd), TAG, "display");
     hmi_screenshot_init(lcd.panel);
 
     const lvgl_port_cfg_t port = {
@@ -180,7 +180,7 @@ esp_err_t hmi_start(const hmi_config_t *cfg)
     vSemaphoreDelete(s_first_frame);
     s_first_frame = NULL;
     ESP_RETURN_ON_ERROR(err, TAG, "backlight");
-    ESP_LOGI(TAG, "HMI up: %s panel, free internal %u B, free PSRAM %u B", board_lcd_panel_name(cfg->panel),
+    ESP_LOGI(TAG, "HMI up: %s panel, free internal %u B, free PSRAM %u B", board_lcd_name(),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     return ESP_OK;

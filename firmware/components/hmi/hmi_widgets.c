@@ -144,28 +144,7 @@ void hmi_segmented_set_enabled(lv_obj_t *seg, bool enabled)
     }
 }
 
-/* ---- Pills, tags, lamps ---- */
-
-lv_obj_t *hmi_pill(lv_obj_t *parent, const char *text, bool selected, bool enabled)
-{
-    lv_obj_t *p = hmi_box(parent, LV_FLEX_FLOW_ROW, 0);
-    lv_obj_set_height(p, HMI_HEADER_H); /* tabs in a page header */
-    lv_obj_set_style_pad_hor(p, 16, 0);
-    lv_obj_set_style_radius(p, HMI_HEADER_H / 2, 0);
-    lv_obj_set_style_bg_color(p, HMI_C(HMI_WHITE), 0);
-    lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(p, 1, 0);
-    lv_obj_set_style_border_color(p, HMI_C(selected ? HMI_ACCENT : HMI_STROKE_CTRL), 0);
-    lv_obj_set_flex_align(p, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    if (enabled && !selected) {
-        lv_obj_set_clickable(p, true);
-        lv_obj_add_style(p, &hmi_st_pressed, LV_STATE_PRESSED);
-        hmi_elevation(p, HMI_ELEV_OPA);
-    }
-    hmi_label(p, text, HMI_FS_TEXT, selected ? HMI_SEMIBOLD : HMI_REGULAR,
-              selected ? HMI_ACCENT : enabled ? HMI_TEXT : HMI_TEXT_OFF);
-    return p;
-}
+/* ---- Tags, lamps ---- */
 
 lv_obj_t *hmi_tag(lv_obj_t *parent, bool dot)
 {
@@ -540,7 +519,7 @@ void hmi_keypad(const char *title, const char *unit, double current, double min,
     lv_obj_set_style_bg_color(focus, HMI_C(HMI_ACCENT), 0);
     lv_obj_set_style_bg_opa(focus, LV_OPA_COVER, 0);
     lv_obj_align(focus, LV_ALIGN_BOTTOM_MID, 0, 0);
-    k->value = hmi_label(box, "", 28, HMI_SEMIBOLD, HMI_TEXT);
+    k->value = hmi_label(box, "", 32, HMI_SEMIBOLD, HMI_TEXT);
     hmi_label(box, unit, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2);
     k->err = hmi_label(left, "", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_CRITICAL);
 

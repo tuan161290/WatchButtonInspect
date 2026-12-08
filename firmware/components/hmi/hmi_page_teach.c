@@ -3,14 +3,17 @@
  * (components/inspect, inspect_recipe.h). Replaces the per-axis-group teach points of the
  * EthercatHMI Teaching view.
  *
- * v3 (user, 2026-12-08: the Windows 11 look): 46 px buttons, 15 px text, the dialogs as ContentDialogs; the
- * table of the selected point has a Difference column (now minus taught, a tick once the axis stands on it).
+ * v3 (user, 2026-12-08: the Windows 11 look): the dialogs as ContentDialogs; the table of the selected
+ * point has a Difference column (now minus taught, a tick once the axis stands on it). 18 px text and
+ * 54 px buttons since the first trial on the machine. Teaching on its own (user, 2026-12-08): the jog
+ * row starts with a Step button (step and speed, shared with the Manual page), and the live force
+ * stands right of the press distance, green from the point's Contact force on.
  * 4" layout (user, 2026-11-26). Header: recipe and point count, Add (at
  * the current axis positions, after the selected point). Left: Ready, then the points in measuring
  * order (number, name, in the cycle or not). Right: the selected point's X, A, Impact Start and Impact
  * End (Start + press distance) next to the current positions; Teach (asks Start or End), Go to (Impact
  * to Ready, then X and A) and To Start (also Impact, to the standby just before Start), and step-jog
- * buttons for X, A and Impact with the step and speed of the Jog page. Press opens the press
+ * buttons for X, A and Impact. Press opens the press
  * settings, Limits the force range of each zone (a position on the way in or back, inspect_recipe.h);
  * Edit holds rename, in the cycle, order and delete.
  *
@@ -45,6 +48,7 @@
 #include "esp_attr.h"
 #include "hmi_internal.h"
 #include "inspect.h"
+#include "loadcell.h"
 #include "panel.h"
 
 #define POLL_MS     150
@@ -52,7 +56,7 @@
 #define ROW_H       50
 #define COL_NO_W    26
 #define COL_NAME_W  92
-#define POS_ROW_H   28
+#define POS_ROW_H   26
 #define POS_ROWS    4 /* X, A, Start, End */
 #define TITLE_BTN_H HMI_HDR_BTN_H
 #define FIELD_H     40   /* value boxes of the dialogs */
@@ -84,6 +88,9 @@ static EXT_RAM_BSS_ATTR struct {
     lv_obj_t *speed_btn;    /* speed between points: Ready only */
     lv_obj_t *to_start;     /* a point only */
     lv_obj_t *stroke;
+    lv_obj_t *force_name, *force_val; /* live force, right of `stroke` */
+    uint32_t force_color;
+    lv_obj_t *step_val;               /* the Step button of the jog row */
     lv_obj_t *detail;
     lv_obj_t *hold_sw; /* header: the watch held (clamp or fix on) */
     bool hold_shown;   /* what hold_sw shows (it is created off) */
@@ -115,6 +122,9 @@ static struct {
     lv_obj_t *val[INSPECT_AX_COUNT];
     lv_obj_t *real[INSPECT_AX_COUNT];
 } s_sp;
+
+/* Jog step dialog: step and speed of the jog buttons */
+static lv_obj_t *s_js_ov;
 
 static lv_obj_t *s_edit_ov;  /* Edit dialog */
 static lv_obj_t *s_teach_ov; /* Teach: Start or End */
@@ -753,7 +763,7 @@ static void jog_cb(lv_event_t *e)
     const ecat_axis_status_t *x = &s_ax.axis[i];
     if (!x->enabled) {
         char t[64];
-        snprintf(t, sizeof(t), "Switch the servo of %s on first (Jog view or Home).", x->name);
+        snprintf(t, sizeof(t), "Switch the servo of %s on first (Manual page, or ORG on Home).", x->name);
         message(t, true);
         return;
     }
@@ -761,6 +771,82 @@ static void jog_cb(lv_event_t *e)
     hmi_axis_scale(x->name, x->units_per_rev, &sc);
     (void)hmi_axis_cmd(i, x->name, x->units_per_rev, ECAT_AXIS_MOVE_REL, 0, hmi_from_pos(&sc, dir * hmi_manual_step()),
                        hmi_manual_speed_rpm(x->name));
+}
+
+/* ---- Jog step and speed: a tap picks one and closes the dialog ---- */
+
+static void jog_step_close(void)
+{
+    if (s_js_ov) {
+        lv_obj_delete_async(s_js_ov); /* called from an event of one of its children */
+        s_js_ov = NULL;
+    }
+}
+
+static void jog_step_show(void)
+{
+    if (s_t.step_val) {
+        hmi_set_text(s_t.step_val, hmi_jog_step_labels[hmi_manual_step_index()]);
+    }
+}
+
+static void jog_step_pick_cb(int index, void *user)
+{
+    (void)user;
+    hmi_manual_set_step(index);
+    jog_step_show();
+    jog_step_close();
+}
+
+static void jog_speed_pick_cb(int index, void *user)
+{
+    (void)user;
+    hmi_manual_set_speed(index);
+    jog_step_close();
+}
+
+static void jog_step_close_cb(lv_event_t *e)
+{
+    (void)e;
+    jog_step_close();
+}
+
+static void jog_step_row(lv_obj_t *card, const char *caption, const char *const *labels, int n, int selected,
+                         hmi_seg_cb_t cb)
+{
+    lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, 12);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_width(hmi_label(row, caption, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2), 70);
+    lv_obj_t *seg = hmi_segmented(row, labels, n, 0, HMI_BTN_H, selected, cb, NULL);
+    lv_obj_set_width(seg, 0);
+    lv_obj_set_flex_grow(seg, 1);
+}
+
+static void jog_step_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_js_ov) {
+        return;
+    }
+    lv_obj_t *card, *foot;
+    s_js_ov = hmi_dialog(600, 0, &card, &foot);
+    hmi_label(card, "Jog step and speed", HMI_FS_VALUE, HMI_SEMIBOLD, HMI_TEXT);
+    jog_step_row(card, "Step", hmi_jog_step_labels, HMI_JOG_STEPS, hmi_manual_step_index(), jog_step_pick_cb);
+    jog_step_row(card, "Speed", hmi_jog_speed_labels, HMI_JOG_SPEEDS, hmi_manual_speed_index(), jog_speed_pick_cb);
+    const char *units[INSPECT_AX_COUNT];
+    for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+        double upp;
+        inspect_axis_scale(role, &upp, &units[role]);
+    }
+    char t[200];
+    snprintf(t, sizeof(t),
+             "One tap of a jog button moves the axis by the step: X in %s, A in %s, Impact in %s. Low 10 rpm, "
+             "Mid 60 rpm, High the Jog speed (high) of Settings > Servo. The Manual page uses the same.",
+             units[INSPECT_AX_X], units[INSPECT_AX_A], units[INSPECT_AX_IMPACT]);
+    lv_obj_t *note = hmi_label(card, t, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_width(note, LV_PCT(100));
+    close_button(foot, jog_step_close_cb, NULL);
 }
 
 /* ---- Press settings dialog ---- */
@@ -1373,7 +1459,7 @@ static lv_obj_t *head_button(lv_obj_t *head, const char *text, lv_event_cb_t cb,
 
 static void build_right(lv_obj_t *col)
 {
-    lv_obj_t *c = hmi_card(col, 12, 16, 6);
+    lv_obj_t *c = hmi_card(col, 10, 16, 4);
     lv_obj_set_size(c, LV_PCT(100), LV_PCT(100));
     s_t.detail = c;
 
@@ -1400,11 +1486,18 @@ static void build_right(lv_obj_t *col)
     s_t.side_btn = head_button(head, "", side_cb, &s_t.side_label);
     s_t.speed_btn = head_button(head, "Speed", speed_cb, NULL);
 
-    /* Press distance and zones, or what is wrong with the point */
-    s_t.stroke = hmi_label(c, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
-    lv_obj_set_width(s_t.stroke, LV_PCT(100));
+    /* Press distance and zones, or what is wrong with the point; the live force on the right */
+    lv_obj_t *sr = hmi_box(c, LV_FLEX_FLOW_ROW, 6);
+    lv_obj_set_width(sr, LV_PCT(100));
+    lv_obj_set_flex_align(sr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    s_t.stroke = hmi_label(sr, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_width(s_t.stroke, 0);
+    lv_obj_set_flex_grow(s_t.stroke, 1);
     lv_label_set_long_mode(s_t.stroke, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(s_t.stroke, lv_font_get_line_height(hmi_font(HMI_FS_CAPTION, HMI_REGULAR)));
+    s_t.force_name = hmi_label(sr, "Force", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    s_t.force_val = hmi_label(sr, "", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT);
+    s_t.force_color = HMI_TEXT;
 
     /* Taught against now, and the difference (a tick once the axis stands on it) */
     lv_obj_t *tab = hmi_box(c, LV_FLEX_FLOW_COLUMN, 0);
@@ -1413,7 +1506,7 @@ static void build_right(lv_obj_t *col)
     lv_obj_set_style_border_width(tab, 1, 0);
     lv_obj_set_style_border_color(tab, HMI_C(HMI_SUBTLE), 0);
     lv_obj_t *h = hmi_box(tab, LV_FLEX_FLOW_ROW, 8);
-    lv_obj_set_size(h, LV_PCT(100), 22);
+    lv_obj_set_size(h, LV_PCT(100), 20);
     lv_obj_set_flex_align(h, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_width(hmi_label(h, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2), COL_NAME_W);
     s_t.col_head = pos_cell(h, "Taught", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
@@ -1462,9 +1555,17 @@ static void build_right(lv_obj_t *col)
     lv_obj_move_to_index(hmi_icon(go, HMI_ICON_ARROW_RIGHT, 16, HMI_TEXT), 0);
     s_t.to_start = small_button(row, "To Start", goto_cb, (void *)(intptr_t)true);
 
-    /* Step jog of the three axes, step and speed from the Manual page */
+    /* Step jog of the three axes; Step picks the step and the speed (shared with the Manual page) */
     row = hmi_box(c, LV_FLEX_FLOW_ROW, 6);
     lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_t *step = hmi_control(row, 0, HMI_BTN_H);
+    lv_obj_set_flex_grow(step, 1);
+    lv_obj_set_flex_flow(step, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(step, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(step, 0, 0);
+    hmi_label(step, "Step", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    s_t.step_val = hmi_label(step, "", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_ACCENT);
+    lv_obj_add_event_cb(step, jog_step_cb, LV_EVENT_CLICKED, NULL);
     static const char *const keys[INSPECT_AX_COUNT] = {"X", "A", "I"};
     for (int role = 0; role < INSPECT_AX_COUNT; role++) {
         for (int d = 0; d < 2; d++) {
@@ -1595,6 +1696,25 @@ static void update(void)
         lv_obj_set_style_text_color(s_t.stroke, HMI_C(set == n ? HMI_TEXT_2 : HMI_CRITICAL), 0);
     }
     hmi_set_text(s_t.stroke, t);
+
+    /* Live force: green once it reaches the selected point's Contact force */
+    loadcell_status_t lc;
+    loadcell_status(&lc);
+    uint32_t fc = HMI_TEXT;
+    if (s_v.force_ok) {
+        snprintf(t, sizeof(t), "%.1f gf", (double)s_v.force_gf);
+        fc = have && s_v.force_gf >= p->press.contact_gf ? HMI_SUCCESS : HMI_TEXT;
+    } else {
+        snprintf(t, sizeof(t), "\xE2\x80\x94");
+    }
+    hmi_set_text(s_t.force_val, t);
+    hmi_set_text(s_t.force_name, lc.taring ? "Taring" : "Force");
+    if (fc != s_t.force_color) {
+        s_t.force_color = fc;
+        lv_obj_set_style_text_color(s_t.force_val, HMI_C(fc), 0);
+    }
+    jog_step_show();
+
     const bool held = s_v.seq.clamp || s_v.seq.fix;
     if (held != s_t.hold_shown) {
         s_t.hold_shown = held;

@@ -306,7 +306,7 @@ static void diagnose(esp_lcd_panel_handle_t panel)
 void app_main(void)
 {
     board_lcd_t lcd;
-    esp_err_t err = board_lcd_init(BOARD_LCD_PANEL_NEW, &lcd);
+    esp_err_t err = board_lcd_init(&lcd);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "display init failed: %s", esp_err_to_name(err));
         return;

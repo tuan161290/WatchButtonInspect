@@ -47,7 +47,7 @@
 /* ---- Geometry of the shell (v3 mockup, canvas page "v3") ---- */
 #define HMI_TITLE_H   44
 #define HMI_RAIL_W    76
-#define HMI_HEADER_H  40  /* page header row (title, caption, actions) */
+#define HMI_HEADER_H  44  /* page header row (title, caption, actions) */
 #define HMI_GAP       8   /* between the cards of a page */
 #define HMI_PAGE_PAD_H 14 /* content layer padding, left and right */
 #define HMI_PAGE_PAD_V 10 /* top and bottom */
@@ -56,19 +56,20 @@
 #define HMI_PAGE_H    (BOARD_LCD_V_RES - HMI_TITLE_H - 1 - 2 * HMI_PAGE_PAD_V)
 
 /* ---- Type ramp and touch sizes (v3, user 2026-12-08: the Windows 11 look) ----
- * The 4-DSI-TOUCH-A shows 800 px on 87 mm (about 9.2 px/mm, 233 ppi). v3 is the Windows type ramp
- * x 1.1 (canvas mockup "v3"): 15 px body text and 46 px buttons (5 mm); the 2026-11-26 layout had
- * 22 px and 64 px. Use these instead of literal sizes. */
-#define HMI_FS_CAPTION 13 /* captions, units, table headers, tags */
-#define HMI_FS_TEXT    15 /* body, buttons, list rows, values in fields */
-#define HMI_FS_STRONG  17 /* card titles, emphasised lines */
-#define HMI_FS_VALUE   20 /* dialog titles, counters, the selected item */
-#define HMI_TITLE_PX   26 /* page titles */
-#define HMI_FS_KPI     30 /* large values: an axis position */
-#define HMI_FS_HERO    36 /* the live force */
-#define HMI_BTN_H      46 /* buttons, fields, SelectorBars */
-#define HMI_HDR_BTN_H  36 /* buttons in a page header or a card title row */
-#define HMI_ICON_BTN   18 /* icon inside a button */
+ * The 4-DSI-TOUCH-A shows 800 px on 87 mm (about 9.2 px/mm, 233 ppi). v3 started at the Windows type
+ * ramp x 1.1 (15 px text, 46 px buttons); on the machine the user found the text small ("Chu hoi nho,
+ * tang co chu va nut len", 2026-12-08), so it is x 1.2 more: 18 px text, 54 px buttons (5.9 mm). The
+ * 2026-11-26 layout had 22 px and 64 px. Use these instead of literal sizes. */
+#define HMI_FS_CAPTION 15 /* captions, units, table headers, tags */
+#define HMI_FS_TEXT    18 /* body, buttons, list rows, values in fields */
+#define HMI_FS_STRONG  20 /* card titles, emphasised lines */
+#define HMI_FS_VALUE   24 /* dialog titles, counters, the selected item */
+#define HMI_TITLE_PX   28 /* page titles */
+#define HMI_FS_KPI     36 /* large values: an axis position */
+#define HMI_FS_HERO    42 /* the live force */
+#define HMI_BTN_H      54 /* buttons, fields, SelectorBars */
+#define HMI_HDR_BTN_H  42 /* buttons in a page header or a card title row */
+#define HMI_ICON_BTN   20 /* icon inside a button */
 
 /* Machine state chip of the title bar. */
 typedef enum {
@@ -159,8 +160,6 @@ void hmi_segmented_set_text(lv_obj_t *seg, int index, const char *text);
 /** Dimmed segments are shown but cannot be selected. */
 void hmi_segmented_set_enabled(lv_obj_t *seg, bool enabled);
 
-/** Filter pill of a page header (40 px, round); `selected` uses the accent. */
-lv_obj_t *hmi_pill(lv_obj_t *parent, const char *text, bool selected, bool enabled);
 
 /** Small rounded tag (24 px) with optional dot; recolour it with hmi_tag_set(). */
 lv_obj_t *hmi_tag(lv_obj_t *parent, bool dot);
@@ -344,37 +343,38 @@ void hmi_page_io_create(lv_obj_t *page);
 void hmi_page_alarms_create(lv_obj_t *page);
 void hmi_page_settings_create(lv_obj_t *page);
 
-/* ---- Manual: Jog (hmi_page_manual.c), Teaching (hmi_page_teach.c), Interpolation (hmi_page_interp.c) ---- */
+/* ---- Manual: Jog (hmi_page_manual.c), Teaching (hmi_page_teach.c) ---- */
 typedef enum {
     HMI_MANUAL_JOG,
     HMI_MANUAL_TEACH,
-    HMI_MANUAL_INTERP,
 } hmi_manual_view_t;
 
-/** Manual page in `view` (Jog and Interpolation under the Jog rail item, Teaching under its own). */
+/** Manual page in `view` (Jog under the Manual rail item, Teaching under its own). */
 void hmi_page_manual_create(lv_obj_t *page, hmi_manual_view_t view);
 /** Show a view of the Manual page; asynchronous, after the calling event. */
 void hmi_manual_open(hmi_manual_view_t view);
-/** Manual page header: the view's title (and the Jog / Interpolation pills with CONFIG_ECAT_PATH); returns the row. */
+/** Manual page header: the view's title; returns the row. */
 lv_obj_t *hmi_manual_header(lv_obj_t *root, hmi_manual_view_t view);
 /** Teaching view inside the Manual page root (hmi_page_teach.c). */
 void hmi_teach_create(lv_obj_t *root);
-/** Two-axis interpolation test inside the Manual page root (hmi_page_interp.c). */
-void hmi_interp_create(lv_obj_t *root);
-/** Step size (displayed position unit) and speed (motor rpm) chosen on the Jog view; Teaching jogs with them. */
+/** Step size (displayed position unit) and speed (motor rpm) of the jog buttons, the same on Manual and Teaching. */
 double hmi_manual_step(void);
 double hmi_manual_speed_rpm(const char *axis_name);
+#define HMI_JOG_STEPS  4 /* 0.01, 0.1, 1.0, 10 */
+#define HMI_JOG_SPEEDS 3 /* Low, Mid, High */
+extern const char *const hmi_jog_step_labels[HMI_JOG_STEPS];
+extern const char *const hmi_jog_speed_labels[HMI_JOG_SPEEDS];
+int hmi_manual_step_index(void);
+void hmi_manual_set_step(int index);
+int hmi_manual_speed_index(void);
+void hmi_manual_set_speed(int index);
 
 /* ---- Settings sub-pages ---- */
 typedef enum {
     HMI_SET_SERVO,
-    HMI_SET_RECIPE,
-    HMI_SET_USERS,
-    HMI_SET_MAINTENANCE,
     HMI_SET_ETHERCAT,
     HMI_SET_SYSTEM,
     HMI_SET_INFO,
-    HMI_SET_BACKUP,
     HMI_SET_IO, /* IO monitor (hmi_page_io.c), off the rail on the 4" layout */
     HMI_SET_LOADCELL, /* Load cell: live reading and calibration (hmi_page_loadcell.c) */
     HMI_SET_RESULT, /* Results: USB flash disk, QR scanner, clock, counter (hmi_page_result.c) */
@@ -404,8 +404,6 @@ void hmi_info_create(lv_obj_t *root, lv_obj_t *head);
 /** Topology request to the EtherCAT task (hmi_config_t.bus_request). @return false if refused */
 bool hmi_bus_request(hmi_bus_req_t req);
 
-/** "Not in the firmware yet" card of the placeholder pages. */
-void hmi_todo_card(lv_obj_t *page);
 
 /** Card with an info icon, a bold title, a text and an optional button (`button` NULL = none). */
 lv_obj_t *hmi_info_card(lv_obj_t *parent, const char *title, const char *text, const char *button,

@@ -21,7 +21,7 @@
 #include "hmi_internal.h"
 
 /* 4" layout (user, 2026-11-26): no Product and Rev columns (console 'topo' shows them). */
-#define PANEL_W     250
+#define PANEL_W     270
 #define ROW_H       40
 #define COL_POS     30
 #define COL_NAME    64

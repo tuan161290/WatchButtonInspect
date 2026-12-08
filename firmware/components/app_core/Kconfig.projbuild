@@ -17,17 +17,18 @@ menu "EtherCAT HMI application"
         default 1000
 
     config APP_HMI
-        bool "Start the LVGL HMI on the 7\" display"
+        bool "Start the LVGL HMI on the 4\" display"
         default y
         help
             Display, touch and LVGL on core 0 (components/hmi). EtherCAT keeps running if the
             display fails to start.
 
     config APP_ECAT_CONSOLE
-        bool "Serial console for topology commands (scan, accept, recheck, ...)"
+        bool "Serial console (EtherCAT, axes, inspection, IO board, results)"
         default y
         help
-            Stands in for SETTING > ETHERCAT until the LVGL HMI exists.
+            Commands for the bench and for diagnosis: topology (scan, accept, recheck), axes,
+            'insp' (recipe, runs, run log), 'mio', 'res', 'display', 'page'.
 
     config APP_TOPOLOGY_AUTO_ACCEPT
         bool "Accept the first scan automatically when no topology is saved (bench use only)"

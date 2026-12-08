@@ -156,14 +156,9 @@ static esp_err_t ctrl_init(void)
     return i2c_master_bus_add_device(bus, &dev, &s_ctrl);
 }
 
-board_lcd_panel_t board_lcd_panel_default(void)
+const char *board_lcd_name(void)
 {
-    return BOARD_LCD_PANEL_NEW;
-}
-
-const char *board_lcd_panel_name(board_lcd_panel_t panel)
-{
-    return (panel == BOARD_LCD_PANEL_NEW || panel == BOARD_LCD_PANEL_OLD) ? PANEL_NAME : "?";
+    return PANEL_NAME;
 }
 
 esp_err_t board_lcd_backlight_set(int percent)
@@ -173,9 +168,8 @@ esp_err_t board_lcd_backlight_set(int percent)
     return ctrl_write(CTRL_REG_BRIGHT, (uint8_t)(255 * percent / 100));
 }
 
-esp_err_t board_lcd_init(board_lcd_panel_t panel, board_lcd_t *out)
+esp_err_t board_lcd_init(board_lcd_t *out)
 {
-    (void)panel;
     ESP_RETURN_ON_FALSE(out, ESP_ERR_INVALID_ARG, TAG, "no output");
     esp_err_t ret = ESP_OK;
     esp_lcd_dsi_bus_handle_t dsi = NULL;

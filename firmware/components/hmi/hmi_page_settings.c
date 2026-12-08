@@ -32,13 +32,9 @@
 typedef enum {
     SUB_LIST = -1,
     SUB_SERVO = HMI_SET_SERVO,
-    SUB_RECIPE = HMI_SET_RECIPE,
-    SUB_USERS = HMI_SET_USERS,
-    SUB_MAINTENANCE = HMI_SET_MAINTENANCE,
     SUB_ETHERCAT = HMI_SET_ETHERCAT,
     SUB_SYSTEM = HMI_SET_SYSTEM,
     SUB_INFO = HMI_SET_INFO,
-    SUB_BACKUP = HMI_SET_BACKUP,
     SUB_IO = HMI_SET_IO,
     SUB_LOADCELL = HMI_SET_LOADCELL,
     SUB_RESULT = HMI_SET_RESULT,
@@ -51,13 +47,9 @@ static const struct {
     hmi_icon_t icon;
 } s_subs[SUB_COUNT] = {
     [SUB_SERVO] = {"Servo", "Speed, limits and homing per axis", HMI_ICON_GAUGE},
-    [SUB_RECIPE] = {"Recipe", "Products and their parameters", HMI_ICON_DOCUMENT},
-    [SUB_USERS] = {"User & password", "Login and access levels", HMI_ICON_USER},
-    [SUB_MAINTENANCE] = {"Maintenance", "Run hours and service", HMI_ICON_WRENCH},
     [SUB_ETHERCAT] = {"EtherCAT", "Bus state, topology, scan", HMI_ICON_NETWORK},
     [SUB_SYSTEM] = {"Display", "Brightness, colours, screen off", HMI_ICON_BRIGHTNESS},
     [SUB_INFO] = {"About", "Firmware, memory, uptime", HMI_ICON_INFO},
-    [SUB_BACKUP] = {"Backup / restore", "Export and import (SD card)", HMI_ICON_DOWNLOAD},
     [SUB_IO] = {"IO monitor", "Buttons, lamps, clamp, buzzer", HMI_ICON_CHIP},
     [SUB_LOADCELL] = {"Load cell", "Live force, calibration, filter", HMI_ICON_SCALES},
     [SUB_RESULT] = {"Results and USB", "USB disk, QR code, clock, counter", HMI_ICON_USB},
@@ -637,8 +629,7 @@ static void show(sub_t sub)
     } else if (sub == SUB_RESULT) {
         hmi_result_create(s_root, crumb_create(s_root, sub));
     } else {
-        crumb_create(s_root, sub);
-        hmi_todo_card(s_root);
+        list_create(s_root); /* SUB_IO is a page of its own (go_cb) */
     }
 }
 

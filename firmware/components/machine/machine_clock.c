@@ -35,12 +35,6 @@ static void apply_tz(int minutes)
     tzset();
 }
 
-void machine_clock_tz_text(int minutes, char *out, size_t len)
-{
-    const int a = abs(minutes);
-    snprintf(out, len, "UTC%c%02d:%02d", minutes >= 0 ? '+' : '-', a / 60, a % 60);
-}
-
 esp_err_t machine_clock_init(void)
 {
     tz_blob_t b;
@@ -64,7 +58,7 @@ esp_err_t machine_clock_init(void)
         return err;
     }
     if (!valid) {
-        ESP_LOGW(TAG, "RTC lost its time (backup cell?): set the clock in Settings > Time or with 'clock'");
+        ESP_LOGW(TAG, "RTC lost its time (backup cell?): set the clock in Settings > Results and USB or with 'res clock'");
         return ESP_OK;
     }
     /* The RTC holds UTC: timegm() is not in newlib, so convert with TZ temporarily at UTC. */
@@ -87,11 +81,6 @@ bool machine_clock_valid(void)
     return time(NULL) >= CLOCK_VALID_EPOCH;
 }
 
-bool machine_clock_rtc_present(void)
-{
-    return s_rtc;
-}
-
 esp_err_t machine_clock_set_local(const struct tm *local)
 {
     struct tm l = *local;
@@ -109,34 +98,4 @@ esp_err_t machine_clock_set_local(const struct tm *local)
     struct tm utc;
     gmtime_r(&t, &utc);
     return board_rtc_write(&utc);
-}
-
-esp_err_t machine_clock_save_to_rtc(void)
-{
-    const time_t t = time(NULL);
-    if (t < CLOCK_VALID_EPOCH) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (!s_rtc) {
-        return ESP_ERR_NOT_FOUND;
-    }
-    struct tm utc;
-    gmtime_r(&t, &utc);
-    return board_rtc_write(&utc);
-}
-
-int machine_clock_tz_minutes(void)
-{
-    return s_tz;
-}
-
-esp_err_t machine_clock_set_tz(int minutes)
-{
-    if (minutes < MACHINE_TZ_MIN_MINUTES || minutes > MACHINE_TZ_MAX_MINUTES || minutes % 15 != 0) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    s_tz = minutes;
-    apply_tz(minutes);
-    const tz_blob_t b = {.version = TZ_VERSION, .minutes = (int16_t)minutes};
-    return machine_store_save("tz", &b, sizeof(b));
 }

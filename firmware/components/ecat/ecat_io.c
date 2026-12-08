@@ -12,24 +12,13 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
 #include "soem/soem.h"
 
 static const char *TAG = "ecat_io";
 
-#define CMD_QUEUE_LEN  16
-#define CMDS_PER_CYCLE 4
-
 /* Analog modules of the R1EC (ecat_io.h). */
 #define IDENT_SC_A0400_IV 0x71000025u
 #define IDENT_SC_A0004_IV 0x71000205u
-
-typedef struct {
-    uint8_t code; /* 0: force mode, 1: force bit */
-    uint8_t coupler;
-    uint8_t value;
-    uint16_t bit;
-} io_cmd_t;
 
 typedef struct {
     uint16_t slave;
@@ -39,13 +28,9 @@ typedef struct {
     bool has_status;
 } io_slot_t;
 
-static QueueHandle_t s_q;
 static io_slot_t s_c[ECAT_IO_MAX_COUPLERS];
 static uint8_t s_n;
 static bool s_in_op;
-static bool s_force;
-static uint8_t s_fmask[ECAT_IO_MAX_COUPLERS][ECAT_IO_IMAGE_BYTES];
-static uint8_t s_fval[ECAT_IO_MAX_COUPLERS][ECAT_IO_IMAGE_BYTES];
 
 /* Snapshots, seqlock: one writer (ecat task), readers on core 0. */
 static atomic_uint s_lseq, s_iseq;
@@ -71,7 +56,6 @@ static void image_publish(bool bus_ok)
     s_image.gen = s_layout->gen;
     s_image.in_op = s_in_op;
     s_image.bus_ok = bus_ok;
-    s_image.force = s_force;
     for (uint8_t k = 0; k < s_n; k++) {
         const io_slot_t *c = &s_c[k];
         memcpy(s_image.in[k], c->in, c->in_bytes);
@@ -86,19 +70,6 @@ static void image_publish(bool bus_ok)
 }
 
 /* ---- Core 0 ---- */
-
-uint32_t ecat_io_layout_gen(void)
-{
-    unsigned before, after;
-    uint32_t gen;
-    do {
-        before = atomic_load_explicit(&s_lseq, memory_order_acquire);
-        gen = s_layout ? s_layout->gen : 0;
-        atomic_thread_fence(memory_order_acquire);
-        after = atomic_load_explicit(&s_lseq, memory_order_relaxed);
-    } while ((before & 1u) || before != after);
-    return gen;
-}
 
 void ecat_io_layout_read(ecat_io_layout_t *out)
 {
@@ -126,27 +97,14 @@ void ecat_io_image_read(ecat_io_image_t *out)
     } while ((before & 1u) || before != after);
 }
 
-bool ecat_io_force_mode(bool on)
-{
-    const io_cmd_t c = {.code = 0, .value = on};
-    return s_q && xQueueSend(s_q, &c, 0) == pdTRUE;
-}
-
-bool ecat_io_force_bit(uint8_t coupler, uint16_t out_bit, bool value)
-{
-    const io_cmd_t c = {.code = 1, .coupler = coupler, .bit = out_bit, .value = value};
-    return s_q && xQueueSend(s_q, &c, 0) == pdTRUE;
-}
-
 /* ---- Core 1 ---- */
 
 void ecat_io_init(void)
 {
-    if (s_q == NULL) {
-        s_q = xQueueCreate(CMD_QUEUE_LEN, sizeof(io_cmd_t));
+    if (s_layout == NULL) {
         s_layout = heap_caps_calloc(1, sizeof(*s_layout), MALLOC_CAP_SPIRAM);
         s_tmp = heap_caps_calloc(1, sizeof(*s_tmp), MALLOC_CAP_SPIRAM);
-        configASSERT(s_q && s_layout && s_tmp);
+        configASSERT(s_layout && s_tmp);
     }
 }
 
@@ -166,9 +124,6 @@ void ecat_io_bind(struct ecx_context *ctx, const ecat_topology_t *bus)
     const uint32_t gen = s_layout->gen + 1;
     memset(l, 0, sizeof(*l));
     memset(s_c, 0, sizeof(s_c));
-    memset(s_fmask, 0, sizeof(s_fmask));
-    memset(s_fval, 0, sizeof(s_fval));
-    s_force = false;
     s_n = 0;
 
     uint16_t list[ECAT_IO_MAX_COUPLERS];
@@ -231,22 +186,10 @@ void ecat_io_bind(struct ecx_context *ctx, const ecat_topology_t *bus)
     l->n = s_n;
     l->gen = gen;
     l->in_op = true;
-    xQueueReset(s_q);
     s_in_op = true;
     layout_publish(l);
     image_publish(true);
     ESP_LOGI(TAG, "%u coupler(s) for the HMI: %u DI, %u DO, %u AI, %u AO", s_n, l->n_di, l->n_do, l->n_ai, l->n_ao);
-}
-
-static void release_forced(void)
-{
-    for (uint8_t k = 0; k < s_n; k++) {
-        for (uint16_t b = 0; b < s_c[k].out_bytes; b++) {
-            s_c[k].out[b] &= (uint8_t)~s_fmask[k][b];
-        }
-    }
-    memset(s_fmask, 0, sizeof(s_fmask));
-    memset(s_fval, 0, sizeof(s_fval));
 }
 
 void ecat_io_cycle(bool wkc_ok)
@@ -254,42 +197,12 @@ void ecat_io_cycle(bool wkc_ok)
     if (!s_in_op) {
         return;
     }
-    io_cmd_t cmd;
-    for (int k = 0; k < CMDS_PER_CYCLE && xQueueReceive(s_q, &cmd, 0) == pdTRUE; k++) {
-        if (cmd.code == 0) {
-            if (s_force && !cmd.value) {
-                release_forced();
-            }
-            s_force = cmd.value;
-        } else if (s_force && cmd.coupler < s_n && cmd.bit / 8 < s_c[cmd.coupler].out_bytes) {
-            const uint8_t m = (uint8_t)(1u << (cmd.bit % 8));
-            s_fmask[cmd.coupler][cmd.bit / 8] |= m;
-            if (cmd.value) {
-                s_fval[cmd.coupler][cmd.bit / 8] |= m;
-            } else {
-                s_fval[cmd.coupler][cmd.bit / 8] &= (uint8_t)~m;
-            }
-        }
-    }
-    if (s_force) {
-        for (uint8_t k = 0; k < s_n; k++) {
-            for (uint16_t b = 0; b < s_c[k].out_bytes; b++) {
-                const uint8_t m = s_fmask[k][b];
-                if (m) {
-                    s_c[k].out[b] = (uint8_t)((s_c[k].out[b] & ~m) | (s_fval[k][b] & m));
-                }
-            }
-        }
-    }
     image_publish(wkc_ok);
 }
 
 void ecat_io_unbind(void)
 {
     ecat_io_layout_t *l = s_tmp;
-    s_force = false;
-    memset(s_fmask, 0, sizeof(s_fmask));
-    memset(s_fval, 0, sizeof(s_fval));
     s_in_op = false;
     s_n = 0;
     memset(l, 0, sizeof(*l));

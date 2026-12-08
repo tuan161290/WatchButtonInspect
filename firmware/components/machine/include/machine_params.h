@@ -1,8 +1,7 @@
 /*
- * Machine parameters edited on the HMI and used by the machine logic (core 0 only):
- *   - sequence timers T01..T08 (Settings > Time);
- *   - per-axis motion settings the HMI sends with every move (Settings > Servo);
- *   - teach points per axis group (Manual > Teaching).
+ * Machine parameters edited on the HMI and used by the machine logic (core 0 only): the per-axis
+ * motion settings the HMI sends with every move (Settings > Servo). The measuring points are in
+ * the inspect recipe (inspect_recipe.h).
  *
  * Per-axis data is keyed by axis name, never by cable position (CLAUDE.md, topology rule).
  * Everything is stored through machine_store.h, so a save in OP waits until the bus leaves OP.
@@ -19,32 +18,6 @@ extern "C" {
 #endif
 
 #define MACHINE_AXIS_NAME_LEN 8 /*!< Same as ECAT_TOPO_NAME_LEN */
-
-/* ---- Sequence timers ---- */
-
-#define MACHINE_TIMER_COUNT 8
-
-typedef struct {
-    const char *name;  /*!< Until the machine sequence exists: "Timer 1" ... */
-    uint32_t min_ms;
-    uint32_t max_ms;
-    uint32_t def_ms;
-} machine_timer_def_t;
-
-/** Load the timers (defaults for those never saved). Call once after machine_store_init(). */
-void machine_timers_init(void);
-const machine_timer_def_t *machine_timer_def(int i);
-
-/**
- * Give the timers an app's names, ranges and defaults (the strings must stay valid). Values saved
- * before are kept (clamped to the new ranges); timers never saved take the new defaults. Call
- * after machine_timers_init(), before the HMI shows Settings > Time.
- */
-void machine_timers_define(const machine_timer_def_t defs[MACHINE_TIMER_COUNT]);
-/** Current value of timer `i` in ms (0 if `i` is out of range). */
-uint32_t machine_timer_ms(int i);
-/** Set all timers (clamped to their ranges) and save them. */
-esp_err_t machine_timers_set(const uint32_t ms[MACHINE_TIMER_COUNT]);
 
 /* ---- Axis settings of the HMI (not drive objects) ---- */
 
@@ -76,33 +49,6 @@ void machine_axis_defaults(machine_axis_cfg_t *out);
 void machine_axis_get(const char *name, machine_axis_cfg_t *out);
 /** Store the settings of axis `name` (values clamped). */
 esp_err_t machine_axis_set(const char *name, const machine_axis_cfg_t *cfg);
-
-/* ---- Teach points ---- */
-
-#define MACHINE_GROUP_AXES     3
-#define MACHINE_MAX_POINTS     32
-#define MACHINE_POINT_NAME_LEN 16
-
-typedef struct {
-    char name[MACHINE_POINT_NAME_LEN];
-    uint8_t speed_pct;                   /*!< Go-to speed in % of each axis' jog_high_rpm */
-    int32_t pos[MACHINE_GROUP_AXES];     /*!< Drive position units (0x6064) per group axis */
-} machine_point_t;
-
-typedef struct {
-    uint8_t n_axes;
-    uint8_t n_points;
-    char axis[MACHINE_GROUP_AXES][MACHINE_AXIS_NAME_LEN];
-    machine_point_t pt[MACHINE_MAX_POINTS];
-} machine_points_t;
-
-/**
- * Load the points of the group made of axes `names` (1..MACHINE_GROUP_AXES). Positions are
- * matched by axis name; an axis the stored group did not have gets 0. With nothing stored the
- * group starts with one point "HOME" at 0.
- */
-void machine_points_load(const char *const names[], int n_axes, machine_points_t *out);
-esp_err_t machine_points_save(const machine_points_t *p);
 
 #ifdef __cplusplus
 }

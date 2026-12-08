@@ -7,13 +7,12 @@ to PNG files (no board needed). Copied from EthercatHMI firmware/tools/hmi_sim (
     python sim_build.py run --out DIR main    render into DIR
 
 Pages: main jog teach io alarms settings time servo ethercat system network info, plus the dialogs
-keyboard and keypad (drawn over the page opened before them). With CONFIG_ECAT_PATH also interp and
-the scenes interp_run (a circle traced on Manual > Interpolation) and dropdown (its axis list open).
+keyboard and keypad (drawn over the page opened before them).
 
 LVGL and the HMI get exactly the configuration of the firmware build: its sdkconfig.h is copied in
 from FW_BUILD (default <drive>:/esp/build/ehmi_watchbtn), and LVGL comes from firmware/managed_components.
 The machine and EtherCAT sources the simulator runs for real are this project's components/ecat
-and components/machine; net.h (Wi-Fi, not on this machine) is a stand-in in include/. Objects are
+and components/machine. Objects are
 cached in SIM_BUILD (default
 <drive>:/esp/build/watchbtn_sim).
 """

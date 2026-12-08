@@ -43,7 +43,6 @@ typedef enum {
 } hmi_bus_req_t;
 
 typedef struct {
-    board_lcd_panel_t panel;
     int brightness;     /*!< Backlight 0..100 %, used until display settings are saved */
     /** Pass a topology request to the EtherCAT task; @return false if refused. NULL = none. */
     bool (*bus_request)(hmi_bus_req_t req);
@@ -106,9 +105,9 @@ hmi_screen_t hmi_screen_get(void);
 void hmi_screen_wake(void);
 
 /**
- * Show a page by name, as if it was tapped: main, manual (= jog), teach, interp (CONFIG_ECAT_PATH),
- * io, alarms, settings, time, servo, ethercat, system, network, info. For bench tests from the
- * console. Any task on core 0.
+ * Show a page by name, as if it was tapped: main, results, manual (= jog), teach, io, alarms,
+ * settings, servo, ethercat, system, info, loadcell, result. For bench tests from the console.
+ * Any task on core 0.
  * @return false for an unknown name or before hmi_start()
  */
 bool hmi_open_page(const char *name);

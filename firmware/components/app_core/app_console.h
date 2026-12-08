@@ -21,8 +21,5 @@ typedef enum {
 /** Implemented by app_core.c: queue a command for the EtherCAT task. Safe to call from any task. */
 bool app_ecat_request(app_cmd_t cmd);
 
-/** Implemented by app_core.c: show (arg NULL) or store ("new"/"old") the LCD panel variant. */
-bool app_panel_request(const char *arg);
-
 /** Start the REPL on the primary console (task on core 0). */
 esp_err_t app_console_start(void);

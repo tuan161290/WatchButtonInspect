@@ -16,11 +16,6 @@
  *     until bit 12 was seen low or HOMING_SETTLE_US has passed;
  *   - halt (bit 8) stops PP/PV/HM with the profile deceleration and stays set until the next
  *     motion, so a halted move is never resumed by clearing it.
- *
- * Two-axis paths (CONFIG_ECAT_PATH, off by default) run in CSP: the drives take 0x607A every
- * cycle, so the targets are computed here from a trapezoid speed profile along the path
- * (path_cycle). A path never uses halt: a stop decelerates along the path, so the axes stay on it
- * while they stop. Without the option no axis ever leaves PP/PV/HM.
  */
 
 #include <inttypes.h>
@@ -68,13 +63,6 @@ static const char *TAG = "ecat_axis";
 #define MODE_PP  1
 #define MODE_PV  3
 #define MODE_HM  6
-#define MODE_CSP 8
-
-#if CONFIG_ECAT_PATH
-#define PATH_QUEUE_LEN     2
-#define PATH_EXIT_HOLD_US  50000  /* last target held before the axes go back to PP */
-#define PATH_TWO_PI        6.28318531f
-#endif
 
 typedef struct {
     ecat_axis_status_t st;    /* published part */
@@ -108,31 +96,6 @@ static volatile bool s_shutdown;
 static int64_t s_now; /* time of the cycle being run, for the move diagnostics */
 static QueueHandle_t s_q;
 static uint32_t s_cycle_us = 1000;
-
-#if CONFIG_ECAT_PATH
-/* Geometry of a path, from ecat_path_check(). */
-typedef struct {
-    float length;
-    float r;     /* arcs: radius */
-    float th0;   /* arcs: angle of the start point seen from the centre */
-    float sweep; /* arcs: signed angle, CCW positive */
-} path_geom_t;
-
-/* The two-axis path, run by the cyclic task. */
-typedef struct {
-    ecat_path_status_t st; /* published part */
-    ecat_path_cmd_t cmd;
-    path_geom_t g;
-    int64_t t_phase;
-    float vel;
-    float last[2];         /* last target point, path units */
-    bool stop_req;
-} path_t;
-
-static path_t s_path;
-static QueueHandle_t s_pq;
-static atomic_bool s_path_stop; /* ecat_path_stop() from core 0 */
-#endif
 
 /* Status snapshot, seqlock: one writer (cyclic task), readers on core 0. */
 static atomic_uint s_seq;
@@ -172,7 +135,7 @@ static bool in_fault(uint8_t st)
 
 static bool is_motion(uint8_t job)
 {
-    return job == ECAT_JOB_MOVING || job == ECAT_JOB_JOGGING || job == ECAT_JOB_HOMING || job == ECAT_JOB_PATH;
+    return job == ECAT_JOB_MOVING || job == ECAT_JOB_JOGGING || job == ECAT_JOB_HOMING;
 }
 
 static int32_t sat32(int64_t v)
@@ -315,12 +278,6 @@ static void apply_cmd(axis_t *a, const ecat_axis_cmd_t *c, int64_t now)
         start_job(a, ECAT_JOB_RESETTING, now);
         break;
     case ECAT_AXIS_STOP:
-#if CONFIG_ECAT_PATH
-        if (a->st.job == ECAT_JOB_PATH) {
-            s_path.stop_req = true; /* both axes decelerate along the path */
-            break;
-        }
-#endif
         if (is_motion(a->st.job)) {
             halt_now(a, now, ECAT_AXERR_NONE);
         } else if (a->st.job == ECAT_JOB_ENABLING) {
@@ -576,9 +533,7 @@ static void axis_update(axis_t *a, int64_t now)
     }
 
     if (s_shutdown) {
-        if (a->st.job == ECAT_JOB_PATH) {
-            /* path_cycle() decelerates along the path, then the axis is idle and switched off */
-        } else if (is_motion(a->st.job)) {
+        if (is_motion(a->st.job)) {
             halt_now(a, now, ECAT_AXERR_NONE);
         } else if (a->st.job != ECAT_JOB_STOPPING) {
             switch_off(a, a->st.error);
@@ -617,368 +572,6 @@ static void axis_output(axis_t *a)
     out->mode = a->mode;
 }
 
-/* ---- Two-axis path (CSP) ---- */
-
-#if CONFIG_ECAT_PATH
-/* No path (bind, unbind, self-test); `gen` keeps counting so a waiting HMI sees the change. */
-static void path_reset(void)
-{
-    const uint32_t gen = s_path.st.gen;
-    memset(&s_path, 0, sizeof(s_path));
-    s_path.st.gen = gen;
-    s_path.st.err_axis = 0xFF;
-}
-
-static const char *path_geometry(const ecat_path_cmd_t *p, path_geom_t *g)
-{
-    memset(g, 0, sizeof(*g));
-    if (p->axis[0] == p->axis[1]) {
-        return "Pick two different axes";
-    }
-    const float k0 = fabsf(p->k[0]);
-    const float k1 = fabsf(p->k[1]);
-    if (!(k0 > 0.0f) || !(k1 > 0.0f) || !isfinite(k0) || !isfinite(k1)) {
-        return "Axis scale unknown";
-    }
-    if (!(p->speed > 0.0f) || !(p->accel > 0.0f) || !isfinite(p->speed) || !isfinite(p->accel)) {
-        return "Speed and acceleration must be above zero";
-    }
-    const float kmax = k0 > k1 ? k0 : k1;
-    const float kmin = k0 < k1 ? k0 : k1;
-    const float ex = p->end[0];
-    const float ey = p->end[1];
-    if (!isfinite(ex) || !isfinite(ey)) {
-        return "End point not valid";
-    }
-    if (p->kind == ECAT_PATH_LINE) {
-        g->length = hypotf(ex, ey);
-    } else if (p->kind == ECAT_PATH_ARC_CW || p->kind == ECAT_PATH_ARC_CCW) {
-        const float cx = p->center[0];
-        const float cy = p->center[1];
-        if (!isfinite(cx) || !isfinite(cy)) {
-            return "Centre not valid";
-        }
-        g->r = hypotf(cx, cy);
-        if (g->r * kmax < 1.0f) {
-            return "The centre is at the start point";
-        }
-        /* Both ends on one circle, within 0.1 % of the radius plus 2 position units. */
-        if (fabsf(hypotf(ex - cx, ey - cy) - g->r) > 0.001f * g->r + 2.0f / kmin) {
-            return "The end point is not on the circle";
-        }
-        g->th0 = atan2f(-cy, -cx);
-        float sweep = atan2f(ey - cy, ex - cx) - g->th0;
-        const bool full = hypotf(ex, ey) * kmax < 1.0f; /* end = start: a full circle */
-        if (p->kind == ECAT_PATH_ARC_CCW) {
-            while (sweep <= 0.0f) {
-                sweep += PATH_TWO_PI;
-            }
-            while (sweep > PATH_TWO_PI) {
-                sweep -= PATH_TWO_PI;
-            }
-            sweep = full ? PATH_TWO_PI : sweep;
-        } else {
-            while (sweep >= 0.0f) {
-                sweep -= PATH_TWO_PI;
-            }
-            while (sweep < -PATH_TWO_PI) {
-                sweep += PATH_TWO_PI;
-            }
-            sweep = full ? -PATH_TWO_PI : sweep;
-        }
-        g->sweep = sweep;
-        g->length = fabsf(sweep) * g->r;
-    } else {
-        return "Unknown path type";
-    }
-    if (g->length * kmax < 1.0f) {
-        return "The path is shorter than one position unit";
-    }
-    return NULL;
-}
-
-/* Every target of the path fits the drives' 32-bit positions. */
-static bool path_in_range(const path_t *p)
-{
-    for (int i = 0; i < 2; i++) {
-        float lo;
-        float hi;
-        if (p->cmd.kind == ECAT_PATH_LINE) {
-            lo = p->cmd.end[i] < 0.0f ? p->cmd.end[i] : 0.0f;
-            hi = p->cmd.end[i] > 0.0f ? p->cmd.end[i] : 0.0f;
-        } else {
-            lo = p->cmd.center[i] - p->g.r;
-            hi = p->cmd.center[i] + p->g.r;
-        }
-        const float a = lo * p->cmd.k[i];
-        const float b = hi * p->cmd.k[i];
-        if (fabsf(a) > 2.0e9f || fabsf(b) > 2.0e9f) {
-            return false;
-        }
-        const int64_t ta = (int64_t)p->st.start[i] + (int64_t)a;
-        const int64_t tb = (int64_t)p->st.start[i] + (int64_t)b;
-        if (ta < INT32_MIN || ta > INT32_MAX || tb < INT32_MIN || tb > INT32_MAX) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/* Point of the path at distance `s` from the start, path units relative to the start. */
-static void path_point(const path_t *p, float s, float xy[2])
-{
-    if (p->cmd.kind == ECAT_PATH_LINE) {
-        const float f = s / p->g.length;
-        xy[0] = p->cmd.end[0] * f;
-        xy[1] = p->cmd.end[1] * f;
-    } else {
-        const float th = p->g.th0 + p->g.sweep * (s / p->g.length);
-        xy[0] = p->cmd.center[0] + p->g.r * cosf(th);
-        xy[1] = p->cmd.center[1] + p->g.r * sinf(th);
-    }
-}
-
-/* Distance of a point from the path: from the line, or from the circle. */
-static float path_contour(const path_t *p, const float xy[2])
-{
-    if (p->cmd.kind == ECAT_PATH_LINE) {
-        return fabsf(xy[0] * p->cmd.end[1] - xy[1] * p->cmd.end[0]) / p->g.length;
-    }
-    return fabsf(hypotf(xy[0] - p->cmd.center[0], xy[1] - p->cmd.center[1]) - p->g.r);
-}
-
-static bool path_axis_ok(const axis_t *a)
-{
-    return a->st.job == ECAT_JOB_PATH && a->st.cia_state == ECAT_CIA_OP_ENABLED;
-}
-
-/* Both axes back to PP, holding their last target. */
-static void path_finish(path_t *p)
-{
-    for (int i = 0; i < 2; i++) {
-        axis_t *a = &s_ax[p->st.axis[i]];
-        if (a->st.job != ECAT_JOB_PATH) {
-            continue;
-        }
-        a->mode = MODE_PP;
-        a->st.target = a->tpos;
-        uint8_t err = ECAT_AXERR_NONE;
-        if (p->st.error != ECAT_AXERR_NONE) {
-            err = p->st.err_axis == i ? p->st.error : ECAT_AXERR_PATH_PARTNER;
-        }
-        end_job(a, err);
-    }
-    p->st.phase = ECAT_PATH_IDLE;
-}
-
-static void path_start(const ecat_path_cmd_t *c, int64_t now)
-{
-    path_t *p = &s_path;
-    if (p->st.phase != ECAT_PATH_IDLE) {
-        return; /* the HMI never starts a second path; the running one is left alone */
-    }
-    const uint32_t gen = p->st.gen + 1;
-    memset(p, 0, sizeof(*p));
-    p->cmd = *c;
-    p->st.gen = gen;
-    p->st.kind = c->kind;
-    p->st.err_axis = 0xFF;
-    for (int i = 0; i < 2; i++) {
-        p->st.axis[i] = c->axis[i];
-        p->st.k[i] = c->k[i];
-    }
-
-    uint8_t err = ECAT_AXERR_NONE;
-    for (int i = 0; i < 2 && err == ECAT_AXERR_NONE; i++) {
-        const axis_t *a = c->axis[i] < s_n ? &s_ax[c->axis[i]] : NULL;
-        if (a == NULL || !a->st.available || s_shutdown) {
-            err = ECAT_AXERR_UNAVAILABLE;
-        } else if (!s_bus_ok) {
-            err = ECAT_AXERR_BUS;
-        } else if (!a->power || a->st.cia_state != ECAT_CIA_OP_ENABLED || a->st.job == ECAT_JOB_ENABLING) {
-            err = ECAT_AXERR_NOT_ENABLED;
-        } else if (a->st.job != ECAT_JOB_IDLE) {
-            err = ECAT_AXERR_BUSY;
-        }
-        if (err != ECAT_AXERR_NONE) {
-            p->st.err_axis = (uint8_t)i;
-        }
-    }
-    if (err == ECAT_AXERR_NONE && path_geometry(c, &p->g) != NULL) {
-        err = ECAT_AXERR_PATH_INVALID;
-    }
-    if (err == ECAT_AXERR_NONE) {
-        for (int i = 0; i < 2; i++) {
-            p->st.start[i] = s_ax[c->axis[i]].st.position;
-        }
-        if (!path_in_range(p)) {
-            err = ECAT_AXERR_PATH_INVALID;
-        }
-    }
-    if (err != ECAT_AXERR_NONE) {
-        p->st.error = err;
-        return;
-    }
-
-    p->st.length = p->g.length;
-    for (int i = 0; i < 2; i++) {
-        axis_t *a = &s_ax[c->axis[i]];
-        a->tpos = p->st.start[i]; /* CSP starts where the axis is: no jump */
-        a->st.target = a->tpos;
-        a->mode = MODE_CSP;
-        a->halt = false;
-        a->setpoint = false;
-        start_job(a, ECAT_JOB_PATH, now);
-        a->st.error = ECAT_AXERR_NONE;
-    }
-    p->st.phase = ECAT_PATH_ENTERING;
-    p->t_phase = now;
-}
-
-/* One cycle of RUNNING / STOPPING. @return true when the path has ended (end point or stopped) */
-static bool path_step(path_t *p, axis_t *const ax[2], int64_t now)
-{
-    const float dt = (float)s_cycle_us * 1e-6f;
-    const float len = p->g.length;
-    const float acc = p->cmd.accel;
-    if (p->stop_req) {
-        p->st.phase = ECAT_PATH_STOPPING;
-    }
-
-    /* Trapezoid along the path: ramp to the speed, and never faster than the end allows. */
-    const float goal = p->st.phase == ECAT_PATH_STOPPING ? 0.0f : p->cmd.speed;
-    float v = p->vel < goal ? fminf(goal, p->vel + acc * dt) : fmaxf(goal, p->vel - acc * dt);
-    const float rest = len - p->st.s;
-    const float v_end = sqrtf(2.0f * acc * (rest > 0.0f ? rest : 0.0f));
-    v = v > v_end ? v_end : v;
-    float s = p->st.s + 0.5f * (p->vel + v) * dt;
-    const float k0 = fabsf(p->cmd.k[0]);
-    const float k1 = fabsf(p->cmd.k[1]);
-    const bool at_end = s >= len - 0.5f / (k0 > k1 ? k0 : k1); /* within half a position unit */
-    if (at_end) {
-        s = len;
-        v = 0.0f;
-    }
-    p->vel = v;
-    p->st.s = s;
-    p->st.speed = v;
-    p->st.time_ms = (uint32_t)((now - p->t_phase) / 1000);
-
-    float xy[2];
-    path_point(p, s, xy);
-    if (at_end && p->cmd.kind == ECAT_PATH_LINE) {
-        xy[0] = p->cmd.end[0];
-        xy[1] = p->cmd.end[1];
-    }
-    for (int i = 0; i < 2; i++) {
-        if (path_axis_ok(ax[i])) {
-            const float d = xy[i] * p->cmd.k[i];
-            ax[i]->tpos = sat32((int64_t)p->st.start[i] + (int64_t)(d < 0.0f ? d - 0.5f : d + 0.5f));
-            ax[i]->st.target = ax[i]->tpos;
-            ax[i]->mode = MODE_CSP;
-        }
-    }
-    p->last[0] = xy[0];
-    p->last[1] = xy[1];
-    if (at_end) {
-        p->st.done = true;
-        return true;
-    }
-    return p->st.phase == ECAT_PATH_STOPPING && v <= 0.0f;
-}
-
-/* Contour error and lag from the actual positions (both axes still on the path). */
-static void path_measure(path_t *p, axis_t *const ax[2])
-{
-    float act[2];
-    for (int i = 0; i < 2; i++) {
-        act[i] = (float)((int64_t)ax[i]->st.position - p->st.start[i]) / p->cmd.k[i];
-    }
-    const float c = path_contour(p, act);
-    const float lag = hypotf(p->last[0] - act[0], p->last[1] - act[1]);
-    p->st.contour = c;
-    p->st.contour_max = c > p->st.contour_max ? c : p->st.contour_max;
-    p->st.lag_max = lag > p->st.lag_max ? lag : p->st.lag_max;
-}
-
-/* Every cycle after axis_update(): advance the path and set both axes' targets. */
-static void path_cycle(int64_t now)
-{
-    path_t *p = &s_path;
-    if (p->st.phase == ECAT_PATH_IDLE) {
-        atomic_store_explicit(&s_path_stop, false, memory_order_relaxed); /* a stop without a path is not kept */
-        return;
-    }
-    axis_t *const ax[2] = {&s_ax[p->st.axis[0]], &s_ax[p->st.axis[1]]};
-    int n_ok = 0;
-    for (int i = 0; i < 2; i++) {
-        if (path_axis_ok(ax[i])) {
-            n_ok++;
-        } else if (p->st.error == ECAT_AXERR_NONE) {
-            /* Switched off by the fail-safe rules, the operator or a quick stop. */
-            p->st.error = ax[i]->st.error != ECAT_AXERR_NONE ? ax[i]->st.error : ECAT_AXERR_NOT_ENABLED;
-            p->st.err_axis = (uint8_t)i;
-        }
-    }
-    if (atomic_exchange_explicit(&s_path_stop, false, memory_order_relaxed) || s_shutdown || n_ok < 2) {
-        p->stop_req = true; /* the axis left on the path decelerates along it */
-    }
-    if (n_ok == 0) {
-        path_finish(p);
-        return;
-    }
-
-    switch (p->st.phase) {
-    case ECAT_PATH_ENTERING: {
-        if (p->stop_req) {
-            path_finish(p); /* nothing has moved yet */
-            break;
-        }
-        int waiting = -1;
-        for (int i = 1; i >= 0; i--) {
-            if (ax[i]->st.mode_display != MODE_CSP) {
-                waiting = i;
-            }
-        }
-        if (waiting < 0) {
-            p->st.phase = ECAT_PATH_RUNNING;
-            p->t_phase = now;
-        } else if (now - p->t_phase > MODE_TIMEOUT_US) {
-            p->st.error = ECAT_AXERR_MODE_TIMEOUT;
-            p->st.err_axis = (uint8_t)waiting;
-            path_finish(p);
-        }
-        break;
-    }
-    case ECAT_PATH_RUNNING:
-    case ECAT_PATH_STOPPING:
-        if (n_ok == 2) {
-            path_measure(p, ax); /* before path_step(): against the target the drives have seen */
-        }
-        if (path_step(p, ax, now)) {
-            p->st.phase = ECAT_PATH_LEAVING;
-            p->t_phase = now;
-        }
-        break;
-    case ECAT_PATH_LEAVING:
-        if (n_ok == 2) {
-            path_measure(p, ax);
-        }
-        if (now - p->t_phase > PATH_EXIT_HOLD_US) {
-            path_finish(p);
-        }
-        break;
-    default:
-        path_finish(p);
-        break;
-    }
-}
-#else
-static void path_reset(void)
-{
-}
-#endif
-
 static void publish(void)
 {
     unsigned seq = atomic_load_explicit(&s_seq, memory_order_relaxed);
@@ -990,9 +583,6 @@ static void publish(void)
     for (uint8_t i = 0; i < s_n; i++) {
         s_snap.axis[i] = s_ax[i].st;
     }
-#if CONFIG_ECAT_PATH
-    s_snap.path = s_path.st;
-#endif
     atomic_thread_fence(memory_order_release);
     atomic_store_explicit(&s_seq, seq + 2, memory_order_relaxed);
 }
@@ -1005,10 +595,6 @@ void ecat_axes_init(uint32_t cycle_us)
     if (s_q == NULL) {
         s_q = xQueueCreate(CMD_QUEUE_LEN, sizeof(ecat_axis_cmd_t));
         configASSERT(s_q);
-#if CONFIG_ECAT_PATH
-        s_pq = xQueueCreate(PATH_QUEUE_LEN, sizeof(ecat_path_cmd_t));
-        configASSERT(s_pq);
-#endif
     }
     publish();
 }
@@ -1020,7 +606,6 @@ void ecat_axes_bind(struct ecx_context *ctx, const ecat_topology_t *bus)
     }
     memset(s_ax, 0, sizeof(s_ax));
     s_n = 0;
-    path_reset();
     for (uint16_t k = 0; k < bus->n_slaves && s_n < ECAT_MAX_AXES; k++) {
         const ecat_topo_slave_t *s = &bus->slave[k];
         if (!ecat_kind_is_drive((ecat_kind_t)s->kind)) {
@@ -1052,9 +637,6 @@ void ecat_axes_bind(struct ecx_context *ctx, const ecat_topology_t *bus)
     s_bus_ok = true;
     s_shutdown = false;
     xQueueReset(s_q); /* commands sent before OP are stale */
-#if CONFIG_ECAT_PATH
-    xQueueReset(s_pq);
-#endif
     s_in_op = true;
     publish();
 
@@ -1070,7 +652,6 @@ void ecat_axes_unbind(void)
 {
     s_in_op = false;
     s_n = 0;
-    path_reset();
     publish();
 }
 
@@ -1103,18 +684,9 @@ void ecat_axes_cycle(bool wkc_ok, int64_t now_us)
             apply_cmd(&s_ax[cmd.axis], &cmd, now_us);
         }
     }
-#if CONFIG_ECAT_PATH
-    ecat_path_cmd_t path;
-    if (xQueueReceive(s_pq, &path, 0) == pdTRUE) {
-        path_start(&path, now_us);
-    }
-#endif
     for (uint8_t i = 0; i < s_n; i++) {
         axis_update(&s_ax[i], now_us);
     }
-#if CONFIG_ECAT_PATH
-    path_cycle(now_us);
-#endif
     for (uint8_t i = 0; i < s_n; i++) {
         axis_output(&s_ax[i]);
     }
@@ -1157,7 +729,6 @@ void ecat_axes_read(ecat_axes_status_t *out)
         out->bus_ok = s_snap.bus_ok;
         out->n_axes = s_snap.n_axes <= ECAT_MAX_AXES ? s_snap.n_axes : ECAT_MAX_AXES;
         memcpy(out->axis, s_snap.axis, sizeof(out->axis[0]) * out->n_axes);
-        out->path = s_snap.path;
         atomic_thread_fence(memory_order_acquire);
         after = atomic_load_explicit(&s_seq, memory_order_relaxed);
     } while ((before & 1u) || before != after);
@@ -1180,8 +751,6 @@ const char *ecat_axis_error_text(uint8_t err)
     case ECAT_AXERR_RESET_FAILED:     return "Fault still active after reset";
     case ECAT_AXERR_JOG_TIMEOUT:      return "Jog stopped: no refresh from the panel";
     case ECAT_AXERR_DROPPED:          return "Drive switched the servo off (STO, main power?)";
-    case ECAT_AXERR_PATH_INVALID:     return "Path not valid (axes, size or position range)";
-    case ECAT_AXERR_PATH_PARTNER:     return "Path stopped: the other axis stopped";
     default:                          return "Unknown error";
     }
 }
@@ -1223,50 +792,10 @@ const char *ecat_axis_job_text(uint8_t job)
     case ECAT_JOB_HOMING:     return "Homing";
     case ECAT_JOB_STOPPING:   return "Stopping";
     case ECAT_JOB_QUICK_STOP: return "Quick stop";
-    case ECAT_JOB_PATH:       return "Interpolating";
     case ECAT_JOB_IDLE:
     default:                  return "Idle";
     }
 }
-
-/* ---- Core 0: two-axis path ---- */
-
-#if CONFIG_ECAT_PATH
-const char *ecat_path_check(const ecat_path_cmd_t *p, float *length)
-{
-    path_geom_t g;
-    const char *why = p ? path_geometry(p, &g) : "No path";
-    if (length) {
-        *length = why ? 0.0f : g.length;
-    }
-    return why;
-}
-
-bool ecat_path_start(const ecat_path_cmd_t *p)
-{
-    if (s_pq == NULL || p == NULL) {
-        return false;
-    }
-    return xQueueSend(s_pq, p, 0) == pdTRUE;
-}
-
-void ecat_path_stop(void)
-{
-    atomic_store_explicit(&s_path_stop, true, memory_order_relaxed);
-}
-
-const char *ecat_path_phase_text(uint8_t phase)
-{
-    switch (phase) {
-    case ECAT_PATH_ENTERING: return "Switching to CSP";
-    case ECAT_PATH_RUNNING:  return "Running";
-    case ECAT_PATH_STOPPING: return "Stopping";
-    case ECAT_PATH_LEAVING:  return "Settling";
-    case ECAT_PATH_IDLE:
-    default:                 return "Idle";
-    }
-}
-#endif
 
 /* ---- Self-test against a simulated CiA402 drive ---- */
 
@@ -1291,12 +820,8 @@ typedef struct {
     bool homing;
     bool homed_bit;
     int home_ms;
-    bool refuse_csp;      /* stays in PP when asked for CSP */
     int tr_stale;         /* PP: "target reached" stays set this many cycles after a new set-point */
     int tr_hold;
-    int64_t min_pos;      /* range and largest step per cycle, for the path checks */
-    int64_t max_pos;
-    int64_t max_step;
 } sim_t;
 
 static int s_fail;
@@ -1390,13 +915,6 @@ static void sim_step(sim_t *d)
         d->vel = halt ? 0 : d->out.target_velocity;
         d->pos += d->vel / 1000;
         bits |= SW_TARGET_REACHED;
-    } else if (st == ECAT_CIA_OP_ENABLED && mode == MODE_CSP && !d->refuse_csp) {
-        /* CSP: a perfect drive, one cycle behind the target */
-        const int64_t step = (int64_t)d->out.target_position - d->pos;
-        const int64_t mag = step < 0 ? -step : step;
-        d->max_step = mag > d->max_step ? mag : d->max_step;
-        d->pos = d->out.target_position;
-        bits |= SW_BIT12; /* CSP: the drive follows the target */
     } else if (st == ECAT_CIA_OP_ENABLED && mode == MODE_HM) {
         if (b4_rise) {
             d->homing = true;
@@ -1416,9 +934,7 @@ static void sim_step(sim_t *d)
         bits |= SW_TARGET_REACHED;
     }
     d->in.statusword = sim_statusword(st) | bits;
-    d->in.mode_display = mode == MODE_CSP && d->refuse_csp ? MODE_PP : mode;
-    d->min_pos = d->pos < d->min_pos ? d->pos : d->min_pos;
-    d->max_pos = d->pos > d->max_pos ? d->pos : d->max_pos;
+    d->in.mode_display = mode;
     d->in.position = (int32_t)d->pos;
     d->in.velocity = d->vel;
     d->in.error_code = st == ECAT_CIA_FAULT ? 0x7500 : 0;
@@ -1463,218 +979,6 @@ static void check(bool ok, const char *what)
     }
 }
 
-/* ---- Two-axis path self-test: two simulated drives in CSP ---- */
-
-#if CONFIG_ECAT_PATH
-static sim_t s_sim[2];
-
-static void sim2_run(int cycles, bool wkc_ok)
-{
-    for (int i = 0; i < cycles; i++) {
-        s_t_now += 1000;
-        ecat_axes_cycle(wkc_ok, s_t_now);
-        sim_step(&s_sim[0]);
-        sim_step(&s_sim[1]);
-    }
-}
-
-static bool sim2_run_path(int max_cycles)
-{
-    for (int i = 0; i < max_cycles; i++) {
-        sim2_run(1, true);
-        if (s_path.st.phase == ECAT_PATH_IDLE) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static void sim2_cmd(uint8_t axis, uint8_t code)
-{
-    const ecat_axis_cmd_t c = {.axis = axis, .code = code};
-    (void)ecat_axis_command(&c);
-}
-
-/* Start a path and note where both drives are. */
-static void sim2_path(const ecat_path_cmd_t *c, int64_t start[2])
-{
-    for (int i = 0; i < 2; i++) {
-        start[i] = s_sim[i].pos;
-        s_sim[i].min_pos = s_sim[i].pos;
-        s_sim[i].max_pos = s_sim[i].pos;
-        s_sim[i].max_step = 0;
-    }
-    (void)ecat_path_start(c);
-}
-
-static bool both_idle_pp(void)
-{
-    return s_ax[0].st.job == ECAT_JOB_IDLE && s_ax[1].st.job == ECAT_JOB_IDLE && s_ax[0].mode == MODE_PP &&
-           s_ax[1].mode == MODE_PP;
-}
-
-static void check_path(bool ok, const char *what)
-{
-    const ecat_path_status_t *p = &s_path.st;
-    if (ok) {
-        ESP_LOGI(TAG, "  ok   %s", what);
-        return;
-    }
-    s_fail++;
-    ESP_LOGE(TAG, "  FAIL %s (path %s, error %s on %d, s %.4f of %.4f, contour max %.4f, %lu ms, pos %ld %ld)",
-             what, ecat_path_phase_text(p->phase), ecat_axis_error_text(p->error), p->err_axis, (double)p->s,
-             (double)p->length, (double)p->contour_max, (unsigned long)p->time_ms, (long)s_sim[0].pos,
-             (long)s_sim[1].pos);
-}
-
-static void path_selftest(void)
-{
-    const float k = 100.0f; /* position units per path unit */
-    const float tol = 1.5f / k;
-    int64_t p0[2];
-
-    memset(s_sim, 0, sizeof(s_sim));
-    memset(s_ax, 0, sizeof(s_ax));
-    path_reset();
-    for (int i = 0; i < 2; i++) {
-        sim_t *d = &s_sim[i];
-        d->state = ECAT_CIA_SWITCH_ON_DISABLED;
-        d->pos = i == 0 ? 5000 : -3000;
-        sim_step(d);
-        axis_t *a = &s_ax[i];
-        strlcpy(a->st.name, i == 0 ? "SIMX" : "SIMY", sizeof(a->st.name));
-        a->out = &d->out;
-        a->in = &d->in;
-        a->st.available = true;
-        a->mode = MODE_PP;
-    }
-    s_n = 2;
-    s_bus_ok = true;
-    s_wkc_bad = 0;
-    s_shutdown = false;
-    xQueueReset(s_q);
-    xQueueReset(s_pq);
-    ESP_LOGI(TAG, "two-axis path self-test (CSP, 100 units per path unit):");
-
-    ecat_path_cmd_t line = {
-        .axis = {0, 1}, .kind = ECAT_PATH_LINE, .k = {k, k}, .end = {30.0f, -40.0f}, .speed = 50.0f, .accel = 500.0f};
-    sim2_path(&line, p0);
-    sim2_run_path(5);
-    check_path(s_path.st.error == ECAT_AXERR_NOT_ENABLED && s_path.st.err_axis == 0 && s_sim[0].pos == p0[0],
-               "path refused while the servos are off");
-
-    sim2_cmd(0, ECAT_AXIS_ENABLE);
-    sim2_cmd(1, ECAT_AXIS_ENABLE);
-    sim2_run(20, true);
-
-    sim2_path(&line, p0);
-    bool ok = sim2_run_path(3000);
-    check_path(ok && s_path.st.done && s_path.st.error == ECAT_AXERR_NONE && s_sim[0].pos == p0[0] + 3000 &&
-                   s_sim[1].pos == p0[1] - 4000 && both_idle_pp(),
-               "line (30, -40) ends on its end point, both axes back in PP");
-    check_path(s_path.st.contour_max <= tol, "line: the axes stay on the line");
-    /* 50/s is 0.05 per 1 ms cycle along the path: 3 units on X and 4 on Y, plus rounding. */
-    check_path(s_sim[0].max_step <= 4 && s_sim[1].max_step <= 5 && s_path.st.time_ms >= 1050 &&
-                   s_path.st.time_ms <= 1200,
-               "line: path speed 50/s, ramps 0.1 s (1.1 s)");
-
-    ecat_path_cmd_t arc = {.axis = {0, 1},
-                           .kind = ECAT_PATH_ARC_CW,
-                           .k = {k, k},
-                           .end = {10.0f, 10.0f},
-                           .center = {10.0f, 0.0f},
-                           .speed = 50.0f,
-                           .accel = 500.0f};
-    sim2_path(&arc, p0);
-    ok = sim2_run_path(3000);
-    check_path(ok && s_path.st.done && s_sim[0].pos == p0[0] + 1000 && s_sim[1].pos == p0[1] + 1000 &&
-                   s_path.st.contour_max <= tol && s_sim[1].min_pos >= p0[1] - 1,
-               "quarter arc clockwise around (10, 0) to (10, 10)");
-
-    arc.kind = ECAT_PATH_ARC_CCW;
-    arc.end[0] = 0.0f;
-    arc.end[1] = 0.0f;
-    arc.center[0] = 0.0f;
-    arc.center[1] = 5.0f;
-    sim2_path(&arc, p0);
-    ok = sim2_run_path(3000);
-    check_path(ok && s_path.st.done && s_sim[0].pos == p0[0] && s_sim[1].pos == p0[1] &&
-                   s_path.st.contour_max <= tol && s_sim[0].max_pos >= p0[0] + 499 &&
-                   s_sim[0].min_pos <= p0[0] - 499 && s_sim[1].max_pos >= p0[1] + 999,
-               "full circle counter-clockwise, radius 5");
-
-    line.end[0] = 200.0f;
-    line.end[1] = 0.0f;
-    sim2_path(&line, p0);
-    sim2_run(500, true);
-    ecat_path_stop();
-    ok = sim2_run_path(1000);
-    check_path(ok && !s_path.st.done && s_path.st.error == ECAT_AXERR_NONE && s_sim[0].pos < p0[0] + 20000 &&
-                   s_sim[1].pos == p0[1] && both_idle_pp() && s_ax[0].power && s_ax[1].power,
-               "stop: decelerates along the path, servos stay on");
-
-    sim2_path(&line, p0);
-    sim2_run(300, true);
-    sim2_cmd(1, ECAT_AXIS_STOP);
-    ok = sim2_run_path(1000);
-    check_path(ok && !s_path.st.done && s_path.st.error == ECAT_AXERR_NONE && both_idle_pp(),
-               "STOP of one axis stops the path");
-
-    line.end[1] = 100.0f;
-    sim2_path(&line, p0);
-    sim2_run(300, true);
-    s_sim[1].inject_drop = true;
-    ok = sim2_run_path(1000);
-    check_path(ok && s_path.st.error == ECAT_AXERR_DROPPED && s_path.st.err_axis == 1 &&
-                   s_ax[0].st.error == ECAT_AXERR_PATH_PARTNER && s_ax[0].power && !s_ax[1].power && both_idle_pp(),
-               "a dropped axis stops the path; the other decelerates and stays on");
-    sim2_cmd(1, ECAT_AXIS_ENABLE);
-    sim2_run(20, true);
-
-    s_sim[1].refuse_csp = true;
-    sim2_path(&line, p0);
-    ok = sim2_run_path(1000);
-    check_path(ok && s_path.st.error == ECAT_AXERR_MODE_TIMEOUT && s_path.st.err_axis == 1 &&
-                   s_sim[0].pos == p0[0] && s_sim[1].pos == p0[1] && both_idle_pp(),
-               "a drive that stays out of CSP: path refused, nothing moves");
-    s_sim[1].refuse_csp = false;
-
-    arc.kind = ECAT_PATH_ARC_CW;
-    arc.end[0] = 5.0f;
-    arc.end[1] = 5.0f;
-    arc.center[0] = 10.0f;
-    arc.center[1] = 0.0f;
-    sim2_path(&arc, p0);
-    sim2_run_path(5);
-    check_path(s_path.st.error == ECAT_AXERR_PATH_INVALID && s_sim[0].pos == p0[0] && both_idle_pp(),
-               "arc whose end point is off the circle is refused");
-    line.axis[1] = 0;
-    sim2_path(&line, p0);
-    sim2_run_path(5);
-    check_path(s_path.st.error == ECAT_AXERR_PATH_INVALID, "path on one axis twice is refused");
-    line.axis[1] = 1;
-
-    sim2_path(&line, p0);
-    sim2_run(300, true);
-    sim2_run(BUS_ERR_CYCLES, false);
-    sim2_run(2, true);
-    check_path(s_path.st.phase == ECAT_PATH_IDLE && s_path.st.error == ECAT_AXERR_BUS && !s_ax[0].power &&
-                   !s_ax[1].power,
-               "working counter errors end the path, servos off");
-
-    sim2_cmd(0, ECAT_AXIS_ENABLE);
-    sim2_cmd(1, ECAT_AXIS_ENABLE);
-    sim2_run(20, true);
-    sim2_path(&line, p0);
-    sim2_run(300, true);
-    ecat_axes_shutdown();
-    sim2_run(2000, true);
-    check_path(s_path.st.phase == ECAT_PATH_IDLE && !s_path.st.done && !s_ax[0].power && !s_ax[1].power,
-               "leaving OP: the path decelerates, then both servos switch off");
-    s_shutdown = false;
-}
-#endif
-
 int ecat_axis_selftest(void)
 {
     if (s_in_op) {
@@ -1694,16 +998,12 @@ int ecat_axis_selftest(void)
     a->in = &d.in;
     a->st.available = true;
     a->mode = MODE_PP;
-    path_reset();
     s_bus_ok = true;
     s_wkc_bad = 0;
     s_shutdown = false;
     s_fail = 0;
     s_t_now = 0;
     xQueueReset(s_q);
-#if CONFIG_ECAT_PATH
-    xQueueReset(s_pq);
-#endif
     ESP_LOGI(TAG, "axis self-test with a simulated CiA402 drive:");
 
     sim_cmd(ECAT_AXIS_MOVE_ABS, 0, 1000, 100000);
@@ -1815,13 +1115,8 @@ int ecat_axis_selftest(void)
     check(sim_run_until_idle(&d, 100) && !a->st.enabled && !a->power && a->st.error == ECAT_AXERR_NONE,
           "quick stop ends with the servo off");
 
-#if CONFIG_ECAT_PATH
-    path_selftest();
-#endif
-
     memset(s_ax, 0, sizeof(s_ax));
     s_n = 0;
-    path_reset();
     s_testing = false;
     publish();
     if (s_fail) {

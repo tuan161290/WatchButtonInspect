@@ -43,11 +43,11 @@ static void mem_line(const char *name, uint32_t caps)
 
 static int cmd_mem(int argc, char **argv)
 {
-    /* Tasks of this firmware and of ESP-IDF / esp_hosted that matter for the RAM budget. */
-    static const char *const tasks[] = {"ecat",      "emac_rx",    "ecat_chk",  "ecat_mon",  "ecat_sdo",
-                                        "alarms",    "taskLVGL",   "net",       "tiT",       "sys_evt",
-                                        "esp_timer", "console_repl", "sdio_read", "sdio_write", "sdio_process_rx",
-                                        "sdio_rx_buf", "rpc_rx",   "rpc_tx",    "ipc0",      "ipc1"};
+    /* Tasks of this firmware and of ESP-IDF that matter for the RAM budget. */
+    static const char *const tasks[] = {"ecat",     "emac_rx",   "ecat_chk",  "ecat_mon",     "ecat_sdo",
+                                        "alarms",   "taskLVGL",  "inspect",   "loadcell",     "panel",
+                                        "result",   "res_usb",   "res_qr",    "chartlink",    "sys_evt",
+                                        "esp_timer", "console_repl", "ipc0",  "ipc1"};
     printf("KB         %9s %9s %9s %9s\n", "free", "lowest", "largest", "total");
     mem_line("Internal", MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     mem_line("PSRAM", MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -111,8 +111,8 @@ static int cmd_cpu(int argc, char **argv)
 
 static int cmd_bench(int argc, char **argv)
 {
-    static const char *const pages[] = {"main", "results", "jog", "teach",  "io",     "alarms",  "settings",
-                                        "time", "servo", "ethercat", "system", "network", "info"};
+    static const char *const pages[] = {"main",     "results", "jog",    "teach", "io",       "alarms", "settings",
+                                        "servo",    "ethercat", "system", "info",  "loadcell", "result"};
     const int rounds = argc > 1 ? atoi(argv[1]) : 2;
     if (argc > 2 || rounds < 1 || rounds > 10) {
         printf("Use: bench [rounds 1-10]\n");
@@ -464,11 +464,6 @@ static int cmd_selftest(int argc, char **argv)
     return app_ecat_request(APP_CMD_SELFTEST) ? 0 : 1;
 }
 
-static int cmd_panel(int argc, char **argv)
-{
-    return app_panel_request(argc >= 2 ? argv[1] : NULL) ? 0 : 1;
-}
-
 /* ---- Axes (ecat_axis.h): servo on/off, reset, stop, home, moves and jog for bench tests ---- */
 
 #define AXIS_DEFAULT_RPM      60.0
@@ -648,135 +643,6 @@ static int cmd_axis(int argc, char **argv)
     return 0;
 }
 
-/* ---- Two-axis path in CSP (ecat_path_*, CONFIG_ECAT_PATH), distances in motor revolutions ---- */
-
-#if CONFIG_ECAT_PATH
-#define PATH_DEFAULT_RPS     1.0   /* path speed, rev/s */
-#define PATH_DEFAULT_RAMP_MS 200.0 /* standstill to that speed */
-
-static bool parse_num(const char *s, double *out)
-{
-    char *end;
-    const double v = strtod(s, &end);
-    if (end == s || *end != '\0' || !isfinite(v)) {
-        return false;
-    }
-    *out = v;
-    return true;
-}
-
-static void path_print(void)
-{
-    const ecat_path_status_t *p = &s_axes.path;
-    static const char *const kinds[] = {"line", "arc cw", "arc ccw"};
-    const char *x = p->axis[0] < s_axes.n_axes ? s_axes.axis[p->axis[0]].name : "?";
-    const char *y = p->axis[1] < s_axes.n_axes ? s_axes.axis[p->axis[1]].name : "?";
-    const char *who = p->err_axis == 0 ? x : p->err_axis == 1 ? y : "";
-    printf("path %lu, %s %s/%s: %s%s, %.4f of %.4f rev, %.3f rev/s, contour %.5f rev (max %.5f), lag max %.5f rev, "
-           "%lu ms\n",
-           (unsigned long)p->gen, p->kind < 3 ? kinds[p->kind] : "?", x, y, ecat_path_phase_text(p->phase),
-           p->phase == ECAT_PATH_IDLE && p->done ? ", done" : "", (double)p->s, (double)p->length,
-           (double)p->speed, (double)p->contour, (double)p->contour_max, (double)p->lag_max,
-           (unsigned long)p->time_ms);
-    if (p->error) {
-        printf("  %s%s%s\n", who, *who ? ": " : "", ecat_axis_error_text(p->error));
-    }
-}
-
-static void path_usage(void)
-{
-    printf("path                                  status of the last path\n"
-           "path stop                             decelerate along the path and stop\n"
-           "path line <X> <Y> <dx> <dy> [rev/s] [ramp ms]\n"
-           "path cw|ccw <X> <Y> <i> <j> [deg] [rev/s] [ramp ms]   arc around the centre (i, j); 360 deg = circle\n"
-           "  Distances in motor revolutions from where the axes are; both servos on. Default %.1f rev/s, %.0f ms.\n"
-           "  Max speed of Settings > Servo is NOT applied here (bench tests only).\n",
-           PATH_DEFAULT_RPS, PATH_DEFAULT_RAMP_MS);
-}
-
-static int cmd_path(int argc, char **argv)
-{
-    ecat_axes_read(&s_axes);
-    if (argc == 1) {
-        if (s_axes.path.gen == 0) {
-            printf("No path since the bus went to OP.\n");
-        } else {
-            path_print();
-        }
-        return 0;
-    }
-    if (argc == 2 && strcmp(argv[1], "stop") == 0) {
-        ecat_path_stop();
-        return 0;
-    }
-    const bool line = strcmp(argv[1], "line") == 0;
-    const bool arc = strcmp(argv[1], "cw") == 0 || strcmp(argv[1], "ccw") == 0;
-    if ((!line && !arc) || argc < 6) {
-        path_usage();
-        return 1;
-    }
-    if (!s_axes.in_op) {
-        printf("The bus is not in OP: no axes.\n");
-        return 1;
-    }
-    const int x = find_axis(argv[2]);
-    const int y = find_axis(argv[3]);
-    if (x < 0 || y < 0) {
-        printf("No axis '%s'. Type 'axis' for the list.\n", x < 0 ? argv[2] : argv[3]);
-        return 1;
-    }
-    double a, b, angle = 360.0, speed = PATH_DEFAULT_RPS, ramp = PATH_DEFAULT_RAMP_MS;
-    int n = 6;
-    bool ok = parse_num(argv[4], &a) && parse_num(argv[5], &b);
-    if (ok && arc && argc > n) {
-        ok = parse_num(argv[n++], &angle) && angle > 0.0 && angle <= 360.0;
-    }
-    if (ok && argc > n) {
-        ok = parse_num(argv[n++], &speed) && speed > 0.0;
-    }
-    if (ok && argc > n) {
-        ok = parse_num(argv[n++], &ramp) && ramp >= 1.0;
-    }
-    if (!ok || argc > n) {
-        path_usage();
-        return 1;
-    }
-
-    ecat_path_cmd_t c = {
-        .axis = {(uint8_t)x, (uint8_t)y},
-        .kind = line ? ECAT_PATH_LINE : argv[1][1] == 'w' ? ECAT_PATH_ARC_CW : ECAT_PATH_ARC_CCW,
-        .k = {(float)axis_units_per_rev(&s_axes.axis[x]), (float)axis_units_per_rev(&s_axes.axis[y])},
-        .speed = (float)speed,
-        .accel = (float)(speed * 1000.0 / ramp),
-    };
-    if (line) {
-        c.end[0] = (float)a;
-        c.end[1] = (float)b;
-    } else {
-        c.center[0] = (float)a;
-        c.center[1] = (float)b;
-        if (angle < 360.0) { /* else end = start: a full circle */
-            const double r = hypot(a, b);
-            const double th = atan2(-b, -a) + (c.kind == ECAT_PATH_ARC_CCW ? 1.0 : -1.0) * angle * M_PI / 180.0;
-            c.end[0] = (float)(a + r * cos(th));
-            c.end[1] = (float)(b + r * sin(th));
-        }
-    }
-    float len;
-    const char *why = ecat_path_check(&c, &len);
-    if (why) {
-        printf("%s\n", why);
-        return 1;
-    }
-    if (!ecat_path_start(&c)) {
-        printf("Command queue full, try again.\n");
-        return 1;
-    }
-    printf("Path of %.4f rev at %.3f rev/s sent. 'path' shows the result, 'path stop' stops it.\n", (double)len,
-           speed);
-    return 0;
-}
-#endif
 
 #if CONFIG_APP_HMI
 static bool parse_pct(const char *s, uint8_t *out)
@@ -868,16 +734,10 @@ static int cmd_screenshot(int argc, char **argv)
     return 0;
 }
 
-#if CONFIG_ECAT_PATH
-#define PAGE_INTERP "interp|"
-#else
-#define PAGE_INTERP ""
-#endif
-
 static int cmd_page(int argc, char **argv)
 {
     if (argc != 2 || !hmi_open_page(argv[1])) {
-        printf("Use: page main|results|manual|teach|" PAGE_INTERP "io|alarms|settings|servo|ethercat|system|info|loadcell\n");
+        printf("Use: page main|results|manual|teach|io|alarms|settings|servo|ethercat|system|info|loadcell|result\n");
         return 1;
     }
     return 0;
@@ -930,17 +790,9 @@ esp_err_t app_console_start(void)
         { .command = "forget", .help = "Erase the saved topology ('forget yes')", .func = cmd_forget },
         { .command = "stop", .help = "Leave OP and hold the bus in PRE-OP", .func = cmd_stop },
         { .command = "selftest", .help = "Run the topology logic self-test (no hardware needed)", .func = cmd_selftest },
-        { .command = "panel", .help = "Show or store the LCD panel variant: 'panel', 'panel new', 'panel old' (applies after reset)",
-          .func = cmd_panel },
         { .command = "axis", .help = "Axes in OP: 'axis' lists them; 'axis 1 on|off|reset|stop|qstop|home', "
                                      "'axis 1 move|rel <pos> [rpm]', 'axis 1 jog +|- [rpm] [ms]'",
           .func = cmd_axis },
-#if CONFIG_ECAT_PATH
-        { .command = "path", .help = "Two-axis path in CSP: 'path' status, 'path stop', "
-                                     "'path line <X> <Y> <dx> <dy> [rev/s] [ms]', "
-                                     "'path cw|ccw <X> <Y> <i> <j> [deg] [rev/s] [ms]' (revolutions)",
-          .func = cmd_path },
-#endif
 #if CONFIG_APP_HMI
         { .command = "display", .help = "Show or set brightness and colour balance (%) and the screen timeouts (s): "
                                         "'display', 'display bright 60', 'display rgb 100 95 90', 'display reset', "

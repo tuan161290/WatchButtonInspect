@@ -28,11 +28,11 @@
 #define POLL_MS 500
 
 /* Columns of the list, px; the QR code takes the rest */
-#define COL_RES  84
-#define COL_TIME 92
+#define COL_RES  70
+#define COL_TIME 88
 #define COL_NG   150
 #define COL_TACT 60
-#define COL_NO   52
+#define COL_NO   70
 #define COL_GAP  12
 
 /* Columns of the dialog */

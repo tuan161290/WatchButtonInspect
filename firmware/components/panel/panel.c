@@ -503,15 +503,8 @@ static int cmd_mio(int argc, char **argv)
         printf("%s\n", err == ESP_OK ? "Stored." : err == ESP_ERR_INVALID_STATE ? "Not while a run is in progress." : "Not stored.");
         return err == ESP_OK ? 0 : 1;
     }
-    if (argc == 3 && strcmp(argv[1], "hold") == 0 && (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
-        if (inspect_hold(strcmp(argv[2], "on") == 0) != ESP_OK) {
-            printf("Not while a run is in progress.\n");
-            return 1;
-        }
-        return 0;
-    }
     if (argc != 1) {
-        printf("Use: mio | mio lamps <s> | mio hold on|off | mio stop nc|no | mio watch on|off | mio buzzer on|off\n");
+        printf("Use: mio | mio lamps <s> | mio stop nc|no | mio watch on|off | mio buzzer on|off (hold the watch: insp hold)\n");
         return 1;
     }
     panel_status_t p;
@@ -551,7 +544,7 @@ static void console_register(void)
     static const esp_console_cmd_t cmd = {
         .command = "mio",
         .help = "Machine IO (operator panel on the IO board): link, buttons and outputs; 'mio lamps 5' lights "
-                "every lamp 5 s; 'mio hold on|off' the watch; 'mio stop|watch|buzzer' settings",
+                "every lamp 5 s; 'mio stop|watch|buzzer' settings",
         .func = cmd_mio,
     };
     (void)esp_console_cmd_register(&cmd);

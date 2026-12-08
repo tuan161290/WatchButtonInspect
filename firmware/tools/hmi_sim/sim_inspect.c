@@ -299,12 +299,6 @@ esp_err_t loadcell_set_filter(int n)
     return ESP_OK;
 }
 
-bool loadcell_read_gf(float *gf)
-{
-    *gf = 152.3f;
-    return true;
-}
-
 /* ---- Operator panel (panel.h): EMG and STOP closed, START left pressed, a watch, a cycle running;
  *      SIM_IOB_OFFLINE=1 in the environment: the IO board does not answer ---- */
 
@@ -336,11 +330,6 @@ void panel_status(panel_status_t *out)
     out->force = s_force;
 }
 
-void panel_link(panel_link_t *out)
-{
-    *out = (panel_link_t){.ok = !iob_offline(), .version = 0x0100, .last_error = ""};
-}
-
 esp_err_t panel_force_mode(bool on)
 {
     s_force = on;
@@ -362,11 +351,6 @@ esp_err_t panel_cfg_set(const panel_cfg_t *cfg)
 {
     s_pcfg = *cfg;
     return ESP_OK;
-}
-
-void panel_lamp_test(unsigned ms)
-{
-    (void)ms;
 }
 
 const char *panel_in_name(panel_in_t i)

@@ -2,8 +2,8 @@
 # for this machine:
 #   - no Wi-Fi and no internet time: `net` (esp_hosted to the ESP32-C6) is not built in, which
 #     frees its tasks, buffers and lwIP (user, 2026-11-26: "toi uu bo nho, bo clock va wifi");
-#   - no clock: machine_clock_init() is not called, no alarm W001 "Clock not set", no console
-#     `clock`, `wifi`, `ntp`. Time stamps count from start-up (machine_alarm: -uptime).
+#   - no `wifi`, `ntp` or `clock` console commands; the clock (RX8025T) is started by the results
+#     component (result_start), which raises W303 "Clock not set" and has 'res clock'.
 # A fix in EthercatHMI's app_core does not reach this copy by itself: carry it over by hand.
 #
 # What every app does: machine data, the HMI, the EtherCAT master tasks (topology Scan -> Accept

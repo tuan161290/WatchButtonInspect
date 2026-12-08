@@ -94,9 +94,9 @@ CONFIG_LV_USE_CLIB_SPRINTF=y
 CONFIG_LV_DEF_REFR_PERIOD=15
 # Not in IRAM: internal RAM overflows with EtherCAT's IRAM code
 CONFIG_LV_ATTRIBUTE_FAST_MEM_USE_IRAM=n
-# Sub-pixel coordinates for the outline icons (hmi_icon.c)
+# Float coordinates in LVGL (first for the outline icons; the icons are font glyphs now)
 CONFIG_LV_USE_FLOAT=y
-# Open Sans is rendered from the embedded TTF files
+# Selawik and the Fluent icons are rendered from the embedded TTF files
 CONFIG_LV_USE_TINY_TTF=y
 # Every object is styled by components/hmi; no Material default theme, no monochrome theme
 CONFIG_LV_USE_THEME_DEFAULT=n

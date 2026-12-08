@@ -1,8 +1,9 @@
 /*
  * Manual (mockup Manual.dc.html, own rail item on the 4" layout): pick an axis, see its position and
  * drive state, switch the servo on/off, reset alarms, home, and jog it (continuous or by steps).
- * v3 (user, 2026-12-08: the Windows 11 look): 46 px buttons, 15 px text, a caption left of each
- * SelectorBar, jog buttons with a minus and a plus icon.
+ * v3 (user, 2026-12-08: the Windows 11 look): a caption left of each SelectorBar, jog buttons with
+ * a minus and a plus icon; 18 px text and 54 px buttons since the first trial on the machine.
+ * Step and Speed are shared with the jog buttons of Teaching, which sets them too (its Step button).
  * The header acts on every drive of the bus (user, 2026-12-05 .. 12-06, short names to save room):
  * All reset (as Reset on Main and the panel: leaves a stopped run's error, clears the alarm of every
  * drive), All on (resets a drive fault first, as homing does, and says which drive stayed off), All ORG
@@ -19,8 +20,7 @@
  * none, HMI_ASSUMED_UNITS_PER_REV is used and the page says so.
  * Speeds: Low 10 and Mid 60 rpm, High is the axis' "Jog speed (high)", all limited by its Max
  * speed; moves ramp with its Acc/Dec times (hmi_axis_cmd()).
- * The Teaching view lives in hmi_page_teach.c, Interpolation in hmi_page_interp.c (only with
- * CONFIG_ECAT_PATH); Actuators and Homing are not built yet.
+ * The Teaching view lives in hmi_page_teach.c.
  */
 
 #include <stdio.h>
@@ -44,9 +44,9 @@
 #define ALL_ON_MS             5000 /* All servo on gives up on a drive still in fault after this */
 
 static const double s_steps[] = {0.01, 0.1, 1.0, 10.0}; /* in the axis' position unit (mm or rev) */
-static const char *const s_step_labels[] = {"0.01", "0.1", "1.0", "10"};
+const char *const hmi_jog_step_labels[HMI_JOG_STEPS] = {"0.01", "0.1", "1.0", "10"};
 static const double s_speeds_rpm[] = {10.0, 60.0}; /* Low, Mid; High comes from the axis settings */
-static const char *const s_speed_labels[] = {"Low", "Mid", "High"};
+const char *const hmi_jog_speed_labels[HMI_JOG_SPEEDS] = {"Low", "Mid", "High"};
 static const char *const s_mode_labels[] = {"Continuous", "Step"};
 
 enum { MODE_CONTINUOUS, MODE_STEP };
@@ -111,6 +111,30 @@ static void scale(const ecat_axis_status_t *a, hmi_scale_t *sc)
 double hmi_manual_step(void)
 {
     return s_steps[s_step];
+}
+
+int hmi_manual_step_index(void)
+{
+    return s_step;
+}
+
+void hmi_manual_set_step(int index)
+{
+    if (index >= 0 && index < HMI_JOG_STEPS) {
+        s_step = index;
+    }
+}
+
+int hmi_manual_speed_index(void)
+{
+    return s_speed;
+}
+
+void hmi_manual_set_speed(int index)
+{
+    if (index >= 0 && index < HMI_JOG_SPEEDS) {
+        s_speed = index;
+    }
 }
 
 static double speed_rpm(const char *axis_name, int which)
@@ -511,7 +535,7 @@ static void update(void)
     lv_obj_set_style_opa(s_m.minus_btn, opa, 0);
     const double v = hmi_rpm_to_speed(&sc, speed_rpm(a->name, s_speed));
     if (s_mode == MODE_STEP) {
-        snprintf(t, sizeof(t), "Tap: %s %s at %.*f %s", s_step_labels[s_step], sc.pos, sc.speed_decimals, v, sc.speed);
+        snprintf(t, sizeof(t), "Tap: %s %s at %.*f %s", hmi_jog_step_labels[s_step], sc.pos, sc.speed_decimals, v, sc.speed);
     } else {
         snprintf(t, sizeof(t), "Hold to move at %.*f %s", sc.speed_decimals, v, sc.speed);
     }
@@ -601,26 +625,10 @@ static lv_obj_t *seg_row(lv_obj_t *col, const char *caption, const char *const *
     return seg;
 }
 
-#if CONFIG_ECAT_PATH
-static void pill_cb(lv_event_t *e)
-{
-    hmi_manual_open((hmi_manual_view_t)(intptr_t)lv_event_get_user_data(e));
-}
-#endif
 
 lv_obj_t *hmi_manual_header(lv_obj_t *root, hmi_manual_view_t view)
 {
     lv_obj_t *row = hmi_page_header(root, view == HMI_MANUAL_TEACH ? "Teaching" : "Manual", NULL, HMI_TEXT_2);
-#if CONFIG_ECAT_PATH
-    if (view != HMI_MANUAL_TEACH) {
-        lv_obj_t *pills = hmi_box(row, LV_FLEX_FLOW_ROW, 8);
-        lv_obj_set_style_pad_left(pills, 4, 0);
-        lv_obj_t *jog = hmi_pill(pills, "Axis", view == HMI_MANUAL_JOG, true);
-        lv_obj_t *interp = hmi_pill(pills, "Interpolation", view == HMI_MANUAL_INTERP, true);
-        lv_obj_add_event_cb(jog, pill_cb, LV_EVENT_CLICKED, (void *)(intptr_t)HMI_MANUAL_JOG);
-        lv_obj_add_event_cb(interp, pill_cb, LV_EVENT_CLICKED, (void *)(intptr_t)HMI_MANUAL_INTERP);
-    }
-#endif
     hmi_spacer(row);
     return row;
 }
@@ -677,7 +685,7 @@ static void build_jog(void)
     hmi_label(c, "Position", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_t *big = hmi_box(c, LV_FLEX_FLOW_ROW, 6);
     lv_obj_set_flex_align(big, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    s_m.pos_value = hmi_label(big, "", 30, HMI_SEMIBOLD, HMI_TEXT);
+    s_m.pos_value = hmi_label(big, "", 34, HMI_SEMIBOLD, HMI_TEXT);
     s_m.pos_unit = hmi_label(big, "rev", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_style_pad_bottom(s_m.pos_unit, 5, 0);
     lv_obj_t *lamps = hmi_box(c, LV_FLEX_FLOW_ROW, 16);
@@ -713,9 +721,9 @@ static void build_jog(void)
     lv_obj_t *right = column(body, 0);
     lv_obj_set_style_pad_row(right, 10, 0);
     seg_row(right, "Mode", s_mode_labels, 2, s_mode, mode_pick_cb);
-    s_m.step_seg = seg_row(right, "Step", s_step_labels, 4, s_step, step_pick_cb);
+    s_m.step_seg = seg_row(right, "Step", hmi_jog_step_labels, HMI_JOG_STEPS, s_step, step_pick_cb);
     hmi_segmented_set_enabled(s_m.step_seg, s_mode == MODE_STEP);
-    s_m.speed_seg = seg_row(right, "Speed", s_speed_labels, 3, s_speed, speed_pick_cb);
+    s_m.speed_seg = seg_row(right, "Speed", hmi_jog_speed_labels, HMI_JOG_SPEEDS, s_speed, speed_pick_cb);
     lv_obj_t *jog = hmi_box(right, LV_FLEX_FLOW_ROW, 10);
     lv_obj_set_width(jog, LV_PCT(100));
     lv_obj_set_flex_grow(jog, 1);
@@ -788,12 +796,6 @@ static void create_view(lv_obj_t *page)
         hmi_teach_create(root);
         return;
     }
-#if CONFIG_ECAT_PATH
-    if (s_view == HMI_MANUAL_INTERP) {
-        hmi_interp_create(root);
-        return;
-    }
-#endif
     memset(&s_m, 0, sizeof(s_m));
     s_m.page = page;
     s_m.root = hmi_box(root, LV_FLEX_FLOW_COLUMN, HMI_GAP);
@@ -806,10 +808,7 @@ static void create_view(lv_obj_t *page)
 
 void hmi_page_manual_create(lv_obj_t *page, hmi_manual_view_t view)
 {
-    /* The Jog item reopens the last of Jog and Interpolation. */
-    if (view == HMI_MANUAL_TEACH || s_view == HMI_MANUAL_TEACH) {
-        s_view = view;
-    }
+    s_view = view;
     create_view(page);
 }
 
