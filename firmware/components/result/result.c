@@ -616,10 +616,10 @@ static int cmd_res(int argc, char **argv)
         inspect_recipe_init(&ir, "TEST");
         ir.n_points = 2;
         is.verdict = INSPECT_V_NG;
-        is.res[0] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .n_zones = 3, .zone_have = 7,
-                                       .zone_gf = {0.4f, 144.0f, 129.5f}};
-        is.res[1] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_OK, .n_zones = 3, .zone_have = 7,
-                                       .zone_gf = {0.6f, 151.2f, 160.8f}};
+        is.res[0] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .mode = INSPECT_MODE_CLICK,
+                                       .click = true, .click_a_gf = 180.0f, .click_b_gf = 108.0f, .click_pct = 40.0f};
+        is.res[1] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_MEASURED,
+                                       .mode = INSPECT_MODE_LINEAR, .peak_gf = 605.0f, .travel_mm = 1.0f};
         lock();
         if (s_st.waiting < RESULT_WAIT_MAX) {
             result_rec_t *r = &s_wait[(s_head + s_st.waiting) % RESULT_WAIT_MAX];

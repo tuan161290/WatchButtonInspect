@@ -5,8 +5,9 @@
  * - SelectorBar All / OK / NG with how many of each the history holds. The arrows page through
  *   the list ROWS at a time: no scrolling, so a glove works too.
  * - A row: result, time, QR code, where it was NG, tact time and the counter after it.
- * - A tap on a row: that watch in a dialog, every point with the force of every zone (out of range
- *   red); Newer / Older go along the list as filtered.
+ * - A tap on a row: that watch in a dialog, every point with its method (user, 2026-12-08, the
+ *   customer's method): Click with A, B and (A - B) / A, Linear with its peak and travel; what made a
+ *   point NG red. Newer / Older go along the list as filtered.
  * The list follows new watches: it is read again whenever result_hist_seq() changes.
  */
 
@@ -37,8 +38,8 @@
 
 /* Columns of the dialog */
 #define DT_NAME  128
-#define DT_RES   84
-#define DT_PEAK  70
+#define DT_RES   104 /* "Measured" fits */
+#define DT_MODE  60
 #define DT_ROW_H 36
 
 enum { F_ALL, F_OK, F_NG, F_COUNT };
@@ -79,28 +80,26 @@ static void add(char *t, size_t len, size_t *n, const char *fmt, ...)
     *n = k < 0 ? *n : *n + (size_t)k >= len ? len - 1 : *n + (size_t)k;
 }
 
-/* Where a watch was NG: "P1 zone 7", "P1 zones 6, 7", "P2 not touched"; points joined with ", " */
+/* Where a watch was NG: "P1 click 42.0 %", "P1 no click", "P2 not touched", "P2 limit"; points joined
+ * with ", " */
 static void ng_text(const result_rec_t *r, char *t, size_t len)
 {
     size_t n = 0;
     t[0] = '\0';
     for (int i = 0; i < r->n; i++) {
-        if (r->pt[i].verdict != INSPECT_V_NG) {
+        const result_pt_t *p = &r->pt[i];
+        if (p->verdict != INSPECT_V_NG) {
             continue;
         }
-        add(t, len, &n, "%sP%u", n ? ", " : "", r->pt[i].no);
-        if (r->pt[i].no_contact) {
+        add(t, len, &n, "%sP%u", n ? ", " : "", p->no);
+        if (p->no_contact) {
             add(t, len, &n, " not touched");
-            continue;
-        }
-        int bad = 0;
-        for (int z = 0; z < INSPECT_ZONES_MAX; z++) {
-            bad += (r->pt[i].bad >> z) & 1;
-        }
-        for (int z = 0, k = 0; z < INSPECT_ZONES_MAX; z++) {
-            if (r->pt[i].bad & (1u << z)) {
-                add(t, len, &n, k++ ? ", %d" : bad > 1 ? " zones %d" : " zone %d", z + 1);
-            }
+        } else if (p->limit_hit) {
+            add(t, len, &n, " limit");
+        } else if (p->mode == INSPECT_MODE_CLICK && !p->click) {
+            add(t, len, &n, " no click");
+        } else if (p->mode == INSPECT_MODE_CLICK) {
+            add(t, len, &n, " click %.1f %%", (double)p->pct);
         }
     }
 }
@@ -128,8 +127,8 @@ static void verdict_badge(lv_obj_t *b, uint8_t v)
         hmi_tag_set(b, "OK", HMI_SUCCESS_BG, HMI_SUCCESS);
     } else if (v == INSPECT_V_NG) {
         hmi_tag_set(b, "NG", HMI_CRITICAL, HMI_WHITE);
-    } else {
-        hmi_tag_set(b, "No limits", HMI_CAUTION_BG, HMI_CAUTION);
+    } else { /* every point Linear: the customer judges */
+        hmi_tag_set(b, "Measured", HMI_SUBTLE, HMI_TEXT);
     }
 }
 
@@ -337,13 +336,30 @@ static const char *point_name(const result_rec_t *r, int no)
     return strcmp(r->model, s_rcp.name) == 0 && no >= 1 && no <= s_rcp.n_points ? s_rcp.pt[no - 1].name : "";
 }
 
+/* A value of the dialog table, centred: red on light red for what made the point NG, green for an OK
+ * click; grey for a dash */
+static void dt_cell(lv_obj_t *r, const char *text, bool bad, bool good)
+{
+    const bool none = strcmp(text, NONE) == 0;
+    lv_obj_t *c = cell(r, 0, text, HMI_FS_TEXT, bad || good ? HMI_SEMIBOLD : HMI_REGULAR,
+                       bad ? HMI_CRITICAL : good ? HMI_SUCCESS : none ? HMI_TEXT_3 : HMI_TEXT, false);
+    lv_obj_set_style_text_align(c, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_height(c, 26);
+    lv_obj_set_style_pad_top(c, 3, 0);
+    if (bad) {
+        lv_obj_set_style_bg_color(c, HMI_C(HMI_CRITICAL_BG), 0);
+        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(c, 4, 0);
+    }
+}
+
 static void dt_fill(void)
 {
     if (!rec_get(s_h.dt_seq, &s_rec)) {
         dt_close(); /* dropped out of the history */
         return;
     }
-    char t[160], v[16];
+    char t[160];
     snprintf(t, sizeof(t), "Watch %" PRIu32, s_rec.counter);
     hmi_set_text(s_h.dt_title, t);
     verdict_badge(s_h.dt_badge, s_rec.verdict);
@@ -354,24 +370,21 @@ static void dt_fill(void)
     snprintf(t, sizeof(t), s_rec.qr[0] ? "QR %s" : "No QR code", s_rec.qr);
     hmi_set_text(s_h.dt_qr, t);
 
-    /* The table: a header with the zone numbers, then a row per point */
+    /* The table: a header, then a row per point with its method; Click gives A, B and (A - B) / A, both
+     * the peak and the travel past the contact */
     lv_obj_clean(s_h.dt_table);
-    int zones = 1;
-    for (int i = 0; i < s_rec.n; i++) {
-        zones = s_rec.pt[i].n_zones > zones ? s_rec.pt[i].n_zones : zones;
-    }
     lv_obj_t *h = list_row(s_h.dt_table, 28);
     lv_obj_set_style_pad_hor(h, 4, 0);
     lv_obj_set_style_pad_column(h, 4, 0);
     lv_obj_set_style_border_color(h, HMI_C(HMI_STROKE), 0);
     cell(h, DT_NAME, "Point", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
     cell(h, DT_RES, "Result", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
-    for (int z = 0; z < zones; z++) {
-        snprintf(v, sizeof(v), "%d", z + 1);
-        lv_obj_t *c = cell(h, 0, v, HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
+    cell(h, DT_MODE, "Method", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
+    static const char *const heads[] = {"A, gf", "B, gf", "(A\xE2\x88\x92" "B)/A", "Peak, gf", "Travel, mm"};
+    for (size_t k = 0; k < sizeof(heads) / sizeof(heads[0]); k++) {
+        lv_obj_t *c = cell(h, 0, heads[k], HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
         lv_obj_set_style_text_align(c, LV_TEXT_ALIGN_CENTER, 0);
     }
-    cell(h, DT_PEAK, "Peak", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, true);
 
     for (int i = 0; i < s_rec.n; i++) {
         const result_pt_t *p = &s_rec.pt[i];
@@ -383,28 +396,36 @@ static void dt_fill(void)
         lv_obj_t *bc = hmi_box(r, LV_FLEX_FLOW_ROW, 0);
         lv_obj_set_width(bc, DT_RES);
         verdict_badge(hmi_badge(bc), p->verdict);
-        for (int z = 0; z < zones; z++) {
-            const bool have = z < p->n_zones && (p->have & (1u << z)), bad = z < p->n_zones && (p->bad & (1u << z));
-            if (have) {
-                gf_text(v, sizeof(v), p->gf[z]);
+        const bool click = p->mode == INSPECT_MODE_CLICK, touched = !p->no_contact;
+        const bool ng = p->verdict == INSPECT_V_NG;
+        cell(r, DT_MODE, click ? "Click" : "Linear", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2, false);
+        char a[16] = "", b[16] = "", pct[16] = "", peak[16], travel[16];
+        if (click && touched) {
+            gf_text(a, sizeof(a), p->a_gf);
+            if (p->click) {
+                gf_text(b, sizeof(b), p->b_gf);
+                snprintf(pct, sizeof(pct), "%.1f %%", (double)p->pct);
+            } else {
+                snprintf(b, sizeof(b), NONE);
+                snprintf(pct, sizeof(pct), "No click");
             }
-            lv_obj_t *c = cell(r, 0, z >= p->n_zones ? "" : have ? v : NONE, HMI_FS_TEXT, bad ? HMI_SEMIBOLD : HMI_REGULAR,
-                               bad ? HMI_CRITICAL : have ? HMI_TEXT : HMI_TEXT_3, false);
-            lv_obj_set_style_text_align(c, LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_set_height(c, 26);
-            lv_obj_set_style_pad_top(c, 3, 0);
-            if (bad) {
-                lv_obj_set_style_bg_color(c, HMI_C(HMI_CRITICAL_BG), 0);
-                lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-                lv_obj_set_style_radius(c, 4, 0);
-            }
+        } else if (click) {
+            snprintf(a, sizeof(a), NONE);
+            snprintf(b, sizeof(b), NONE);
+            snprintf(pct, sizeof(pct), NONE);
         }
-        if (p->no_contact) {
-            cell(r, DT_PEAK, "No contact", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_CRITICAL, true);
+        if (touched) {
+            gf_text(peak, sizeof(peak), p->peak_gf);
+            snprintf(travel, sizeof(travel), "%.3f", (double)p->travel_mm);
         } else {
-            snprintf(t, sizeof(t), "%.0f gf", (double)p->peak_gf);
-            cell(r, DT_PEAK, t, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2, true);
+            snprintf(peak, sizeof(peak), "No contact");
+            snprintf(travel, sizeof(travel), NONE);
         }
+        dt_cell(r, a, false, false);
+        dt_cell(r, b, false, false);
+        dt_cell(r, pct, click && touched && ng && !p->limit_hit, click && p->verdict == INSPECT_V_OK);
+        dt_cell(r, peak, ng && (!touched || p->limit_hit), false);
+        dt_cell(r, travel, false, false);
     }
     dt_nav();
 }

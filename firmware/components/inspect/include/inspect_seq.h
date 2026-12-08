@@ -13,8 +13,9 @@
  * recipe order:
  *   Impact to safe -> X and A to the point -> settle, X and A exactly on it -> Impact to standby
  *   (approach_mm before the taught Start) -> settle, tare -> press at measuring speed from standby to
- *   End (stroke_mm past Start) -> dwell at End -> release to standby at measuring speed -> [next press
- *   of the same point from there]
+ *   End (Click: just past the click; Linear: stroke_mm past the contact) -> Linear: dwell at End ->
+ *   release to standby (Click fast, Linear at measuring speed) -> [next press of the same point from
+ *   there]
  *
  * X and A on the point (user, 2026-12-06: A once stood 3 units short of its angle through a whole press
  * although the drive said it had arrived): in a cycle, after the settle time both should be within
@@ -28,30 +29,24 @@
  * time and the wait again, at most XA_EXACT_TRIES times (xa_tries); still farther off:
  * INSPECT_ERR_XA_OFF.
  *
- * Judgement (user, 2026-12-06, "a hill"): the force is judged at press.n_zones positions counted from
- * the taught Start (not from where the probe touched): (n+1)/2 on the way in, equally spaced, the last
- * at End, the others at the same positions on the way back (inspect_zone_mm). Impact still presses and
- * releases in one move each; the force of a zone is the average of the load-cell samples within
- * INSPECT_ZONE_WIN_MM of its position on its way (the release for the zones on the way back), and must
- * lie in that zone's own range. A zone Impact never came near (it halted short of End) is not measured,
- * and NG if it has limits. The point is judged when the release ends. A point out of range is NG and
- * the cycle goes on with the next one; so does a button that was never touched (contact_gf not reached
- * by End: NG). With several presses the first NG one is kept. The cycle is NG if any point is. A point
- * with a zone whose limits are not set is only measured. Reaching limit_gf while pressing stops that
- * press as in a Test (below): the point is NG and the cycle goes on with the next one (user,
- * 2026-12-07: P1 on a hard spot must not keep P2 and P3 from being measured). Only 1.5 x limit_gf
- * stops the cycle with an overload error.
- * Options of a press (inspect_recipe.h, 2026-12-07): with stop_gf the press ends where the force reaches
- * it - Impact is told to stop and stands where it stopped, which is the End of that press (dwell there,
- * then the release); the zones it never came to are not measured. With from_contact the zones and End
- * are counted from the contact the step saw (the filtered force reaching contact_gf): the press is sent
- * 2 x stroke_mm past Start and stopped stroke_mm past the contact, or stroke_mm past Start if nothing was
- * touched by then (NG, not touched). The contact of the result comes from the smoothed trace, a few um
- * from the one the zones were placed from.
- * (2026-12-05: equal zones of the way in, each averaged over its distance; 12-04 .. 12-05 the force at
- * three positions, optionally standing at each.)
- * then Impact to safe and X/A to the load position, fix off, clamp off. After a stop or an error the
- * watch stays held until inspect_seq_hold(false).
+ * Judgement (press.mode, inspect_recipe.h; the customer's method, user 2026-12-08): both modes count
+ * from the contact the step saw (the filtered force reaching contact_gf): the press is sent 2 x
+ * stroke_mm past Start and stopped stroke_mm past the contact, or stroke_mm past Start if nothing was
+ * touched by then (NG, not touched). Click follows the filtered force from the contact on: its top A,
+ * then, once it fell click_drop_gf below A (the click), its bottom B; when it rises click_rise_gf above B
+ * again Impact is stopped there and, without a dwell, backs off to the standby at the speed between the
+ * points. The trace then gives A and B again on the smoothed force (the same rule), and the point is OK
+ * while (A - B) / A x 100 is below click_max_pct; no click: NG. Linear presses stroke_mm past the
+ * contact, dwells, releases at the measuring speed, and is measured only (INSPECT_V_MEASURED). The point
+ * is judged when the release ends; an NG point does not stop the cycle. With several presses the first
+ * NG one is kept. The cycle is NG if any point is, else OK if any Click point is, else Measured (Linear
+ * points only). Reaching limit_gf while pressing stops that press as in a Test (below): the point is NG
+ * and the cycle goes on with the next one (user, 2026-12-07: P1 on a hard spot must not keep P2 and P3
+ * from being measured). Only 1.5 x limit_gf stops the cycle with an overload error. The contact of the
+ * result comes from the smoothed trace, a few um from the one the press was counted from.
+ * (Until 2026-12-08 the force was judged at zones along the way in and back.)
+ * The cycle ends with Impact to safe and X/A to the load position, fix off, clamp off. After a stop or
+ * an error the watch stays held until inspect_seq_hold(false).
  *
  * Holding by hand (inspect_seq_hold, for teaching with the watch held; user, 2026-12-06): the same
  * order as the cycle - clamp on, machine.clamp_ms later fix on; released fix off, machine.fix_ms later
@@ -233,28 +228,31 @@ typedef enum {
     INSPECT_V_NONE,       /*!< Not judged yet */
     INSPECT_V_OK,
     INSPECT_V_NG,
-    INSPECT_V_MEASURED,   /*!< Measured and nothing out of range, but not every limit is set */
+    INSPECT_V_MEASURED,   /*!< Measured, not judged (Linear: the customer judges) */
 } inspect_verdict_t;
 
-/** Result of the last press of a point (zone_*: of the first NG press, if there was one). */
+/** Result of the last press of a point (of the first NG press, if there was one). */
 typedef struct {
     uint8_t status;      /*!< inspect_res_status_t */
     uint8_t presses;     /*!< Presses done */
     uint8_t verdict;     /*!< inspect_verdict_t */
-    bool no_contact;     /*!< The contact force was not reached by End */
-    uint8_t n_zones;     /*!< Zones of the press it was measured with ... */
+    bool no_contact;     /*!< The contact force was not reached by stroke_mm past Start */
     bool limit_hit;      /*!< limit_gf was reached and the press stopped there (NG) */
-    bool stop_hit;       /*!< The press ended at the stop force (press.stop_gf), not at End */
-    uint8_t reserved[1];
-    float stroke_mm;     /*!< ... and its press distance (the zones lie where inspect_zone_mm says) */
-    uint16_t zone_have;  /*!< Bit per zone: zone_gf is measured */
-    uint16_t zone_bad;   /*!< Bit per zone: out of its range (or not measured although limits are set) */
-    float zone_gf[INSPECT_ZONES_MAX]; /*!< Force at each zone: the average of the samples around it */
+    uint8_t mode;        /*!< inspect_mode_t the point was measured with ... */
+    uint8_t reserved[2];
+    float stroke_mm;     /*!< ... and its press distance past the contact */
     int32_t contact_pos; /*!< Impact position where the contact force was reached */
     float contact_mm;    /*!< Contact minus the taught Start, + = deeper (the button sits lower) */
-    float travel_mm;     /*!< Contact to where the press ended (End, or the stop force) */
+    float travel_mm;     /*!< Contact to where the press ended (End, or past the click) */
     float peak_gf;       /*!< Highest force of the press */
     float limit_mm;      /*!< Test, limit_hit: where Impact was, minus the taught Start */
+    /* Click (mode INSPECT_MODE_CLICK) */
+    bool click;          /*!< The click was found: the force fell click_drop_gf below its top */
+    float click_a_gf;    /*!< A: the top before the click (click: false, the highest force past the contact) */
+    float click_b_gf;    /*!< B: the bottom after the click */
+    float click_pct;     /*!< (A - B) / A x 100 */
+    float click_a_mm;    /*!< Where A and B were, mm past the taught Start, + = deeper */
+    float click_b_mm;
 } inspect_result_t;
 
 #define INSPECT_CURVE_BINS 256
@@ -265,8 +263,7 @@ typedef struct {
  * and the release back to the standby. Every bin is bin_ms long and holds the average of the load-cell
  * samples in it; NAN: none. A bin is in press[] while Impact goes in or stands at End, in release[]
  * once it backs off. end_ms is the end of the release: expected from the speed until the release
- * starts, then from where it goes, and at least the last sample. zone_ms[] is when Impact passes each
- * zone: expected from the speed, then the average time of the samples that went into the zone.
+ * starts, then from where it goes, and at least the last sample.
  * The Main page draws the part around the contact (from the point's Contact force on).
  */
 typedef struct {
@@ -274,7 +271,7 @@ typedef struct {
     float end_ms;        /*!< End of the release (see above), ms */
     float at_end_ms;     /*!< Impact reached End (the dwell starts), ms; NAN: not yet */
     float back_ms;       /*!< Impact starts backing off, ms; NAN: not yet */
-    float zone_ms[INSPECT_ZONES_MAX]; /*!< When Impact passes each zone, ms */
+    float click_ms[2];   /*!< Click: when A and B were, ms; NAN: none */
     float press[INSPECT_CURVE_BINS];   /*!< Force on the way in and at End, gf */
     float release[INSPECT_CURVE_BINS]; /*!< Force on the way back, gf */
     float pos[INSPECT_CURVE_BINS];     /*!< Impact position of the samples in the bin (in or back), mm past the
@@ -320,6 +317,7 @@ typedef struct {
     int32_t pos;    /*!< Impact position at the sample, units */
     float gf;       /*!< Force as sampled */
     float sm;       /*!< Smoothed (filled by the analysis) */
+    float ms;       /*!< Time of the sample on the curve (inspect_curve_t), ms */
 } inspect_trace_pt_t;
 
 /** Half width of the Savitzky-Golay smoothing (quadratic), samples: 7 = 15 samples, 15 ms at
@@ -360,21 +358,19 @@ typedef struct {
     bool contact;        /*!< The contact force was reached in this press */
     int32_t contact_pos;
     float peak_gf;
-    bool zn_ready;       /*!< The zones have their positions (from_contact: once the button is touched) */
-    uint16_t zn_off;     /*!< Bit per zone: the press ended before it, it is not measured */
-    bool press_halt;     /*!< PRESS: Impact was told to stop short of its target (stop force, or End
-                              counted from the contact) */
+    bool press_halt;     /*!< PRESS: Impact was told to stop short of its target (End counted from the
+                              contact, or past the click) */
+    /* Click of the press in progress (inspect_press_t.mode CLICK): live on the filtered force, then
+       again on the smoothed trace (trace_analyze) */
+    uint8_t ck_phase;    /*!< CK_RISE to the top A, CK_FALL past the click to the bottom B, CK_DONE risen again */
+    float ck_a, ck_b;    /*!< gf */
+    int32_t ck_a_pos, ck_b_pos;
+    float ck_a_ms, ck_b_ms; /*!< Curve time, ms */
     uint32_t t_halt;
-    /* Zones of the press in progress */
-    double zn_sum[INSPECT_ZONES_MAX];  /*!< Sum of the samples near the zone on its way, gf */
-    uint32_t zn_n[INSPECT_ZONES_MAX];  /*!< How many */
-    int32_t zn_pos[INSPECT_ZONES_MAX]; /*!< Impact position of the zone */
-    int32_t zn_win;      /*!< A sample counts this close to it, units */
     uint32_t curve_t0;   /*!< inspect_in_t.t_us when the press started: time 0 of the curve */
     uint16_t curve_n[INSPECT_CURVE_BINS]; /*!< Samples averaged into each bin of the press in progress */
     uint8_t curve_back[INSPECT_CURVE_BINS]; /*!< curve_n counts the samples of release[] (else press[]) */
     uint16_t curve_pn[INSPECT_CURVE_BINS]; /*!< Samples averaged into pos[] of each bin */
-    double zn_tsum[INSPECT_ZONES_MAX]; /*!< Sum of the times of the samples in the zone, ms */
     inspect_curve_t curve[INSPECT_MAX_POINTS]; /*!< Cleared when a cycle starts */
     inspect_trace_pt_t *trace; /*!< inspect_seq_set_trace(); NULL: none */
     uint32_t trace_cap;
@@ -382,7 +378,7 @@ typedef struct {
     bool trace_on;       /*!< Recording the press in progress */
     bool trace_full;     /*!< More samples than trace_cap: the trace is not used */
     uint32_t tr_t;       /*!< Time and Impact position of the last step, for the interpolation (also
-                              without a trace: the zones need it) */
+                              without a trace: the curve needs it) */
     int32_t tr_pos;
     /* Hold or release by hand under way (inspect_seq_hold): the second solenoid switches hand_ms
        after hand_t */

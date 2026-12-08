@@ -42,9 +42,20 @@ static void put_text(buf_t *b, const char *s)
     put(b, "\"");
 }
 
+/* A value and its '-': "x-" when there is none, never below 0 */
+static void put_value(buf_t *b, bool have, float v, const char *fmt)
+{
+    if (!have || v != v) { /* v != v: NAN */
+        put(b, "x-");
+        return;
+    }
+    put(b, fmt, v > 0.0f ? (double)v : 0.0);
+    put(b, "-");
+}
+
 static const char *verdict_text(uint8_t v)
 {
-    return v == INSPECT_V_OK ? "OK" : v == INSPECT_V_NG ? "NG" : "NOLIMIT";
+    return v == INSPECT_V_OK ? "OK" : v == INSPECT_V_NG ? "NG" : "MEAS";
 }
 
 void result_rec_points(result_rec_t *r, const inspect_recipe_t *recipe, const inspect_status_t *st)
@@ -59,15 +70,18 @@ void result_rec_points(result_rec_t *r, const inspect_recipe_t *recipe, const in
         if (res->status != INSPECT_RES_DONE) {
             continue;
         }
-        r->pt[r->n].no = (uint8_t)(i + 1);
-        r->pt[r->n].verdict = res->verdict;
-        r->pt[r->n].n_zones = res->n_zones > INSPECT_ZONES_MAX ? INSPECT_ZONES_MAX : res->n_zones;
-        r->pt[r->n].no_contact = res->no_contact;
-        r->pt[r->n].have = res->zone_have;
-        r->pt[r->n].bad = res->zone_bad;
-        r->pt[r->n].peak_gf = res->peak_gf;
-        memcpy(r->pt[r->n].gf, res->zone_gf, sizeof(r->pt[r->n].gf));
-        r->n++;
+        result_pt_t *p = &r->pt[r->n++];
+        p->no = (uint8_t)(i + 1);
+        p->verdict = res->verdict;
+        p->mode = res->mode;
+        p->no_contact = res->no_contact;
+        p->click = res->click;
+        p->limit_hit = res->limit_hit;
+        p->a_gf = res->click_a_gf;
+        p->b_gf = res->click_b_gf;
+        p->pct = res->click_pct;
+        p->peak_gf = res->peak_gf;
+        p->travel_mm = res->travel_mm;
     }
 }
 
@@ -96,16 +110,18 @@ size_t result_csv_line(const result_rec_t *r, char *out, size_t len)
     put_text(&b, r->model);
     put(&b, ",%s", verdict_text(r->verdict));
     for (int i = 0; i < r->n; i++) {
+        const result_pt_t *p = &r->pt[i];
+        const bool touched = !p->no_contact;
         put(&b, ",");
-        for (int k = 0; k < r->pt[i].n_zones; k++) {
-            if (r->pt[i].have & (1u << k)) {
-                const double gf = r->pt[i].gf[k];
-                put(&b, "%.1f-", gf > 0.0 ? gf : 0.0);
-            } else {
-                put(&b, "x-");
-            }
+        if (p->mode == INSPECT_MODE_LINEAR) {
+            put_value(&b, touched, p->peak_gf, "%.1f");
+            put_value(&b, touched, p->travel_mm, "%.3f");
+        } else {
+            put_value(&b, touched, p->a_gf, "%.1f");
+            put_value(&b, touched && p->click, p->b_gf, "%.1f");
+            put_value(&b, touched && p->click, p->pct, "%.1f");
         }
-        put(&b, "%s", verdict_text(r->pt[i].verdict));
+        put(&b, "%s", verdict_text(p->verdict));
     }
     put(&b, ",%lu\r\n", (unsigned long)r->counter);
     return b.full ? 0 : b.n;

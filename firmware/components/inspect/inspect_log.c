@@ -195,20 +195,18 @@ static void point_line(const inspect_seq_t *s, int i)
     char nm[INSPECT_NAME_LEN + 8];
     const inspect_point_t *p = &s->r.pt[i];
     const inspect_press_t *q = &p->press;
-    const int in = inspect_zones_in(q);
-    char opt[48] = "", stop[20] = "End";
-    if (q->stop_gf > 0.0f) {
-        snprintf(stop, sizeof(stop), "%.0f gf", (double)q->stop_gf);
+    char opt[64];
+    if (q->mode == INSPECT_MODE_CLICK) {
+        snprintf(opt, sizeof(opt), "Click: OK below %.1f %%, drop %.1f, rise %.1f gf", (double)q->click_max_pct,
+                 (double)q->click_drop_gf, (double)q->click_rise_gf);
+    } else {
+        snprintf(opt, sizeof(opt), "Linear, dwell %u ms", q->dwell_ms);
     }
-    if (q->stop_gf > 0.0f || q->from_contact) {
-        snprintf(opt, sizeof(opt), ", stop at %s, from %s", stop, q->from_contact ? "the contact" : "Start");
-    }
-    lprintf("  %s%s: X %.4f, A %.4f, Start %.4f, stroke %.3f mm at %.2f mm/s, contact %.1f gf, limit %.0f gf, "
-            "dwell %u ms, x%u, %u zones every %.3f mm (%d in, %d back)%s",
+    lprintf("  %s%s: X %.4f, A %.4f, Start %.4f, %s, at most %.3f mm past the contact at %.2f mm/s, contact "
+            "%.1f gf, limit %.0f gf, x%u",
             pname(&s->r, i, nm, sizeof(nm)), p->enabled ? "" : " (off)", P(AX_X, p->pos[AX_X]), P(AX_A, p->pos[AX_A]),
-            P(AX_I, p->pos[AX_I]), (double)q->stroke_mm, (double)q->press_mm_s, (double)q->contact_gf,
-            (double)q->limit_gf, q->dwell_ms, q->repeat, q->n_zones, (double)inspect_zone_step_mm(q), in,
-            q->n_zones - in, opt);
+            P(AX_I, p->pos[AX_I]), opt, (double)q->stroke_mm, (double)q->press_mm_s, (double)q->contact_gf,
+            (double)q->limit_gf, q->repeat);
 }
 
 /* X and A from the point being worked on, units: "X +0, A -3" */
@@ -225,34 +223,27 @@ static void result_line(const inspect_seq_t *s, int i)
     }
     static const char *const status[] = {"-", "done", "FAILED"};
     const inspect_result_t *r = &s->st.res[i];
-    char zones[INSPECT_ZONES_MAX * 10 + 16] = "";
-    size_t k = 0;
-    const int back = (r->n_zones + 1) / 2; /* the first zone on the way back (inspect_zones_in) */
-    for (int z = 0; z < r->n_zones && z < INSPECT_ZONES_MAX && k < sizeof(zones) - 16; z++) {
-        if (z == 0 || z == back) {
-            k += (size_t)snprintf(zones + k, sizeof(zones) - k, "%s", z ? " | back" : " in");
-        }
-        if (r->zone_have & (1u << z)) {
-            k += (size_t)snprintf(zones + k, sizeof(zones) - k, " %.1f%s", (double)r->zone_gf[z],
-                                  (r->zone_bad & (1u << z)) ? "!" : "");
-        } else {
-            k += (size_t)snprintf(zones + k, sizeof(zones) - k, " -");
-        }
-    }
-    char lim[40] = "";
+    char lim[40] = "", what[96] = "";
     if (r->limit_hit) {
         snprintf(lim, sizeof(lim), ", limit reached at %+.3f mm", (double)r->limit_mm);
-    } else if (r->stop_hit) {
-        snprintf(lim, sizeof(lim), ", stop force at %+.3f mm",
-                 (double)r->contact_mm + (double)r->travel_mm);
+    }
+    if (r->mode == INSPECT_MODE_CLICK && r->verdict != INSPECT_V_NONE) {
+        if (r->click) {
+            snprintf(what, sizeof(what), "; click A %.1f gf at %+.3f, B %.1f gf at %+.3f mm, %.1f %%",
+                     (double)r->click_a_gf, (double)r->click_a_mm, (double)r->click_b_gf, (double)r->click_b_mm,
+                     (double)r->click_pct);
+        } else if (!r->no_contact) {
+            snprintf(what, sizeof(what), "; no click (top %.1f gf)", (double)r->click_a_gf);
+        }
+    } else if (r->mode == INSPECT_MODE_LINEAR && r->verdict != INSPECT_V_NONE) {
+        snprintf(what, sizeof(what), "; Linear");
     }
     const char *v = inspect_verdict_text(r->verdict);
     char nm[INSPECT_NAME_LEN + 8];
-    lprintf("    %s %s: contact %+.3f mm from Start, travel %.3f mm, peak %.1f gf, %u press(es), %s%s%s; "
-            "zones (gf):%s",
+    lprintf("    %s %s: contact %+.3f mm from Start, travel %.3f mm, peak %.1f gf, %u press(es), %s%s%s%s",
             pname(&s->r, i, nm, sizeof(nm)), status[r->status < 3 ? r->status : 0], (double)r->contact_mm,
             (double)r->travel_mm, (double)r->peak_gf, r->presses, v[0] ? v : "not judged",
-            r->no_contact ? ", not touched" : "", lim, zones[0] ? zones : " none");
+            r->no_contact ? ", not touched" : "", lim, what);
 }
 
 /* ---- What happens in a run ---- */
@@ -324,8 +315,8 @@ static void state_line(const inspect_seq_t *s, const inspect_in_t *in, uint8_t s
     } else if (state == INSPECT_ST_DWELL && L.press_point >= 0) {
         const inspect_result_t *r = &s->st.res[L.press_point];
         if (s->contact) {
-            snprintf(extra, sizeof(extra), " | at End%s: contact %+.3f mm from Start, peak %.1f gf so far",
-                     r->stop_hit ? " (stop force)" : "", (double)r->contact_mm, (double)s->peak_gf);
+            snprintf(extra, sizeof(extra), " | at End: contact %+.3f mm from Start, peak %.1f gf so far",
+                     (double)r->contact_mm, (double)s->peak_gf);
         } else {
             snprintf(extra, sizeof(extra), " | at End: no contact (below %.1f gf), peak %.1f gf",
                      (double)s->r.pt[L.press_point].press.contact_gf, (double)s->peak_gf);

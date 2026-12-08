@@ -75,7 +75,6 @@ header h1 { font-size: 22px; font-weight: 600; margin: 0; }
 .key i { display: inline-block; width: 22px; height: 3px; border-radius: 2px; }
 .key i.thin { height: 2px; opacity: 0.45; }
 .key i.dash { height: 0; border-top: 2px dashed var(--ref); background: none !important; }
-.key b { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 2px solid var(--neutral); }
 #link { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 16px; }
 #link .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--neutral); }
 #pager { display: none; gap: 8px; align-items: center; font-size: 16px; color: var(--text-secondary); }
@@ -158,7 +157,20 @@ body.history #hpanel { display: flex; }
 .sum.caution { color: var(--caution-text); }
 .info { font-size: 17px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
 .refbox { margin-left: auto; display: none; gap: 8px; align-items: baseline; font-size: 14px; color: var(--text-secondary); }
-.plot { flex: 1; position: relative; min-height: 0; }
+.body { flex: 1; display: flex; gap: 14px; min-height: 0; }
+.plot { flex: 1; position: relative; min-height: 0; min-width: 0; }
+/* Click and Linear: the figures of the press at the right of its chart */
+.side {
+  display: none; flex: none; width: 210px; flex-direction: column; justify-content: center; gap: 4px;
+  border-left: 1px solid var(--grid); padding: 2px 0 2px 16px; font-variant-numeric: tabular-nums;
+}
+.side.on { display: flex; }
+.side .k { font-size: 15px; color: var(--text-secondary); margin-top: 4px; }
+.side .v { font-size: 26px; font-weight: 600; line-height: 1.15; }
+.side .v small { font-size: 15px; font-weight: 400; color: var(--text-secondary); margin-left: 5px; }
+.side .v.good { color: var(--good-text); }
+.side .v.bad { color: var(--critical); }
+.side .note { font-size: 14px; color: var(--text-secondary); margin-top: 6px; }
 .plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .empty {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -193,11 +205,10 @@ body.history #hpanel { display: flex; }
     <h2>Show</h2>
     <label><input type="checkbox" data-opt="strip">Position under the chart</label>
     <label><input type="checkbox" data-opt="release">Release line</label>
-    <label><input type="checkbox" data-opt="zones">Zone boxes (Min to Max)</label>
-    <label><input type="checkbox" data-opt="zonegf">Force at each zone</label>
     <label><input type="checkbox" data-opt="peak">Peak force</label>
     <label><input type="checkbox" data-opt="click">Click ratio (F1, F2)</label>
-    <div class="note">F1: top before the click, F2: bottom after it, ratio (F1&#8722;F2)/F1</div>
+    <div class="note">Linear points: F1 top before a click, F2 bottom after it, ratio (F1&#8722;F2)/F1 (Click points
+      have A and B of the machine)</div>
     <div class="row"><label><input type="checkbox" data-opt="hist">Earlier presses</label>
       <select id="hist-n"><option>5</option><option>10</option><option>20</option></select></div>
     <div class="row"><button id="hist-clear">Clear earlier presses</button></div>
@@ -216,7 +227,8 @@ body.history #hpanel { display: flex; }
         <option value="all">All</option>
         <option value="OK">OK</option>
         <option value="NG">NG</option>
-        <option value="NOLIM">No limits</option>
+        <option value="NOLIM">No limits (before 2026-12-08)</option>
+        <option value="MEAS">Measured (Linear)</option>
         <option value="other">Failed or stopped</option>
         <option value="test">Test only</option>
         <option value="notest">Without Test</option>
@@ -234,23 +246,27 @@ body.history #hpanel { display: flex; }
 /*
  * The force curves of the machine, as the Main page of its display draws them (hmi_page_main.c):
  * three enabled points, those around the point being worked on; each chart from VIEW_PAD_MS before
- * the force first reached the point's Contact force to VIEW_PAD_MS after it fell below it again, and
- * every zone with its limits; time 0 at the contact. Here, on the time and mm axes, only from the contact
- * to where the force has fallen below it again (Whole press: all of it). History: the runs chart_web.py
- * keeps on this PC (/history/...), one shown at a time instead of the machine, others ticked drawn thin. The lines: components/chartlink/chartlink_fmt.h;
- * the earlier presses come from chart_web.py ({"t":"hist"}). What is shown is chosen under Display and
- * kept in this browser.
+ * the force first reached the point's Contact force to VIEW_PAD_MS after it fell below it again; time 0
+ * at the contact. Click points have A, B and (A - B) / A, Linear points their peak (the customer's
+ * method, 2026-12-08); lines from before (judged in zones, no "mode") show the curve only. Here, on the
+ * time and mm axes, only from the contact to where the force has fallen below it again (Whole press: all
+ * of it). History: the runs chart_web.py keeps on this PC (/history/...), one shown at a time instead of
+ * the machine, others ticked drawn thin. The lines: components/chartlink/chartlink_fmt.h; the earlier
+ * presses come from chart_web.py ({"t":"hist"}). What is shown is chosen under Display and kept in this
+ * browser.
  */
 const N_CHARTS = 3;
 const VIEW_PAD_MS = 100;
-const LINE_VERSIONS = [1, 2];
+const LINE_VERSIONS = [1, 2, 3];
 const HIST_MAX = 20;
 const RES = { NONE: 0, DONE: 1, FAILED: 2 };
 const V = { NONE: 0, OK: 1, NG: 2, MEASURED: 3 };
+const MODE = { OLD: -1, CLICK: 0, LINEAR: 1 }; /* inspect_mode_t (line version 3); OLD: a line with no "mode",
+                                                   from before 2026-12-08 (judged in zones) */
 const FONT = "15px system-ui, -apple-system, 'Segoe UI', sans-serif";
 
 const DEFAULTS = {
-  xaxis: "time", strip: true, release: true, zones: true, zonegf: false, peak: false, click: false,
+  xaxis: "time", strip: true, release: true, peak: false, click: false,
   hist: false, histN: 5, ref: false, same: false, full: false,
 };
 const OPTS_KEY = "chartweb.opts";
@@ -262,7 +278,7 @@ const charts = [];
 /* History: a run kept by chart_web.py (one line of <day>.jsonl) shown instead of the machine. src is
    what the charts show: the machine (state), or the run as its hb and pt lines; ticked: runs drawn too */
 const hv = { on: false, dir: null, day: "", rows: [], k: -1, run: null, src: null, ticked: new Map(), cache: new Map() };
-const RUN_TAG = { OK: ["OK", "ok"], NG: ["NG", "ng"], NOLIM: ["No limits", "nolim"], FAIL: ["Failed", "fail"], PART: ["Stopped", ""] };
+const RUN_TAG = { OK: ["OK", "ok"], NG: ["NG", "ng"], NOLIM: ["No limits", "nolim"], MEAS: ["Measured", ""], FAIL: ["Failed", "fail"], PART: ["Stopped", ""] };
 const RUN_CACHE = 300;
 
 function src() {
@@ -312,18 +328,9 @@ function viewOf(p) {
     if (v.fell) {
       v.to = (last + 1) * bin + VIEW_PAD_MS; /* fallen below it */
     } else {
-      const mid = p.zin - 1; /* the zone at End */
-      let atEnd = isNum(p.at_end) ? p.at_end : (mid >= 0 && isNum(p.zms[mid]) ? p.zms[mid] : null);
-      if (atEnd === null) atEnd = p.end;
+      const atEnd = isNum(p.at_end) ? p.at_end : p.end;
       const back = backing ? p.back : atEnd + p.dwell;
       v.to = back + Math.max(atEnd - v.zero, 0) + VIEW_PAD_MS;
-    }
-    const half = 0.5 * p.step;
-    for (let i = 0; i < p.nz; i++) {
-      if (isNum(p.zms[i])) {
-        v.from = Math.min(v.from, p.zms[i] - half);
-        v.to = Math.max(v.to, p.zms[i] + half);
-      }
     }
     v.from = Math.max(v.from, 0);
     v.to = Math.min(v.to, Math.max(p.end, v.from + 2 * bin));
@@ -349,14 +356,6 @@ function contactPos(p, v) {
   return null;
 }
 
-/* Where zone i lies, mm past the taught Start: the line gives it from the contact when the press counts
-   its zones from there (fc); null if that contact is not known */
-function zoneAt(p, i) {
-  if (!p.zmm || !isNum(p.zmm[i])) return null;
-  if (!p.fc) return p.zmm[i];
-  return !p.nc && isNum(p.cmm) ? p.zmm[i] + p.cmm : null;
-}
-
 function niceMax(v) {
   const steps = [50, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000];
   for (const s of steps) if (s >= v) return s;
@@ -375,9 +374,14 @@ function decimals(step) {
   return d;
 }
 
-function judged(p) {
-  return p.verdict !== V.NONE && p.rnz === p.nz;
+/* The method of a point: of its result once it has one, else of its settings; OLD for a line from before */
+function modeOf(p) {
+  if (!isNum(p.mode)) return MODE.OLD;
+  if (p.st === RES.DONE && isNum(p.rmode)) return p.rmode;
+  return p.mode;
 }
+
+const fmtNum = (v) => (Math.round(v * 10) / 10).toString();
 
 /* ---- Figures taken from a curve ---- */
 
@@ -422,7 +426,7 @@ function peakOf(p) {
 function tagOf(p, cur) {
   if (cur) return ["Now", "now"];
   if (p.st === RES.DONE && p.verdict === V.NG) return ["NG", "ng"];
-  if (p.st === RES.DONE && p.verdict === V.MEASURED) return ["No limits", "nolim"];
+  if (p.st === RES.DONE && p.verdict === V.MEASURED) return modeOf(p) === MODE.OLD ? ["No limits", "nolim"] : ["Measured", ""];
   if (p.st === RES.DONE) return ["OK", "ok"];
   if (p.st === RES.FAILED) return ["Failed", "fail"];
   return ["—", ""];
@@ -435,26 +439,21 @@ function sumOf(p) {
   if (tested && !p.nc && isNum(p.cmm)) {
     return [`Contact ${sign(p.cmm, 3)} mm`, Math.abs(p.cmm) <= 0.02 ? "good" : "caution"];
   }
-  if (!judged(p)) return [`${p.nz} zones`, ""];
-  if (p.nc) return ["Not touched", "bad"];
-  if (p.bad) {
-    const z = [];
-    for (let i = 0; i < p.rnz; i++) if (p.bad & (1 << i)) z.push(i + 1);
-    const miss = missedZones(p);
-    const why = !miss.length ? "" : miss.length === z.length ? (p.lim ? " not reached: stopped at the Limit force" : " not reached")
-      : ` (${miss.join(", ")} not reached${p.lim ? ": Limit force" : ""})`;
-    return [`NG zone${z.length > 1 ? "s" : ""} ${z.join(", ")}${why}`, "bad"];
+  const mode = modeOf(p);
+  if (mode === MODE.CLICK) {
+    if (p.st !== RES.DONE) return [`Click: OK below ${fmtNum(p.cmax)} %`, ""];
+    if (p.nc) return ["Not touched", "bad"];
+    if (p.ck) return [`Click ${p.cpct.toFixed(1)} %`, p.verdict === V.OK ? "good" : "bad"];
+    return [p.lim ? "No click: stopped at the Limit force" : `No click within ${p.stroke.toFixed(3)} mm`, "bad"];
   }
-  if (p.verdict === V.OK) return [`${p.rnz} zones OK`, "good"];
-  return [`${p.rnz} zones measured`, ""];
-}
-
-/* Judged zones the press never got to (no force there: NG), 1-based; e.g. it stopped at the Limit force */
-function missedZones(p) {
-  const z = [];
-  if (!judged(p) || p.nc || !p.bad || !p.zgf) return z;
-  for (let i = 0; i < p.rnz; i++) if ((p.bad & (1 << i)) && !isNum(p.zgf[i])) z.push(i + 1);
-  return z;
+  if (mode === MODE.LINEAR) {
+    if (p.st !== RES.DONE) return ["Linear", ""];
+    if (p.nc) return ["Not touched", "bad"];
+    if (p.lim) return ["Stopped at the Limit force", "bad"];
+    return ["Linear: judged by the customer", ""];
+  }
+  if (p.st === RES.DONE && p.nc) return ["Not touched", "bad"];
+  return ["Judged in zones (before 2026-12-08)", ""];
 }
 
 function sign(v, d) {
@@ -480,12 +479,13 @@ function makeChart() {
   card.innerHTML = '<div class="head"><span class="name"></span><span class="tag"></span><span class="sum"></span>' +
     '<span class="info"></span><span class="refbox"><span class="reftime"></span>' +
     '<button class="refset">Set as reference</button><button class="refclr">Clear</button></span></div>' +
-    '<div class="plot"><canvas></canvas><div class="empty"></div><div class="tip"></div></div>';
+    '<div class="body"><div class="plot"><canvas></canvas><div class="empty"></div><div class="tip"></div></div>' +
+    '<div class="side"></div></div>';
   document.getElementById("charts").appendChild(card);
   const q = (s) => card.querySelector(s);
   const c = {
     card, name: q(".name"), tag: q(".tag"), sum: q(".sum"), info: q(".info"), refbox: q(".refbox"),
-    reftime: q(".reftime"), plot: q(".plot"), canvas: q("canvas"), empty: q(".empty"), tip: q(".tip"),
+    reftime: q(".reftime"), plot: q(".plot"), canvas: q("canvas"), empty: q(".empty"), tip: q(".tip"), side: q(".side"),
     point: -1, hover: null, ymax: 100,
   };
   c.canvas.addEventListener("mousemove", (e) => {
@@ -522,7 +522,6 @@ function topOf(i) {
     for (const a of q.press) if (isNum(a)) top = Math.max(top, a);
     if (opts.release) for (const r of q.release) if (isNum(r)) top = Math.max(top, r);
   }
-  for (let z = 0; z < p.nz; z++) top = Math.max(top, p.zmax[z] || 0);
   return top;
 }
 
@@ -662,7 +661,7 @@ function draw(c) {
     x1 = v.to - v.zero;
     if (crop) {
       /* time and mm: only while the probe presses the button, from the contact (0) to where the force has
-         fallen below the Contact force again (zones outside are not shown); no label below 0 */
+         fallen below the Contact force again; no label below 0 */
       if (v.fell) x1 = at(v.last + 1);
       const pad = 0.015 * x1;
       x0 = -pad; x1 += pad;
@@ -672,13 +671,6 @@ function draw(c) {
     const bf = Math.floor(v.from / p.bin), bt = Math.min(p.pos.length - 1, Math.ceil(v.to / p.bin));
     for (let b = Math.max(0, bf); b <= bt; b++) {
       if (isNum(p.pos[b])) { x0 = Math.min(x0, p.pos[b] - c0); x1 = Math.max(x1, p.pos[b] - c0); }
-    }
-    const half = 0.5 * (p.zmm && p.zmm.length ? p.zmm[0] : 0);
-    for (let i = 0; i < p.nz; i++) {
-      const z = zoneAt(p, i);
-      if (z === null) continue;
-      x0 = Math.min(x0, z - c0 - half);
-      x1 = Math.max(x1, z - c0 + half);
     }
     if (!(x1 > x0)) { x0 = -0.1; x1 = 1; }
     const padx = 0.03 * (x1 - x0);
@@ -779,99 +771,43 @@ function draw(c) {
   const ref = opts.ref ? refOf(c.point) : null;
   if (ref) drawCurve(g, ref.pt, geo, { width: 2, alpha: 0.7, dash: [6, 5], color1: css("--ref"), color2: css("--ref") });
 
-  /* zones: Min to Max where Impact passes them, grey before a result, then good or critical */
-  const ok = judged(p);
-  const zoneX = (i) => {
-    if (mode === "pos") { const z = zoneAt(p, i); return z === null ? null : X(z - c0); }
-    return isNum(p.zms[i]) ? X(p.zms[i] - v.zero) : null;
-  };
-  const zw = mode === "pos" ? (p.zmm ? 0.5 * p.zmm[0] : 0) : 0.5 * p.step;
-  const bw = Math.max(5, zw / (x1 - x0) * pw);
-  const boxes = [];
-  for (let i = 0; i < p.nz; i++) {
-    const x = zoneX(i);
-    if (x === null || x < L - bw || x > L + pw + bw) continue;
-    const bad = ok && (p.bad & (1 << i));
-    const set = p.zmax[i] > 0 && opts.zones;
-    boxes.push({ i, x, bad, set });
-    if (!opts.zones) continue; /* Display: no zone boxes (the values still go on with Force at each zone) */
-    g.strokeStyle = css("--grid");
-    g.setLineDash([4, 4]);
-    g.beginPath(); g.moveTo(Math.round(x) + 0.5, T); g.lineTo(Math.round(x) + 0.5, T + ph); g.stroke();
-    g.setLineDash([]);
-    if (!set) continue; /* measured only */
-    const col = !ok ? css("--neutral") : bad ? css("--critical") : css("--good");
-    const y1 = Y(p.zmax[i]), y0 = Y(p.zmin[i] || 0);
-    g.globalAlpha = 0.16;
-    g.fillStyle = col;
-    g.fillRect(x - bw / 2, y1, bw, Math.max(4, y0 - y1));
-    g.globalAlpha = 1;
-    g.strokeStyle = col;
-    g.lineWidth = 2;
-    roundRect(g, x - bw / 2, y1, bw, Math.max(4, y0 - y1), 3);
-    g.stroke();
-    g.lineWidth = 1;
-  }
-
-  /* zones the press never got to have no time: one dashed critical box where it turned back */
-  const miss = mode === "pos" || !opts.zones ? [] : missedZones(p).filter((n) => !boxes.some((z) => z.i === n - 1));
-  let missAt = null;
-  if (miss.length) {
-    let tb = -1;
-    for (let b = 0; b < p.press.length; b++) if (isNum(p.press[b])) tb = b;
-    if (tb >= 0) {
-      const x = X(at(tb));
-      const hi = Math.max(...miss.map((n) => p.zmax[n - 1])), lo = Math.min(...miss.map((n) => p.zmin[n - 1] || 0));
-      const y1 = Y(hi), hgt = Math.max(4, Y(lo) - y1);
-      g.globalAlpha = 0.12;
-      g.fillStyle = css("--critical");
-      g.fillRect(x - bw / 2, y1, bw, hgt);
-      g.globalAlpha = 1;
-      g.strokeStyle = css("--critical");
-      g.lineWidth = 2;
-      g.setLineDash([5, 4]);
-      roundRect(g, x - bw / 2, y1, bw, hgt, 3);
-      g.stroke();
-      g.setLineDash([]);
-      g.lineWidth = 1;
-      let top = 0; /* above the curve too: it turned back near there */
-      for (let b = Math.max(0, tb - 8); b <= tb + 8; b++) {
-        for (const f of [p.press[b], p.release[b]]) if (isNum(f)) top = Math.max(top, f);
-      }
-      missAt = { x, y: Math.min(y1, Y(top)) - 4 };
-    }
-  }
+  const pmode = modeOf(p);
 
   /* the curve */
   drawCurve(g, p, geo, { width: 2, alpha: 1, color1: css("--series-1"), color2: css("--series-2") });
   const xOf = (b) => (mode === "pos" ? (isNum(p.pos[b]) ? X(p.pos[b] - c0) : null) : X(at(b)));
   g.restore();
-  if (missAt) {
-    label(g, `Zone${miss.length > 1 ? "s" : ""} ${miss.join(", ")} not reached`, missAt.x, Math.max(T + 14, missAt.y),
-          css("--critical"));
-  }
 
   /* figures on the curve; first how the press ended when it has the options */
   const info = [];
-  if (p.fc) info.push("From the contact");
-  if (p.sh && isNum(p.tmm)) info.push(`Stopped at ${Math.round(p.stop)} gf, ${p.tmm.toFixed(3)} mm past the contact`);
-  else if (p.stop > 0 && p.st === RES.DONE && !p.nc) info.push(`${Math.round(p.stop)} gf not reached`);
-  if (opts.zonegf && p.zgf) {
-    for (const z of boxes) {
-      const f = p.zgf[z.i];
-      if (!isNum(f)) continue;
-      const y = z.set ? Y(p.zmax[z.i]) - 4 : Y(f) - 8;
-      label(g, f.toFixed(1), z.x, Math.max(T + 14, y), z.bad ? css("--critical") : css("--text-primary"));
+  if (pmode === MODE.CLICK) {
+    info.push(`Click: drop ${fmtNum(p.cdrop)} gf, ends ${fmtNum(p.crise)} gf over B, at most ${p.stroke.toFixed(3)} mm`);
+  } else if (pmode === MODE.LINEAR) {
+    info.push(`${p.stroke.toFixed(3)} mm past the contact`);
+  }
+  /* Click: A and B of the machine (its full-rate force, smoothed), on the curve */
+  if (pmode === MODE.CLICK && p.st === RES.DONE && isNum(p.ca)) {
+    const xAt = (ms, mm) => {
+      if (mode === "pos") return posOk && isNum(mm) ? X(mm - c0) : null;
+      return isNum(ms) ? X(ms - v.zero) : null;
+    };
+    const marks = [[p.cams, p.camm, p.ca, p.ck ? "A" : "Top", "bottom"]];
+    if (p.ck && isNum(p.cb)) marks.push([p.cbms, p.cbmm, p.cb, "B", "top"]);
+    for (const [ms, mm, f, name, base] of marks) {
+      const x = xAt(ms, mm);
+      if (x === null || x < L || x > L + pw) continue;
+      dot(g, x, Y(f), css("--series-1"));
+      label(g, `${name} ${f.toFixed(1)}`, x + 8, base === "bottom" ? Y(f) - 6 : Y(f) + 6, css("--text-primary"), "left", base);
     }
   }
-  if (opts.click) {
+  if (opts.click && pmode !== MODE.CLICK) { /* the page's own estimate, from the binned curve */
     const k = clickOf(p, v);
     if (k) {
       for (const [b, f, name, base] of [[k.b1, k.f1, "F1", "bottom"], [k.b2, k.f2, "F2", "top"]]) {
         const x = xOf(b);
         if (x === null) continue;
         dot(g, x, Y(f), css("--series-1"));
-        /* to the right of the point, clear of the zone values over the boxes */
+        /* to the right of the point */
         label(g, `${name} ${f.toFixed(1)}`, x + 8, base === "bottom" ? Y(f) - 6 : Y(f) + 6, css("--text-primary"), "left", base);
       }
       let t = `Click ${(k.ratio * 100).toFixed(1)} % · F1 ${k.f1.toFixed(1)} · F2 ${k.f2.toFixed(1)} gf`;
@@ -977,21 +913,40 @@ function draw(c) {
   }
 }
 
-function roundRect(g, x, y, w, h, r) {
-  r = Math.min(r, w / 2, h / 2);
-  g.beginPath();
-  g.moveTo(x + r, y);
-  g.arcTo(x + w, y, x + w, y + h, r);
-  g.arcTo(x + w, y + h, x, y + h, r);
-  g.arcTo(x, y + h, x, y, r);
-  g.arcTo(x, y, x + w, y, r);
-  g.closePath();
+/* The box at the right of a Click chart: Max A, Min B, the ratio and the OK limit (user, 2026-12-08); of
+   a Linear chart: the peak and the travel, for the customer */
+function sideUpdate(c, p) {
+  const mode = p ? modeOf(p) : MODE.OLD;
+  c.side.classList.toggle("on", mode !== MODE.OLD);
+  if (mode === MODE.OLD) {
+    c.side.innerHTML = "";
+    return;
+  }
+  const done = p.st === RES.DONE;
+  const val = (x, unit, d) => (done && isNum(x) ? `${x.toFixed(d === undefined ? 1 : d)}<small>${unit}</small>` : "&#8212;");
+  const rows = [];
+  let note;
+  if (mode === MODE.CLICK) {
+    const ok = done && p.ck && p.verdict === V.OK;
+    rows.push(["Max A", val(p.ca, "gf"), ""]);
+    rows.push(["Min B", p.ck ? val(p.cb, "gf") : "&#8212;", ""]);
+    rows.push(["(A &#8722; B) / A", !done ? "&#8212;" : p.ck ? val(p.cpct, "%") : p.nc ? "Not touched" : "No click",
+               done ? (ok ? "good" : "bad") : ""]);
+    note = `OK below ${fmtNum(p.cmax)} %`;
+  } else {
+    rows.push(["Peak", val(p.peak, "gf"), ""]);
+    rows.push(["Travel past the contact", p.nc ? "&#8212;" : val(p.tmm, "mm", 3), ""]);
+    note = "Judged by the customer";
+  }
+  c.side.innerHTML = rows.map(([k, v, cls]) => `<div class="k">${k}</div><div class="v ${cls}">${v}</div>`).join("") +
+    `<div class="note">${note}</div>`;
 }
 
 function headUpdate(c) {
   const p = c.point >= 0 ? src().pt[c.point] : null;
   c.card.classList.toggle("hidden", c.point < 0);
   c.refbox.style.display = opts.ref && p ? "flex" : "none";
+  sideUpdate(c, p);
   if (!p) {
     c.name.textContent = c.point >= 0 ? `${c.point + 1}` : "";
     c.tag.textContent = "—"; c.tag.className = "tag";
@@ -1039,7 +994,6 @@ function layout() {
 function legendShow() {
   const keys = [['<i style="background: var(--series-1)"></i>', "Press"]];
   if (opts.release) keys.push(['<i style="background: var(--series-2)"></i>', "Release"]);
-  if (opts.zones) keys.push(["<b></b>", "Zone limits"]);
   if (opts.strip && opts.xaxis !== "pos") keys.push(['<i style="background: var(--series-3)"></i>', "Position"]);
   if (hv.on ? hv.ticked.size > 0 : opts.hist) {
     keys.push(['<i class="thin" style="background: var(--series-1)"></i>', hv.on ? "Ticked runs" : "Earlier presses"]);
@@ -1294,7 +1248,6 @@ if (query.has("opt")) { /* ?opt=a,b,xmm: these options for this view only (scree
   if (on.includes("xmm")) opts.xaxis = "mm";
   if (on.includes("xpos")) opts.xaxis = "pos";
   if (on.includes("nostrip")) opts.strip = false;
-  if (on.includes("nozones")) opts.zones = false;
 }
 optsShow();
 if (query.has("static")) {

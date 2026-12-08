@@ -21,8 +21,8 @@ static inspect_machine_t s_m;
 
 static const char *const ROLE_KEY[INSPECT_AX_COUNT] = {"x", "a", "i"};
 
-/* What `teach` and `pos` set: X, A, Start (Impact), End (Impact). */
-enum { WHAT_X, WHAT_A, WHAT_START, WHAT_END, WHAT_ALL };
+/* What `teach` and `pos` set: X, A, Start (Impact). */
+enum { WHAT_X, WHAT_A, WHAT_START, WHAT_ALL };
 
 static void usage(void)
 {
@@ -40,16 +40,13 @@ static void usage(void)
            "insp add [name]                   new point at the end, at the current axis positions\n"
            "insp ins <n> [name]               new point before point n\n"
            "insp del <n> | mv <n> <to> | name <n> <text> | on <n> | off <n>\n"
-           "insp teach <n> [x|a|start|end]    current position(s) into point n; default: X, A and Start\n"
-           "                                  (probe just on the button); 'end': the press distance, from Start\n"
-           "                                  to where Impact is now\n"
+           "insp teach <n> [x|a|start]        current position(s) into point n; default: X, A and Start\n"
+           "                                  (probe just on the button)\n"
            "insp pos <n> <x|a|start> <v>      a position of point n in the axis' unit (mm, deg or rev)\n"
-           "insp set <n|all> <key> <value>    press settings: stroke (mm from Start), vpress (mm/s), contact,\n"
-           "                                  limit (gf), dwell (ms), repeat, zones (1, 3 .. %d: half + 1 in, the\n"
-           "                                  rest back at the same positions), stop (gf: the press ends there;\n"
-           "                                  0 = off), fromcontact (1: stroke and zones from the contact; 0: Start)\n"
-           "insp check <n|all> <zone|all> <min> <max>   force range (gf) of a zone: the force there; min 0 =\n"
-           "                                  no lower limit; 0 0 = measure only\n"
+           "insp set <n|all> <key> <value>    press settings: mode (click | linear: takes the customer's travel\n"
+           "                                  and limit), stroke (mm past the contact), vpress (mm/s), contact,\n"
+           "                                  limit (gf), dwell (ms, Linear), repeat, clickmax (%%: OK below),\n"
+           "                                  drop (gf: the click), rise (gf: after B)\n"
            "insp machine                      machine setup\n"
            "insp machine axis <x|a|i> <name>  axis of a role (AX1 ...)\n"
            "insp machine ready                teach Ready (HMI Teaching): Impact safe and X-A load position at once\n"
@@ -59,7 +56,7 @@ static void usage(void)
            "insp machine clamp <on|off>       the clamp solenoid holds the watch too / only fix does (default)\n"
            "insp recipe [1..%d]               show or select the recipe slot\n"
            "insp recipe name <text>\n",
-           INSPECT_ZONES_N_MAX, INSPECT_RECIPE_SLOTS);
+           INSPECT_RECIPE_SLOTS);
 }
 
 static bool parse_num(const char *s, double *out)
@@ -93,8 +90,8 @@ static int parse_role(const char *s)
 
 static int parse_what(const char *s)
 {
-    static const char *const key[] = {"x", "a", "start", "end"};
-    for (int i = 0; i < 4; i++) {
+    static const char *const key[] = {"x", "a", "start"};
+    for (int i = 0; i < 3; i++) {
         if (strcasecmp(s, key[i]) == 0) {
             return i;
         }
@@ -136,31 +133,15 @@ static void print_point(int i)
     double upp;
     const char *unit;
     inspect_axis_scale(INSPECT_AX_IMPACT, &upp, &unit);
-    printf(" | Impact start %.3f %s, press %.3f mm from %s\n", (double)p->pos[INSPECT_AX_IMPACT] / upp, unit,
-           (double)q->stroke_mm, q->from_contact ? "the contact" : "Start");
+    printf(" | Impact start %.3f %s, %s, at most %.3f mm past the contact\n", (double)p->pos[INSPECT_AX_IMPACT] / upp,
+           unit, inspect_mode_text(q->mode), (double)q->stroke_mm);
+    if (q->mode == INSPECT_MODE_CLICK) {
+        printf("     click: OK below %.1f %%, drop %.1f gf, rise after B %.1f gf\n", (double)q->click_max_pct,
+               (double)q->click_drop_gf, (double)q->click_rise_gf);
+    }
     printf("     press %.2f mm/s | contact %.1f, limit %.0f gf | ", (double)q->press_mm_s, (double)q->contact_gf,
            (double)q->limit_gf);
-    if (q->stop_gf > 0.0f) {
-        printf("stop at %.0f gf | ", (double)q->stop_gf);
-    }
     printf("dwell %u ms, x%u\n", q->dwell_ms, q->repeat);
-    printf("     %u zone(s), every %.3f mm, %d in and %d back:", q->n_zones, (double)inspect_zone_step_mm(q),
-           inspect_zones_in(q), q->n_zones - inspect_zones_in(q));
-    for (int k = 0; k < q->n_zones; k++) {
-        const inspect_zone_t *z = &q->zone[k];
-        bool back;
-        const float mm = inspect_zone_mm(q, k, &back);
-        if (k % 5 == 0) {
-            printf("\n      ");
-        }
-        if (inspect_zone_set(z)) {
-            printf("  %d (%.3f %s): %.1f..%.1f", k + 1, (double)mm, back ? "back" : "in", (double)z->min_gf,
-                   (double)z->max_gf);
-        } else {
-            printf("  %d (%.3f %s): -", k + 1, (double)mm, back ? "back" : "in");
-        }
-    }
-    printf(" gf\n");
 }
 
 static int cmd_list(void)
@@ -222,22 +203,25 @@ static int cmd_status(void)
         if (r->status == INSPECT_RES_NONE) {
             continue;
         }
-        printf("  %2d %-15s %-6s contact %+.3f mm from Start, travel to %s %.3f mm, peak %.1f gf, %u press(es)\n",
+        printf("  %2d %-15s %-6s contact %+.3f mm from Start, travel %.3f mm past it, peak %.1f gf, %u press(es)\n",
                i + 1, s_r.pt[i].name, res_text[r->status < 3 ? r->status : 0], (double)r->contact_mm,
-               r->stop_hit ? "the stop force" : "End", (double)r->travel_mm, (double)r->peak_gf, r->presses);
+               (double)r->travel_mm, (double)r->peak_gf, r->presses);
         if (r->verdict == INSPECT_V_NONE) {
             continue;
         }
-        printf("     %s%s, force at each zone (%d in, then back):\n    ", inspect_verdict_text(r->verdict),
-               r->no_contact ? " (button not touched)" : "", (r->n_zones + 1) / 2);
-        for (int k = 0; k < r->n_zones; k++) {
-            if (r->zone_have & (1u << k)) {
-                printf("  %d: %.1f%s", k + 1, (double)r->zone_gf[k], r->zone_bad & (1u << k) ? " NG" : "");
+        if (r->mode == INSPECT_MODE_CLICK) {
+            printf("     %s%s%s, click: ", inspect_verdict_text(r->verdict), r->no_contact ? " (button not touched)" : "",
+                   r->limit_hit ? " (limit force)" : "");
+            if (r->click) {
+                printf("A %.1f gf at %+.3f mm, B %.1f gf at %+.3f mm, %.1f %%\n", (double)r->click_a_gf,
+                       (double)r->click_a_mm, (double)r->click_b_gf, (double)r->click_b_mm, (double)r->click_pct);
             } else {
-                printf("  %d: -%s", k + 1, r->zone_bad & (1u << k) ? " NG" : "");
+                printf("none (top %.1f gf)\n", (double)r->click_a_gf);
             }
+            continue;
         }
-        printf(" gf\n");
+        printf("     Linear: %s%s%s\n", r->verdict == INSPECT_V_MEASURED ? "measured" : inspect_verdict_text(r->verdict),
+               r->no_contact ? " (button not touched)" : "", r->limit_hit ? " (limit force)" : "");
     }
     return 0;
 }
@@ -287,29 +271,15 @@ static int cmd_teach(int i, const char *which)
     }
     inspect_view(&s_v);
     for (int role = 0; role < INSPECT_AX_COUNT; role++) {
-        const bool used = what == WHAT_ALL || what == role || (role == INSPECT_AX_IMPACT && what == WHAT_END);
+        const bool used = what == WHAT_ALL || what == role;
         if (used && (!s_v.ax[role].present || !s_v.ax[role].homed)) {
             printf("Axis %s (%s) is not homed: nothing taught.\n", inspect_axis_role_text(role), s_v.ax[role].name);
             return 1;
         }
     }
-    if (what == WHAT_END) {
-        double upp;
-        const char *unit;
-        inspect_machine_get(&s_m);
-        inspect_axis_scale(INSPECT_AX_IMPACT, &upp, &unit);
-        const double mm = ((double)s_v.ax[INSPECT_AX_IMPACT].pos - s_r.pt[i].pos[INSPECT_AX_IMPACT]) / upp * s_m.impact_dir;
-        if (strcmp(unit, "mm") != 0 || !(mm > 0.0) || mm > (double)INSPECT_STROKE_MM_MAX) {
-            printf("Impact must have Unit mm (Settings > Servo) and stand 0..%.0f mm past Start: nothing taught.\n",
-                   (double)INSPECT_STROKE_MM_MAX);
-            return 1;
-        }
-        s_r.pt[i].press.stroke_mm = (float)mm;
-    } else {
-        for (int role = 0; role < INSPECT_AX_COUNT; role++) {
-            if (what == WHAT_ALL || what == role) {
-                s_r.pt[i].pos[role] = s_v.ax[role].pos;
-            }
+    for (int role = 0; role < INSPECT_AX_COUNT; role++) {
+        if (what == WHAT_ALL || what == role) {
+            s_r.pt[i].pos[role] = s_v.ax[role].pos;
         }
     }
     if (saved(inspect_recipe_put(&s_r))) {
@@ -331,14 +301,16 @@ static bool set_press(inspect_press_t *q, const char *key, double v)
         q->dwell_ms = v < 0 ? 0 : v > INSPECT_DWELL_MS_MAX ? INSPECT_DWELL_MS_MAX : (uint16_t)v;
     } else if (strcmp(key, "stroke") == 0) {
         q->stroke_mm = (float)v;
-    } else if (strcmp(key, "zones") == 0) {
-        inspect_press_set_zones(q, v < 1 ? 1 : v > INSPECT_ZONES_N_MAX ? INSPECT_ZONES_N_MAX : (int)v);
     } else if (strcmp(key, "repeat") == 0) {
         q->repeat = v < 1 ? 1 : v > INSPECT_REPEAT_MAX ? INSPECT_REPEAT_MAX : (uint8_t)v;
-    } else if (strcmp(key, "stop") == 0) {
-        q->stop_gf = v > 0 ? (float)v : 0.0f;
-    } else if (strcmp(key, "fromcontact") == 0) {
-        q->from_contact = v != 0;
+    } else if (strcmp(key, "mode") == 0) {
+        inspect_press_set_mode(q, (int)v);
+    } else if (strcmp(key, "clickmax") == 0) {
+        q->click_max_pct = (float)v;
+    } else if (strcmp(key, "drop") == 0) {
+        q->click_drop_gf = (float)v;
+    } else if (strcmp(key, "rise") == 0) {
+        q->click_rise_gf = (float)v;
     } else {
         return false;
     }
@@ -353,7 +325,18 @@ static int cmd_set(const char *who, const char *key, const char *value)
     if (i < 0) {
         return bad_point(who);
     }
-    if (!parse_num(value, &v)) {
+    if (strcmp(key, "mode") == 0 && !parse_num(value, &v)) { /* mode: a word */
+        v = -1;
+        for (int m = 0; m < INSPECT_MODE_COUNT; m++) {
+            if (strcasecmp(value, inspect_mode_text(m)) == 0) {
+                v = m;
+            }
+        }
+        if (v < 0) {
+            printf("Mode: click or linear.\n");
+            return 1;
+        }
+    } else if (!parse_num(value, &v)) {
         usage();
         return 1;
     }
@@ -369,45 +352,6 @@ static int cmd_set(const char *who, const char *key, const char *value)
     inspect_recipe_get(&s_r); /* values as clamped */
     for (int k = all ? 0 : i; k <= (all ? s_r.n_points - 1 : i); k++) {
         print_point(k);
-    }
-    return 0;
-}
-
-static int cmd_check(char **argv)
-{
-    double k = 0, lo, hi;
-    const bool all = strcmp(argv[2], "all") == 0;
-    const int i = all ? 0 : parse_point(argv[2]);
-    if (i < 0) {
-        return bad_point(argv[2]);
-    }
-    const bool every = strcmp(argv[3], "all") == 0;
-    if ((!every && (!parse_num(argv[3], &k) || k < 1 || k > INSPECT_ZONES_N_MAX || k != floor(k))) ||
-        !parse_num(argv[4], &lo) || !parse_num(argv[5], &hi) || lo < 0 || hi < 0) {
-        usage();
-        return 1;
-    }
-    for (int p = all ? 0 : i; p <= (all ? s_r.n_points - 1 : i); p++) {
-        inspect_press_t *q = &s_r.pt[p].press;
-        if (!every && (int)k > q->n_zones) {
-            printf("Point %d has %u zone(s): nothing set.\n", p + 1, q->n_zones);
-            return 1;
-        }
-        for (int z = every ? 0 : (int)k - 1; z < (every ? q->n_zones : (int)k); z++) {
-            q->zone[z] = (inspect_zone_t){.min_gf = (float)lo, .max_gf = (float)hi};
-        }
-    }
-    if (saved(inspect_recipe_put(&s_r))) {
-        return 1;
-    }
-    inspect_recipe_get(&s_r);
-    inspect_machine_get(&s_m);
-    for (int p = all ? 0 : i; p <= (all ? s_r.n_points - 1 : i); p++) {
-        print_point(p);
-        const char *why = inspect_recipe_check(&s_r, &s_m, p, NULL);
-        if (why) {
-            printf("     A cycle would refuse this point: %s\n", why);
-        }
     }
     return 0;
 }
@@ -621,9 +565,6 @@ static int cmd_insp(int argc, char **argv)
     if (strcmp(op, "set") == 0 && argc == 5) {
         return cmd_set(argv[2], argv[3], argv[4]);
     }
-    if (strcmp(op, "check") == 0 && argc == 6) {
-        return cmd_check(argv);
-    }
 
     /* The rest names a point first. */
     if (argc < 3) {
@@ -652,8 +593,7 @@ static int cmd_insp(int argc, char **argv)
         strncpy(s_r.pt[i].name, argv[3], sizeof(s_r.pt[i].name) - 1);
     } else if ((strcmp(op, "on") == 0 || strcmp(op, "off") == 0) && argc == 3) {
         s_r.pt[i].enabled = op[1] == 'n';
-    } else if (strcmp(op, "pos") == 0 && argc == 5 && parse_what(argv[3]) >= 0 &&
-               parse_what(argv[3]) != WHAT_END) {
+    } else if (strcmp(op, "pos") == 0 && argc == 5 && parse_what(argv[3]) >= 0) {
         double v, upp;
         const char *unit;
         const int what = parse_what(argv[3]);
@@ -682,7 +622,7 @@ esp_err_t inspect_console_register(void)
 {
     static const esp_console_cmd_t cmd = {
         .command = "insp",
-        .help = "Watch button inspection: 'insp' status, 'insp home|start|dry|stop|reset', 'insp list|add|del|teach|set|check', "
+        .help = "Watch button inspection: 'insp' status, 'insp home|start|dry|stop|reset', 'insp list|add|del|teach|set', "
                 "'insp machine', 'insp recipe'; 'insp help' lists everything",
         .func = cmd_insp,
     };

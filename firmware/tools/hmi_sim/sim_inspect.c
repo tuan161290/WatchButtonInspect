@@ -3,6 +3,9 @@
  * A 4-button recipe, a cycle running at point 2 with point 1 measured, and a calibrated load cell,
  * so the Main and Teaching pages show realistic values. The portable inspect_recipe.c and
  * inspect_seq.c (texts) are compiled for real.
+ *
+ * The customer's method (inspect_recipe.h): HOME, BACK and BOTTOM Click, TOP Linear. HOME's click is
+ * (180 - 105) / 180 = 41.7 %, NG below 35 %; SIM_CLICK=ok makes its limit 45 % (OK).
  */
 
 #include <math.h>
@@ -17,14 +20,6 @@ static inspect_machine_t s_m;
 static bool s_init;
 
 static float tactile_gf(double x);
-
-/* The tactile button at zone i of a press: on the way back 25 gf lower (as its curve) */
-static float zone_avg(const inspect_press_t *q, int i)
-{
-    bool back;
-    const float f = tactile_gf(inspect_zone_mm(q, i, &back));
-    return back ? fmaxf(0.0f, f - 25.0f) : f;
-}
 
 static void init(void)
 {
@@ -41,26 +36,16 @@ static void init(void)
     static const char *const names[4] = {"HOME", "BACK", "TOP", "BOTTOM"};
     for (int i = 0; i < 4; i++) {
         inspect_recipe_add(&s_r, -1, names[i], pts[i]);
-        inspect_press_t *q = &s_r.pt[i].press;
-        q->stroke_mm = 0.48f;
-        q->limit_gf = 1800;
-        inspect_press_set_zones(q, i == 2 ? 5 : 9);
-        if (i == 3) {
-            continue; /* the last one: limits not set */
-        }
-        /* A band around the button; on HOME, zone 7 (0.288 mm back) a little too low, so it is NG there */
-        for (int z = 0; z < q->n_zones; z++) {
-            const float f = zone_avg(q, z);
-            q->zone[z].min_gf = fmaxf(0.0f, roundf(f * 0.85f - 5.0f));
-            q->zone[z].max_gf = roundf(f * 1.15f + 10.0f);
-        }
-        if (i == 0) {
-            q->zone[6].max_gf = roundf(zone_avg(q, 6) - 12.0f);
-            q->zone[6].min_gf = q->zone[6].max_gf - 30.0f;
-        }
+        inspect_press_set_mode(&s_r.pt[i].press, i == 2 ? INSPECT_MODE_LINEAR : INSPECT_MODE_CLICK);
     }
     s_r.pt[3].enabled = 0;
+    if (getenv("SIM_CLICK") && strcmp(getenv("SIM_CLICK"), "ok") == 0) { /* HOME's click OK below 45 % */
+        s_r.pt[0].press.click_max_pct = 45.0f;
+    }
 }
+
+/* Where the Click press of the tactile button stops: the force 20 gf (Rise after B) over B */
+#define CLICK_END_MM 0.383
 
 static bool s_held; /* Hold watch (inspect_hold) */
 
@@ -95,20 +80,19 @@ void inspect_view(inspect_view_t *out)
     st->tact_ms = 48300;
     st->fix = true; /* a cycle holds the watch */
     st->clamp = s_m.use_clamp;
-    /* HOME measured: the zone averages of the curve, judged as inspect_seq.c does */
+    /* HOME measured: a Click press of the tactile button, judged as inspect_seq.c does */
     const inspect_press_t *q = &s_r.pt[0].press;
     inspect_result_t *r = &st->res[0];
-    *r = (inspect_result_t){.status = INSPECT_RES_DONE, .presses = 1, .n_zones = q->n_zones, .stroke_mm = q->stroke_mm,
-                            .contact_pos = 12008, .contact_mm = 0.008f, .travel_mm = 0.472f, .peak_gf = 301.2f};
-    for (int z = 0; z < q->n_zones; z++) {
-        r->zone_gf[z] = zone_avg(q, z);
-        r->zone_have |= (uint16_t)(1u << z);
-        const inspect_zone_t *k = &q->zone[z];
-        if (inspect_zone_set(k) && (r->zone_gf[z] > k->max_gf || r->zone_gf[z] < k->min_gf)) {
-            r->zone_bad |= (uint16_t)(1u << z);
-        }
-    }
-    r->verdict = r->zone_bad ? INSPECT_V_NG : INSPECT_V_OK;
+    *r = (inspect_result_t){.status = INSPECT_RES_DONE, .presses = 1, .mode = INSPECT_MODE_CLICK,
+                            .stroke_mm = q->stroke_mm, .contact_pos = 12008, .contact_mm = 0.008f,
+                            .travel_mm = (float)(CLICK_END_MM - 0.008), .click = true};
+    r->click_a_gf = tactile_gf(0.25);
+    r->click_a_mm = 0.25f;
+    r->click_b_gf = tactile_gf(0.31);
+    r->click_b_mm = 0.31f;
+    r->click_pct = 100.0f * (r->click_a_gf - r->click_b_gf) / r->click_a_gf;
+    r->peak_gf = r->click_a_gf;
+    r->verdict = r->click_pct < q->click_max_pct ? INSPECT_V_OK : INSPECT_V_NG;
     st->n_ok = 121;
     st->n_ng = 7;
     if (getenv("SIM_NG")) { /* the cycle ended NG, idle */
@@ -160,8 +144,9 @@ static float tactile_gf(double x)
 }
 
 /* Point 1 measured, point 2 pressed half way (the cycle runs there), point 3 not yet. Against time:
- * from the standby (approach_mm before Start) at press_mm_s to End, then back to the standby, as
- * inspect_seq.c records it. */
+ * from the standby (approach_mm before Start) at press_mm_s to the end of the press, then back to the
+ * standby, as inspect_seq.c records it. Click ends past the click and backs off fast (8 x here);
+ * Linear goes on to its travel and backs off at the press speed after the dwell. */
 bool inspect_curve(int point, inspect_curve_t *out)
 {
     if (point < 0 || point >= INSPECT_MAX_POINTS) {
@@ -170,23 +155,22 @@ bool inspect_curve(int point, inspect_curve_t *out)
     init();
     memset(out, 0, sizeof(*out));
     const inspect_press_t *q = &s_r.pt[point < s_r.n_points ? point : 0].press;
-    const double v = q->press_mm_s / 1000.0, sb = -s_m.approach_mm, end = q->stroke_mm; /* mm/ms, mm */
+    const bool click = q->mode == INSPECT_MODE_CLICK;
+    const double v = q->press_mm_s / 1000.0, sb = -s_m.approach_mm; /* mm/ms, mm */
+    const double end = click ? CLICK_END_MM : q->stroke_mm, vb = click ? 8.0 * v : v;
     const double back_to = sb; /* the release goes back to the standby */
-    const double t_end = (end - sb) / v, t_back = t_end + q->dwell_ms;
-    out->bin_ms = (float)(1.25 * (2.0 * t_end + q->dwell_ms) / INSPECT_CURVE_BINS);
-    out->end_ms = (float)(t_back + (end - back_to) / v);
+    const double t_end = (end - sb) / v, t_back = t_end + (click ? 0.0 : q->dwell_ms);
+    out->end_ms = (float)(t_back + (end - back_to) / vb);
+    out->bin_ms = (float)(1.25 * out->end_ms / INSPECT_CURVE_BINS);
     out->at_end_ms = point == 0 ? (float)t_end : NAN;
     out->back_ms = point == 0 ? (float)t_back : NAN;
     out->seq = 1;
-    for (int i = 0; i < INSPECT_ZONES_MAX; i++) {
-        bool back = false;
-        const double mm = i < q->n_zones ? inspect_zone_mm(q, i, &back) : 0.0;
-        out->zone_ms[i] = i < q->n_zones ? (float)(back ? t_back + (end - mm) / v : (mm - sb) / v) : NAN;
-    }
+    out->click_ms[0] = click && point == 0 ? (float)((0.25 - sb) / v) : NAN;
+    out->click_ms[1] = click && point == 0 ? (float)((0.31 - sb) / v) : NAN;
     for (int b = 0; b < INSPECT_CURVE_BINS; b++) {
         const double t = (b + 0.5) * out->bin_ms;
         const bool back = t >= t_back;
-        const double x = back ? end - (t - t_back) * v : sb + t * v;
+        const double x = back ? end - (t - t_back) * vb : sb + t * v;
         out->press[b] = NAN;
         out->release[b] = NAN;
         if (t > out->end_ms || (point == 1 && (back || x > 0.27)) || point >= 2) {
@@ -464,8 +448,8 @@ bool result_disk_missing(const result_cfg_t *cfg, const result_status_t *st)
     return cfg->save_usb && (st->disk != RESULT_DISK_OK || st->write_error);
 }
 
-/* History: the 128 watches of the counter, 7 of them NG at P1 zone 7 as on the Main page; one about
- * every 51 s up to 11:20:05. SIM_HIST_EMPTY: none since power on. */
+/* History: the 128 watches of the counter, 7 of them NG at P1 (its click 41.7 %, as on the Main page);
+ * one about every 51 s up to 11:20:05. SIM_HIST_EMPTY: none since power on. */
 #define SIM_HIST_N 128
 
 static bool hist_ng(uint32_t seq)
@@ -507,22 +491,28 @@ bool result_hist_get(uint32_t i, result_rec_t *out)
     out->tact_ms = 47800 + seq * 37 % 1800;
     const bool ng = hist_ng(seq);
     out->verdict = ng ? INSPECT_V_NG : INSPECT_V_OK;
-    out->n = (uint8_t)s_r.n_points;
     for (int p = 0; p < s_r.n_points; p++) {
+        if (!s_r.pt[p].enabled) {
+            continue; /* left out of the cycle: not in the record */
+        }
         const inspect_press_t *q = &s_r.pt[p].press;
-        out->pt[p].no = (uint8_t)(p + 1);
-        out->pt[p].n_zones = q->n_zones;
-        out->pt[p].have = (uint16_t)((1u << q->n_zones) - 1);
-        out->pt[p].verdict = INSPECT_V_OK;
-        for (int z = 0; z < q->n_zones; z++) {
-            out->pt[p].gf[z] = zone_avg(q, z) + (float)((int)((seq * 31 + p * 7 + z * 13) % 11) - 5) * 0.6f;
-            out->pt[p].peak_gf = fmaxf(out->pt[p].peak_gf, out->pt[p].gf[z] + 8.0f);
+        result_pt_t *o = &out->pt[out->n++];
+        const float noise = (float)((int)((seq * 31 + p * 7) % 11) - 5) * 0.6f;
+        o->no = (uint8_t)(p + 1);
+        o->mode = q->mode;
+        if (q->mode == INSPECT_MODE_LINEAR) { /* measured, the customer judges */
+            o->peak_gf = 605.0f + 2.0f * noise;
+            o->travel_mm = q->stroke_mm;
+            o->verdict = INSPECT_V_MEASURED;
+            continue;
         }
-        if (ng && p == 0) {
-            out->pt[p].gf[6] = q->zone[6].max_gf + 4.0f;
-            out->pt[p].bad = 1u << 6;
-            out->pt[p].verdict = INSPECT_V_NG;
-        }
+        o->click = true;
+        o->a_gf = 180.0f + noise;
+        o->b_gf = (ng && p == 0 ? 105.0f : 128.0f) - noise;
+        o->pct = 100.0f * (o->a_gf - o->b_gf) / o->a_gf;
+        o->peak_gf = o->a_gf;
+        o->travel_mm = (float)(CLICK_END_MM - 0.008);
+        o->verdict = o->pct < q->click_max_pct ? INSPECT_V_OK : INSPECT_V_NG;
     }
     return true;
 }

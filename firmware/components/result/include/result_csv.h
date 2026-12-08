@@ -1,15 +1,20 @@
 /*
- * One line of the result file per tested watch (user, 2026-12-04):
+ * One line of the result file per tested watch (user, 2026-12-04; the points as below since 2026-12-08):
  *
  *   Date,Time,QR,Model,Result,P1,P2,...,Counter
- *   2026-12-04,14:05:32,R9ABC123,Watch 7,NG,0.4-144.0-129.5-NG,0.6-151.2-160.8-OK,128
+ *   2026-12-08,14:05:32,R9ABC123,Watch 7,OK,180.0-150.0-16.7-OK,605.0-1.000-MEAS,128
+ *   2026-12-08,14:06:10,R9ABC124,Watch 7,NG,305.0-x-x-NG,598.2-1.000-MEAS,129
  *
- * P<n> is a point of the cycle: the force in gf at each of its zones in the order Impact passes them
- * (as many as the point has, up to 9: first the way in, then the way back; three in the example) and
- * its result, joined with '-'. A force below 0 (noise of a free probe) is written 0.0, so '-' is
- * always the separator; a zone that was not measured is "x". Points left out of the cycle have no
- * column. (Until 2026-12-05: the force at three positions; until 12-06 the average over equal parts
- * of the way in; the layout of the file has not been settled with the user yet.)
+ * P<n> is a point of the cycle, its values joined with '-' (user's choice, 2026-12-08: one column per
+ * point, as before):
+ *   - Click: A (the top of the click, gf), B (its bottom, gf), (A - B) / A in % and the result, OK or
+ *     NG. Without a click B and the percent are "x" (A is then the highest force past the contact).
+ *   - Linear: the highest force (gf), the travel past the contact (mm) and MEAS (measured, the customer
+ *     judges); NG if the button was not touched or the limit force was reached.
+ * A button that was not touched has "x" for every value. A value below 0 (noise of a free probe) is
+ * written 0, so '-' is always the separator. Points left out of the cycle have no column. Result is OK,
+ * NG, or MEAS when every point is Linear. (Until 2026-12-08 a point held the force at each of its zones;
+ * before 2026-12-06 at three positions.)
  *
  * Portable C, no ESP-IDF: also built on the PC by firmware/test.
  */
@@ -27,17 +32,20 @@ extern "C" {
 #endif
 
 #define RESULT_QR_LEN   128  /*!< With the end zero */
-#define RESULT_LINE_MAX 2048 /*!< Enough for the longest line: 16 points of 10 zones and a QR full of quotes */
+#define RESULT_LINE_MAX 2048 /*!< Enough for the longest line: 16 points and a QR full of quotes */
 
 typedef struct {
     uint8_t no;          /*!< Number in the recipe, from 1 */
-    uint8_t verdict;
-    uint8_t n_zones;
-    bool no_contact;     /*!< The contact force was not reached by End */
-    uint16_t have;       /*!< Bit per zone */
-    uint16_t bad;        /*!< Bit per zone: out of its range */
+    uint8_t verdict;     /*!< inspect_verdict_t */
+    uint8_t mode;        /*!< inspect_mode_t */
+    bool no_contact;     /*!< The contact force was not reached */
+    bool click;          /*!< Click: the click was found */
+    bool limit_hit;      /*!< The limit force was reached */
+    float a_gf;          /*!< Click: A, the top of the click (without a click the highest force past the contact) */
+    float b_gf;          /*!< Click: B, its bottom */
+    float pct;           /*!< Click: (A - B) / A x 100 */
     float peak_gf;       /*!< Highest force of the press */
-    float gf[INSPECT_ZONES_MAX]; /*!< Average force of each zone */
+    float travel_mm;     /*!< Contact to where the press ended */
 } result_pt_t;
 
 typedef struct {

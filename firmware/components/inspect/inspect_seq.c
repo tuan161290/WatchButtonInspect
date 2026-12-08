@@ -104,12 +104,11 @@ static int32_t standby_pos(const inspect_seq_t *s, const inspect_point_t *p)
     return ((int64_t)sb - s->m.safe_impact) * s->m.impact_dir < 0 ? s->m.safe_impact : sb;
 }
 
-/* Where the press move is sent: stroke_mm past Start; from_contact 2 x stroke_mm, and it is stopped
- * stroke_mm past the contact (press_short). */
+/* Where the press move is sent: 2 x stroke_mm past Start; it is stopped stroke_mm past the contact
+ * (press_short). */
 static int32_t end_pos(const inspect_seq_t *s, const inspect_point_t *p)
 {
-    const float mm = p->press.from_contact ? 2.0f * p->press.stroke_mm : p->press.stroke_mm;
-    return forward(s, p->pos[AX_I], mm_to_units(s, mm));
+    return forward(s, p->pos[AX_I], mm_to_units(s, 2.0f * p->press.stroke_mm));
 }
 
 /* `pos` lies deeper than `ref` (further towards the button). */
@@ -127,9 +126,8 @@ static void curve_clear(inspect_curve_t *c)
         c->release[i] = NAN;
         c->pos[i] = NAN;
     }
-    for (int i = 0; i < INSPECT_ZONES_MAX; i++) {
-        c->zone_ms[i] = NAN;
-    }
+    c->click_ms[0] = NAN;
+    c->click_ms[1] = NAN;
     c->bin_ms = 0.0f;
     c->end_ms = 0.0f;
     c->at_end_ms = NAN;
@@ -155,25 +153,9 @@ static float curve_ms(const inspect_seq_t *s, uint32_t t_us)
     return (float)(int32_t)(t_us - s->curve_t0) / 1000.0f;
 }
 
-/* When Impact will pass each zone (s->zn_pos), from the measuring speed: in from `from` at t_from ms to
- * `end`, the dwell, and back. */
-static void curve_zones_expect(inspect_seq_t *s, const inspect_point_t *p, int32_t from, float t_from, int32_t end)
-{
-    inspect_curve_t *c = &s->curve[s->st.point];
-    const inspect_press_t *q = &p->press;
-    const float t_end = t_from + press_ms(p, gap_mm(s, from, end));
-    for (int i = 0; i < q->n_zones && i < INSPECT_ZONES_N_MAX; i++) {
-        bool back = false;
-        (void)inspect_zone_mm(q, i, &back);
-        const int32_t z = s->zn_pos[i];
-        c->zone_ms[i] = back ? t_end + (float)q->dwell_ms + press_ms(p, gap_mm(s, end, z)) : t_from + press_ms(p, gap_mm(s, from, z));
-    }
-}
-
 /* Start the curve of the current point as its press starts from the standby (time 0), after
  * press_begin. The bins cover the press - in to End, the dwell, back to the standby - with a quarter to
- * spare. The end of the release and the zones are expected from the measuring speed until they are
- * seen (from_contact: the zones once the button is touched). */
+ * spare. The end of the release is expected from the measuring speed until it is seen. */
 static void curve_begin(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p)
 {
     inspect_curve_t *c = &s->curve[s->st.point];
@@ -187,26 +169,6 @@ static void curve_begin(inspect_seq_t *s, const inspect_in_t *in, const inspect_
     const float t_end = press_ms(p, gap_mm(s, sb, end));
     c->bin_ms = 1.25f * (2.0f * t_end + (float)q->dwell_ms) / (float)INSPECT_CURVE_BINS;
     c->end_ms = 2.0f * t_end + (float)q->dwell_ms;
-    if (s->zn_ready) {
-        curve_zones_expect(s, p, sb, 0.0f, end);
-    }
-}
-
-/* The release starts at `turn` at t_turn ms: the zones on the way back are expected from there, and a
- * zone the press did not come to (zn_off) is never passed. */
-static void curve_zones_turn(inspect_seq_t *s, const inspect_point_t *p, int32_t turn, float t_turn)
-{
-    inspect_curve_t *c = &s->curve[s->st.point];
-    const inspect_press_t *q = &p->press;
-    for (int i = 0; i < q->n_zones && i < INSPECT_ZONES_N_MAX; i++) {
-        bool back = false;
-        (void)inspect_zone_mm(q, i, &back);
-        if (!s->zn_ready || (s->zn_off & (1u << i))) {
-            c->zone_ms[i] = NAN;
-        } else if (back) {
-            c->zone_ms[i] = t_turn + press_ms(p, gap_mm(s, turn, s->zn_pos[i]));
-        }
-    }
 }
 
 /* A load-cell sample taken at t_us into its bin: the average of the samples there. A bin Impact
@@ -242,86 +204,21 @@ static void curve_put(inspect_seq_t *s, uint32_t t_us, float gf, int32_t pos, bo
     c->seq++;
 }
 
-/* ---- Zones: the average force around each position, on its way ---- */
-
-/* The zones of point p counted from `base` (Start, or the contact). */
-static void zones_place(inspect_seq_t *s, const inspect_point_t *p, int32_t base)
-{
-    const inspect_press_t *q = &p->press;
-    for (int i = 0; i < q->n_zones && i < INSPECT_ZONES_N_MAX; i++) {
-        s->zn_pos[i] = forward(s, base, mm_to_units(s, inspect_zone_mm(q, i, NULL)));
-    }
-    s->zn_ready = true;
-}
-
-/* How close a sample must be to a zone to count; where the zones lie, unless they are counted from the
- * contact (then zones_place once the button is touched). */
-static void zones_begin(inspect_seq_t *s, const inspect_point_t *p)
-{
-    const inspect_press_t *q = &p->press;
-    memset(s->zn_sum, 0, sizeof(s->zn_sum));
-    memset(s->zn_n, 0, sizeof(s->zn_n));
-    memset(s->zn_tsum, 0, sizeof(s->zn_tsum));
-    s->zn_off = 0;
-    s->zn_ready = false;
-    if (!q->from_contact) {
-        zones_place(s, p, p->pos[AX_I]);
-    }
-    const float quarter = 0.25f * inspect_zone_step_mm(q);
-    s->zn_win = mm_to_units(s, INSPECT_ZONE_WIN_MM < quarter ? INSPECT_ZONE_WIN_MM : quarter);
-}
-
-/* The press ended short of its target at `turn`: the zones deeper than that were not come to. Samples
- * near one of them (within its window, on the near side) do not measure it. */
-static void zones_cut(inspect_seq_t *s, const inspect_point_t *p, int32_t turn)
-{
-    const inspect_press_t *q = &p->press;
-    for (int i = 0; i < q->n_zones && i < INSPECT_ZONES_N_MAX && s->zn_ready; i++) {
-        if (deeper(s, s->zn_pos[i], turn)) {
-            s->zn_off |= (uint16_t)(1u << i);
-            s->zn_sum[i] = 0;
-            s->zn_n[i] = 0;
-            s->zn_tsum[i] = 0;
-        }
-    }
-}
-
 typedef enum { WAY_IN, WAY_END, WAY_BACK } way_t; /* pressing, at End (dwell), releasing */
 
-/* Force `gf` at Impact position `pos`, taken at t_us: into each zone of that way it is near, and when
- * it was into the curve's time of the zone. Standing at End adds nothing. */
-static void zone_add(inspect_seq_t *s, int32_t pos, float gf, uint32_t t_us, way_t way)
-{
-    const inspect_press_t *q = &cur_point(s)->press;
-    const int m = inspect_zones_in(q);
-    const int n = q->n_zones < INSPECT_ZONES_N_MAX ? q->n_zones : INSPECT_ZONES_N_MAX;
-    if (way == WAY_END || !s->zn_ready) {
-        return;
-    }
-    for (int i = way == WAY_BACK ? m : 0; i < (way == WAY_BACK ? n : m); i++) {
-        if (!(s->zn_off & (1u << i)) && dist(pos, s->zn_pos[i]) <= s->zn_win) {
-            s->zn_sum[i] += gf;
-            s->zn_n[i]++;
-            s->zn_tsum[i] += curve_ms(s, t_us);
-            s->curve[s->st.point].zone_ms[i] = (float)(s->zn_tsum[i] / s->zn_n[i]);
-        }
-    }
-}
+/* ---- The samples of the press: into the curve, and into the trace if there is one ---- */
 
-/* ---- The samples of the press: into the zones, and into the trace if there is one ---- */
-
-static void press_begin(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p)
+static void press_begin(inspect_seq_t *s, const inspect_in_t *in)
 {
     s->trace_n = 0;
     s->trace_full = false;
     s->trace_on = s->trace != NULL && s->trace_cap > 0;
     s->tr_t = in->t_us; /* the samples of this step are from before the move */
     s->tr_pos = in->ax[AX_I].pos;
-    zones_begin(s, p);
 }
 
 /* Samples since the last step, each at the Impact position of its time: linear between the
- * positions of the last step and of this one; into the zones and the curve. A load cell without a
+ * positions of the last step and of this one; into the curve. A load cell without a
  * sample stream gives the filtered force of the step instead. The trace takes the way in and the
  * dwell. */
 static void press_feed(inspect_seq_t *s, const inspect_in_t *in, way_t way)
@@ -331,7 +228,6 @@ static void press_feed(inspect_seq_t *s, const inspect_in_t *in, way_t way)
     }
     const int32_t pos = in->ax[AX_I].pos;
     if (in->force_ok && in->samples == NULL) {
-        zone_add(s, pos, in->force_gf, in->t_us, way);
         curve_put(s, in->t_us, in->force_gf, pos, way == WAY_BACK);
     }
     const double span = (double)(int32_t)(in->t_us - s->tr_t);
@@ -339,7 +235,6 @@ static void press_feed(inspect_seq_t *s, const inspect_in_t *in, way_t way)
         double f = span > 0 ? (double)(int32_t)(in->samples[i].t_us - s->tr_t) / span : 1.0;
         f = f < 0 ? 0 : f > 1 ? 1 : f;
         const int32_t sp = (int32_t)lround(s->tr_pos + ((double)pos - s->tr_pos) * f);
-        zone_add(s, sp, in->samples[i].gf, in->samples[i].t_us, way);
         curve_put(s, in->samples[i].t_us, in->samples[i].gf, sp, way == WAY_BACK);
         if (!s->trace_on || way == WAY_BACK) {
             continue;
@@ -351,9 +246,79 @@ static void press_feed(inspect_seq_t *s, const inspect_in_t *in, way_t way)
         inspect_trace_pt_t *t = &s->trace[s->trace_n++];
         t->pos = sp;
         t->gf = in->samples[i].gf;
+        t->ms = curve_ms(s, in->samples[i].t_us);
     }
     s->tr_t = in->t_us;
     s->tr_pos = pos;
+}
+
+/* ---- Click: the top A, the click, the bottom B, the force rising again ---- */
+
+enum { CK_RISE, CK_FALL, CK_DONE };
+
+static void click_reset(inspect_seq_t *s)
+{
+    s->ck_phase = CK_RISE;
+    s->ck_a = 0.0f;
+    s->ck_b = 0.0f;
+    s->ck_a_pos = 0;
+    s->ck_b_pos = 0;
+    s->ck_a_ms = NAN;
+    s->ck_b_ms = NAN;
+}
+
+/* The next force of the way in past the contact, at Impact position `pos`, `ms` on the curve. */
+static void click_put(inspect_seq_t *s, const inspect_press_t *q, float gf, int32_t pos, float ms)
+{
+    switch (s->ck_phase) {
+    case CK_RISE:
+        if (isnan(s->ck_a_ms) || gf > s->ck_a) {
+            s->ck_a = gf;
+            s->ck_a_pos = pos;
+            s->ck_a_ms = ms;
+        } else if (gf <= s->ck_a - q->click_drop_gf) {
+            s->ck_phase = CK_FALL; /* the click */
+            s->ck_b = gf;
+            s->ck_b_pos = pos;
+            s->ck_b_ms = ms;
+        }
+        break;
+    case CK_FALL:
+        if (gf < s->ck_b) {
+            s->ck_b = gf;
+            s->ck_b_pos = pos;
+            s->ck_b_ms = ms;
+        } else if (gf >= s->ck_b + q->click_rise_gf) {
+            s->ck_phase = CK_DONE; /* risen again: the button bottoms out, B is found */
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* mm past the taught Start of point p, + = deeper */
+static float past_start_mm(const inspect_seq_t *s, const inspect_point_t *p, int32_t pos)
+{
+    return (float)((double)((int64_t)pos - p->pos[AX_I]) * s->m.impact_dir / s->sc.impact_units_per_mm);
+}
+
+/* The result of a Click press: OK with a click whose ratio is below click_max_pct */
+static void judge_click(inspect_seq_t *s, const inspect_point_t *p, inspect_result_t *res)
+{
+    const inspect_press_t *q = &p->press;
+    const bool top = s->contact && !isnan(s->ck_a_ms);
+    res->click = top && s->ck_phase != CK_RISE;
+    res->click_a_gf = top ? s->ck_a : NAN;
+    res->click_a_mm = top ? past_start_mm(s, p, s->ck_a_pos) : NAN;
+    res->click_b_gf = res->click ? s->ck_b : NAN;
+    res->click_b_mm = res->click ? past_start_mm(s, p, s->ck_b_pos) : NAN;
+    res->click_pct = res->click && s->ck_a > 0.0f ? 100.0f * (s->ck_a - s->ck_b) / s->ck_a : NAN;
+    inspect_curve_t *c = &s->curve[s->st.point];
+    c->click_ms[0] = top ? s->ck_a_ms : NAN;
+    c->click_ms[1] = res->click ? s->ck_b_ms : NAN;
+    c->seq++;
+    res->verdict = res->click && res->click_pct < q->click_max_pct ? INSPECT_V_OK : INSPECT_V_NG;
 }
 
 static void judge(inspect_seq_t *s, const inspect_point_t *p, inspect_result_t *res)
@@ -361,31 +326,17 @@ static void judge(inspect_seq_t *s, const inspect_point_t *p, inspect_result_t *
     if (res->verdict == INSPECT_V_NG) {
         return; /* an earlier press of this point: keep what was wrong */
     }
-    const int n = p->press.n_zones < INSPECT_ZONES_N_MAX ? p->press.n_zones : INSPECT_ZONES_N_MAX;
-    uint16_t have = 0, bad = 0;
-    bool all_set = true;
-    memset(res->zone_gf, 0, sizeof(res->zone_gf));
-    for (int i = 0; i < n; i++) {
-        if (s->zn_n[i] > 0) {
-            res->zone_gf[i] = (float)(s->zn_sum[i] / s->zn_n[i]);
-            have |= (uint16_t)(1u << i);
-        }
-        const inspect_zone_t *z = &p->press.zone[i];
-        if (!inspect_zone_set(z)) {
-            all_set = false;
-            continue;
-        }
-        const float gf = res->zone_gf[i];
-        if (!(have & (1u << i)) || !(gf <= z->max_gf) || (z->min_gf > 0.0f && !(gf >= z->min_gf))) {
-            bad |= (uint16_t)(1u << i);
-        }
-    }
-    res->n_zones = (uint8_t)n;
+    res->mode = p->press.mode;
     res->stroke_mm = p->press.stroke_mm;
-    res->zone_have = have;
-    res->zone_bad = bad;
     res->no_contact = !s->contact;
-    res->verdict = bad || !s->contact ? INSPECT_V_NG : all_set ? INSPECT_V_OK : INSPECT_V_MEASURED;
+    if (p->press.mode == INSPECT_MODE_CLICK) {
+        judge_click(s, p, res);
+    } else {
+        res->verdict = INSPECT_V_MEASURED; /* Linear: the customer judges */
+    }
+    if (!s->contact) {
+        res->verdict = INSPECT_V_NG;
+    }
 }
 
 /* Smooth the trace (Savitzky-Golay, quadratic, centred: no lag, a rounded peak keeps its height),
@@ -434,6 +385,26 @@ static void trace_analyze(inspect_seq_t *s, const inspect_point_t *p, inspect_re
         cpos = (int32_t)lround(t[contact - 1].pos + ((double)t[contact].pos - t[contact - 1].pos) * f);
     }
     const double upm = s->sc.impact_units_per_mm;
+    if (p->press.mode == INSPECT_MODE_CLICK) {
+        /* A and B again, on the smoothed force from the contact on; if it finds no click where the filtered
+           force saw one, the live values stay */
+        const uint8_t ph = s->ck_phase;
+        const float a = s->ck_a, b = s->ck_b, ams = s->ck_a_ms, bms = s->ck_b_ms;
+        const int32_t apos = s->ck_a_pos, bpos = s->ck_b_pos;
+        click_reset(s);
+        for (int i = contact; i < n && s->ck_phase != CK_DONE; i++) {
+            click_put(s, &p->press, t[i].sm, t[i].pos, t[i].ms);
+        }
+        if (s->ck_phase == CK_RISE && ph != CK_RISE) {
+            s->ck_phase = ph;
+            s->ck_a = a;
+            s->ck_b = b;
+            s->ck_a_ms = ams;
+            s->ck_b_ms = bms;
+            s->ck_a_pos = apos;
+            s->ck_b_pos = bpos;
+        }
+    }
     s->contact = true;
     s->contact_pos = cpos;
     s->peak_gf = peak;
@@ -505,13 +476,19 @@ static void finish(inspect_seq_t *s, bool done)
         return;
     }
     if (done && s->st.run == INSPECT_RUN_CYCLE) {
-        uint8_t v = INSPECT_V_OK;
+        /* NG if a point is; else OK if a (Click) point is; else Measured (Linear points only: the customer
+           judges them) */
+        bool ng = false, ok = false, measured = false;
         for (int i = 0; i < s->r.n_points; i++) {
             const inspect_result_t *res = &s->st.res[i];
-            if (res->status == INSPECT_RES_DONE && (res->verdict == INSPECT_V_NG || v == INSPECT_V_OK)) {
-                v = res->verdict;
+            if (res->status != INSPECT_RES_DONE) {
+                continue;
             }
+            ng = ng || res->verdict == INSPECT_V_NG;
+            ok = ok || res->verdict == INSPECT_V_OK;
+            measured = measured || res->verdict == INSPECT_V_MEASURED;
         }
+        const uint8_t v = ng ? INSPECT_V_NG : ok ? INSPECT_V_OK : measured ? INSPECT_V_MEASURED : INSPECT_V_OK;
         s->st.verdict = v;
         if (s->rq.point < 0) {
             s->st.n_ok += v == INSPECT_V_OK;
@@ -682,7 +659,7 @@ static void advance(inspect_seq_t *s)
 }
 
 /* limit_gf reached while pressing (a Test or a cycle): Impact halts, then RELEASE backs off to standby
- * once Impact stands; the zones it came to are judged when the release ends, and the point is NG. */
+ * once Impact stands; the point is NG. */
 static void test_limit(inspect_seq_t *s, const inspect_in_t *in)
 {
     const inspect_point_t *p = cur_point(s);
@@ -1026,17 +1003,13 @@ static void st_tare(inspect_seq_t *s, const inspect_in_t *in)
     }
 }
 
-/* The press ends before the target of its move: at the stop force; from_contact also stroke_mm past the
- * contact, or stroke_mm past Start with nothing touched. */
-static bool press_short(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p, inspect_result_t *res)
+/* The press ends before the target of its move: Click past the click; also stroke_mm past the contact,
+ * or stroke_mm past Start with nothing touched. */
+static bool press_short(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p)
 {
     const inspect_press_t *q = &p->press;
-    if (s->contact && q->stop_gf > 0.0f && in->force_gf >= q->stop_gf) {
-        res->stop_hit = true;
+    if (q->mode == INSPECT_MODE_CLICK && s->ck_phase == CK_DONE) {
         return true;
-    }
-    if (!q->from_contact) {
-        return false;
     }
     const int32_t lim = forward(s, s->contact ? s->contact_pos : p->pos[AX_I], mm_to_units(s, q->stroke_mm));
     return !deeper(s, lim, in->ax[AX_I].pos);
@@ -1044,7 +1017,7 @@ static bool press_short(inspect_seq_t *s, const inspect_in_t *in, const inspect_
 
 /* Standby to End at measuring speed, in one move. The contact is where the force first reaches
  * contact_gf on the way; the limit force is watched by force_watch(). The move is stopped short of its
- * target by the options of the press (press_short): where Impact then stands is the End of this press. */
+ * target (press_short): where Impact then stands is the End of this press. */
 static void st_press(inspect_seq_t *s, const inspect_in_t *in)
 {
     const inspect_point_t *p = cur_point(s);
@@ -1057,9 +1030,9 @@ static void st_press(inspect_seq_t *s, const inspect_in_t *in)
         s->entered = true;
         s->contact = false;
         s->press_halt = false;
-        res->stop_hit = false;
         s->peak_gf = in->force_gf;
-        press_begin(s, in, p);
+        click_reset(s);
+        press_begin(s, in);
         curve_begin(s, in, p);
         if (!mv_send(s, in, AX_I, end_pos(s, p), mm_s_to_units(s, q->press_mm_s))) {
             return;
@@ -1076,26 +1049,23 @@ static void st_press(inspect_seq_t *s, const inspect_in_t *in)
         res->contact_pos = s->contact_pos;
         res->contact_mm =
             (float)((double)((int64_t)s->contact_pos - p->pos[AX_I]) * s->m.impact_dir / s->sc.impact_units_per_mm);
-        if (q->from_contact) {
-            zones_place(s, p, s->contact_pos);
-            curve_zones_expect(s, p, s->contact_pos, curve_ms(s, in->t_us),
-                               forward(s, s->contact_pos, mm_to_units(s, q->stroke_mm)));
-        }
     }
-    if (!s->press_halt && press_short(s, in, p, res)) {
+    if (q->mode == INSPECT_MODE_CLICK && s->contact && !s->press_halt) {
+        click_put(s, q, in->force_gf, in->ax[AX_I].pos, curve_ms(s, in->t_us));
+    }
+    if (!s->press_halt && press_short(s, in, p)) {
         (void)s->port.stop(s->port.ctx, AX_I);
         s->mv[AX_I].active = false;
         s->press_halt = true;
         s->t_halt = s->now;
     }
-    if (s->press_halt) { /* the samples go on into the zones until Impact stands */
+    if (s->press_halt) { /* the samples go on into the curve until Impact stands */
         if (since(s, s->t_halt) < CMD_LATENCY_MS || in->ax[AX_I].busy) {
             if (since(s, s->t_halt) > STOP_TIMEOUT_MS) {
                 fail(s, in, INSPECT_ERR_TIMEOUT, AX_I);
             }
             return;
         }
-        zones_cut(s, p, in->ax[AX_I].pos);
     } else if (mv_poll(s, in, AX_I) != MV_DONE) {
         return;
     }
@@ -1117,13 +1087,14 @@ static void st_dwell(inspect_seq_t *s, const inspect_in_t *in)
     if (isnan(c->at_end_ms)) {
         c->at_end_ms = curve_ms(s, in->t_us);
     }
-    if (since(s, s->t_state) >= cur_point(s)->press.dwell_ms) {
+    const inspect_press_t *q = &cur_point(s)->press;
+    if (since(s, s->t_state) >= (q->mode == INSPECT_MODE_CLICK ? 0u : q->dwell_ms)) { /* Click: no dwell */
         go(s, INSPECT_ST_RELEASE); /* it sends the release, then analyses the trace */
     }
 }
 
-/* End back to standby at measuring speed, the zones of the way back on the way; then the point is
- * judged. The next press of the point starts there. */
+/* End back to standby (Click fast, Linear at measuring speed); then the point is judged. The next press
+ * of the point starts there. */
 static void st_release(inspect_seq_t *s, const inspect_in_t *in)
 {
     const inspect_point_t *p = cur_point(s);
@@ -1140,16 +1111,18 @@ static void st_release(inspect_seq_t *s, const inspect_in_t *in)
                 return;
             }
             s->halt_first = false;
-            zones_cut(s, p, in->ax[AX_I].pos);
         }
         s->entered = true;
-        if (!mv_send(s, in, AX_I, standby_pos(s, p), mm_s_to_units(s, p->press.press_mm_s))) {
+        /* Click backs off fast, at the speed between the points (user, 2026-12-08) */
+        const bool fast = p->press.mode == INSPECT_MODE_CLICK;
+        const uint32_t vel = fast ? s->sc.ax[AX_I].vel : mm_s_to_units(s, p->press.press_mm_s);
+        if (!mv_send(s, in, AX_I, standby_pos(s, p), vel)) {
             return;
         }
         inspect_curve_t *c = &s->curve[s->st.point];
         c->back_ms = curve_ms(s, in->t_us);
-        c->end_ms = c->back_ms + press_ms(p, gap_mm(s, in->ax[AX_I].pos, standby_pos(s, p)));
-        curve_zones_turn(s, p, in->ax[AX_I].pos, c->back_ms);
+        c->end_ms = c->back_ms + (fast ? (float)(1000.0 * (double)dist(in->ax[AX_I].pos, standby_pos(s, p)) / (vel ? vel : 1))
+                                       : press_ms(p, gap_mm(s, in->ax[AX_I].pos, standby_pos(s, p))));
         c->seq++;
         if (s->trace_on) { /* not yet analysed (a press that reached the limit analysed it there) */
             trace_analyze(s, p, &s->st.res[s->st.point]); /* after the move: the axis starts meanwhile */

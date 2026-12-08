@@ -27,47 +27,37 @@ void inspect_press_defaults(inspect_press_t *p)
     memset(p, 0, sizeof(*p));
     p->press_mm_s = 0.5f;
     p->contact_gf = 5.0f;
-    p->limit_gf = 500.0f;
-    p->stroke_mm = 0.5f;
+    p->stroke_mm = INSPECT_CLICK_STROKE_MM;
+    p->limit_gf = INSPECT_CLICK_LIMIT_GF;
     p->dwell_ms = 0;
     p->repeat = 1;
-    p->n_zones = INSPECT_ZONES_N_MAX; /* limits not set */
+    p->mode = INSPECT_MODE_CLICK;
+    p->click_max_pct = INSPECT_CLICK_MAX_PCT;
+    p->click_drop_gf = INSPECT_CLICK_DROP_GF;
+    p->click_rise_gf = INSPECT_CLICK_RISE_GF;
 }
 
-bool inspect_zone_set(const inspect_zone_t *z)
+void inspect_press_set_mode(inspect_press_t *q, int mode)
 {
-    return z->max_gf > 0.0f;
-}
-
-int inspect_zones_in(const inspect_press_t *q)
-{
-    const int n = q->n_zones < 1 ? 1 : q->n_zones;
-    return (n + 1) / 2;
-}
-
-float inspect_zone_step_mm(const inspect_press_t *q)
-{
-    return q->stroke_mm / (float)inspect_zones_in(q);
-}
-
-float inspect_zone_mm(const inspect_press_t *q, int i, bool *back)
-{
-    const int m = inspect_zones_in(q);
-    const bool b = i >= m;
-    if (back) {
-        *back = b;
+    if (mode < 0 || mode >= INSPECT_MODE_COUNT || mode == q->mode) {
+        return;
     }
-    /* in: 1..m steps from Start; back: m-1 down to 1 */
-    return inspect_zone_step_mm(q) * (float)(b ? 2 * m - 1 - i : i + 1);
+    q->mode = (uint8_t)mode;
+    if (mode == INSPECT_MODE_CLICK) {
+        q->stroke_mm = INSPECT_CLICK_STROKE_MM;
+        q->limit_gf = INSPECT_CLICK_LIMIT_GF;
+        q->click_max_pct = INSPECT_CLICK_MAX_PCT;
+        q->click_drop_gf = INSPECT_CLICK_DROP_GF;
+        q->click_rise_gf = INSPECT_CLICK_RISE_GF;
+    } else if (mode == INSPECT_MODE_LINEAR) {
+        q->stroke_mm = INSPECT_LINEAR_STROKE_MM;
+        q->limit_gf = INSPECT_CLICK_LIMIT_GF;
+    }
 }
 
-void inspect_press_set_zones(inspect_press_t *q, int n)
+const char *inspect_mode_text(int mode)
 {
-    n = n < 1 ? 1 : n > INSPECT_ZONES_N_MAX ? INSPECT_ZONES_N_MAX : n;
-    q->n_zones = (uint8_t)(n % 2 ? n : n + 1); /* N_MAX is odd: n + 1 stays within it */
-    for (int i = q->n_zones; i < INSPECT_ZONES_N_MAX; i++) {
-        q->zone[i] = (inspect_zone_t){0};
-    }
+    return mode == INSPECT_MODE_LINEAR ? "Linear" : "Click";
 }
 
 void inspect_machine_defaults(inspect_machine_t *m)
@@ -119,7 +109,6 @@ int inspect_recipe_add(inspect_recipe_t *r, int at, const char *name, const int3
     }
     if (r->n_points > 0) {
         p.press = r->pt[at > 0 ? at - 1 : 0].press;
-        memset(p.press.zone, 0, sizeof(p.press.zone));
     } else {
         inspect_press_defaults(&p.press);
     }
@@ -165,15 +154,10 @@ static void press_sanitize(inspect_press_t *p)
     }
     p->repeat = p->repeat < 1 ? 1 : p->repeat > INSPECT_REPEAT_MAX ? INSPECT_REPEAT_MAX : p->repeat;
     p->stroke_mm = clampf(p->stroke_mm, 0.0f, INSPECT_STROKE_MM_MAX);
-    inspect_press_set_zones(p, p->n_zones);
-    for (int i = 0; i < p->n_zones; i++) {
-        inspect_zone_t *z = &p->zone[i];
-        z->min_gf = clampf(z->min_gf, 0.0f, INSPECT_FORCE_GF_MAX);
-        z->max_gf = clampf(z->max_gf, 0.0f, INSPECT_FORCE_GF_MAX);
-    }
-    p->stop_gf = clampf(p->stop_gf, 0.0f, INSPECT_FORCE_GF_MAX);
-    p->from_contact = p->from_contact ? 1 : 0;
-    memset(p->reserved, 0, sizeof(p->reserved));
+    p->mode = p->mode < INSPECT_MODE_COUNT ? p->mode : INSPECT_MODE_CLICK;
+    p->click_max_pct = clampf(p->click_max_pct, 0.0f, 100.0f);
+    p->click_drop_gf = clampf(p->click_drop_gf, 0.0f, INSPECT_FORCE_GF_MAX);
+    p->click_rise_gf = clampf(p->click_rise_gf, 0.0f, INSPECT_FORCE_GF_MAX);
 }
 
 void inspect_recipe_sanitize(inspect_recipe_t *r)
@@ -225,7 +209,7 @@ static const char *point_check(const inspect_point_t *p, const inspect_machine_t
         return "Start is behind Ready: check Ready or I+ / I-";
     }
     if (!(q->stroke_mm >= 0.01f)) {
-        return "Press distance must be above 0";
+        return "The travel past the contact must be above 0";
     }
     if (!(q->contact_gf > 0.0f)) {
         return "Contact force must be above 0";
@@ -233,25 +217,15 @@ static const char *point_check(const inspect_point_t *p, const inspect_machine_t
     if (!(q->limit_gf > q->contact_gf)) {
         return "Limit force must be above the contact force";
     }
-    if (q->stop_gf > 0.0f && !(q->stop_gf > q->contact_gf)) {
-        return "Stop force must be above the contact force (or 0: off)";
-    }
-    if (q->stop_gf > 0.0f && !(q->stop_gf < q->limit_gf)) {
-        return "Stop force must be below the limit force";
-    }
-    if (q->n_zones < 1 || q->n_zones > INSPECT_ZONES_N_MAX || q->n_zones % 2 == 0) {
-        return "The number of zones must be 1, 3, 5, 7 or 9";
-    }
-    if (inspect_zone_step_mm(q) < INSPECT_ZONE_MM_MIN - 1e-6f) {
-        return "Zones closer than 0.01 mm: fewer zones or a longer press";
-    }
-    for (int i = 0; i < q->n_zones; i++) {
-        const inspect_zone_t *z = &q->zone[i];
-        if (z->min_gf > 0.0f && !(z->max_gf > z->min_gf)) {
-            return "Max force must be above Min";
+    if (q->mode == INSPECT_MODE_CLICK) {
+        if (!(q->click_max_pct > 0.0f)) {
+            return "Click OK below must be above 0 %";
         }
-        if (inspect_zone_set(z) && !(q->limit_gf > z->max_gf)) {
-            return "Limit force must be above every Max force";
+        if (!(q->click_drop_gf >= 1.0f)) {
+            return "Click drop must be 1 gf or more";
+        }
+        if (!(q->click_rise_gf >= 1.0f)) {
+            return "Rise after B must be 1 gf or more";
         }
     }
     return NULL;

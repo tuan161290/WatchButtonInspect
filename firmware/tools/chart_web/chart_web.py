@@ -42,20 +42,24 @@ RELOAD_RUNS = 300  # at the start, the earlier presses come from at most this ma
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 RES_DONE, RES_FAILED = 1, 2  # inspect_result_t status (chartlink "st")
 V_OK, V_NG = 1, 2  # inspect verdict
-RUN_RESULT = {"OK": "OK", "NG": "NG", "NOLIM": "NOLIMIT", "FAIL": "FAILED", "PART": "STOPPED"}
+RUN_RESULT = {"OK": "OK", "NG": "NG", "NOLIM": "NOLIMIT", "MEAS": "MEASURED", "FAIL": "FAILED", "PART": "STOPPED"}
+MODE_CLICK, MODE_LINEAR = 0, 1  # inspect_mode_t (chartlink 3 "rmode": of the result); none before 2026-12-08 (zones)
 
 
 def run_result(o, pts):
-    """Result of a run from its points: FAIL, NG, PART (stopped before every point was done), OK or NOLIM"""
+    """Result of a run from its points: FAIL, NG, PART (stopped before every point was done), OK, NOLIM or MEAS
+    (Linear points are measured only: the others give the result; a run of Linear points only is MEAS; NOLIM:
+    a run from before 2026-12-08 with zones without limits)"""
     if any(p["st"] == RES_FAILED for p in pts):
         return "FAIL"
     if any(p["st"] == RES_DONE and p["verdict"] == V_NG for p in pts):
         return "NG"
     if any(p["st"] != RES_DONE for p in pts) or (not o.get("test") and len(pts) < len(o.get("on") or [])):
         return "PART"
-    if pts and all(p["verdict"] == V_OK for p in pts):
+    judged = [p for p in pts if p.get("rmode") != MODE_LINEAR]
+    if judged and all(p["verdict"] == V_OK for p in judged):
         return "OK"
-    return "NOLIM"
+    return "MEAS" if pts and not judged else "NOLIM"
 
 
 def run_summary(o):
@@ -69,7 +73,7 @@ def run_summary(o):
             vals = [v for v in (p.get("press") or []) + (p.get("release") or []) if isinstance(v, (int, float))]
             peak = max(vals) if vals else None
         pts.append({"i": p.get("i"), "name": p.get("name"), "st": p.get("st", 0), "verdict": p.get("verdict", 0),
-                    "peak": peak, "nc": p.get("nc", 0)})
+                    "peak": peak, "nc": p.get("nc", 0), "rmode": p.get("rmode")})
     return {"start": o.get("start"), "end": o.get("end"), "model": o.get("model"), "test": o.get("test", 0),
             "res": run_result(o, pts), "pts": pts}
 
@@ -171,21 +175,26 @@ class Store:
         return out
 
     def csv(self, day):
-        """A day for Excel: one row per run, for each point its result, peak, contact and the force of
-        each zone (the same commas and decimal points as the result file of the machine)"""
+        """A day for Excel: one row per run, for each point its result, peak, contact and travel past it,
+        and of a Click point A, B, (A - B) / A and where A and B were; runs from before 2026-12-08 the force
+        of each zone instead (the same commas and decimal points as the result file of the machine)"""
         rows = self.rows(day)
         runs = [json.loads(self.get(day, r["k"]) or "{}") for r in rows]
-        cols = {}  # point -> [name, zones]
+        cols = {}  # point -> [name, zones (runs from before 2026-12-08), Click that day]
         for o in runs:
             for p in o.get("pts") or []:
-                c = cols.setdefault(p["i"], [p.get("name") or "P%d" % (p["i"] + 1), 0])
+                c = cols.setdefault(p["i"], [p.get("name") or "P%d" % (p["i"] + 1), 0, False])
                 c[1] = max(c[1], p.get("nz") or 0)
+                c[2] = c[2] or p.get("rmode") == MODE_CLICK
         num = lambda v, d=1: ("%.*f" % (d, v)) if isinstance(v, (int, float)) else ""
         text = lambda s: '"%s"' % s.replace('"', '""') if any(ch in s for ch in ',"\r\n') else s
         head = ["Date", "Time", "Model", "Test", "Result"]
         for i in sorted(cols):
-            name, nz = cols[i]
-            head += [name, name + " peak gf", name + " contact mm"] + ["%s Z%d gf" % (name, z + 1) for z in range(nz)]
+            name, nz, ck = cols[i]
+            head += [name, name + " peak gf", name + " contact mm", name + " travel mm"]
+            head += ["%s Z%d gf" % (name, z + 1) for z in range(nz)]
+            if ck:  # the click: A, B, the ratio, where A and B were (mm past Start)
+                head += [name + s for s in (" A gf", " B gf", " click %", " A mm", " B mm")]
         out = [",".join(text(h) for h in head)]
         for o, r in zip(runs, rows):
             date, _, tm = (o.get("start") or "").partition(" ")
@@ -194,17 +203,25 @@ class Store:
             for i in sorted(cols):
                 nz = cols[i][1]
                 p = by.get(i)
+                ck = cols[i][2]
                 if not p:
-                    line += [""] * (3 + nz)
+                    line += [""] * (4 + nz + (5 if ck else 0))
                     continue
                 res = ("FAILED" if p.get("st") == RES_FAILED else
                        {V_OK: "OK", V_NG: "NG"}.get(p.get("verdict"), "NOLIMIT") if p.get("st") == RES_DONE else "")
                 if p.get("st") == RES_DONE and p.get("nc"):
                     res = "NOT TOUCHED"
+                elif res == "NOLIMIT" and p.get("rmode") == MODE_LINEAR:
+                    res = "MEASURED"
                 zgf = p.get("zgf") or []
                 line += [res, num(next(s["peak"] for s in r["pts"] if s["i"] == i)),
-                         "" if p.get("nc") else num(p.get("cmm"), 3)]
+                         "" if p.get("nc") else num(p.get("cmm"), 3), "" if p.get("nc") else num(p.get("tmm"), 3)]
                 line += [num(zgf[z]) if z < len(zgf) else "" for z in range(nz)]
+                if ck:
+                    clk = p.get("rmode") == MODE_CLICK
+                    line += [num(p.get("ca")) if clk else "", num(p.get("cb")) if clk else "",
+                             num(p.get("cpct")) if clk else "", num(p.get("camm"), 3) if clk else "",
+                             num(p.get("cbmm"), 3) if clk else ""]
             out.append(",".join(line))
         return "\ufeff" + "\r\n".join(out) + "\r\n"
 

@@ -125,9 +125,6 @@ size_t chartlink_pt_line(char *buf, size_t n, int i, const inspect_recipe_t *r, 
     const inspect_point_t *p = &r->pt[i];
     const inspect_press_t *q = &p->press;
     const inspect_result_t *res = &st->res[i];
-    const int nz = q->n_zones > INSPECT_ZONES_N_MAX ? INSPECT_ZONES_N_MAX : q->n_zones;
-    /* Time between two zones on the same way, ms (the Main page draws the boxes half as wide) */
-    const float step_ms = q->press_mm_s > 0.0f ? inspect_zone_step_mm(q) / q->press_mm_s * 1000.0f : 0.0f;
 
     put(&o, "{\"t\":\"pt\",\"i\":%d,\"name\":", i);
     str(&o, p->name, sizeof(p->name));
@@ -135,37 +132,44 @@ size_t chartlink_pt_line(char *buf, size_t n, int i, const inspect_recipe_t *r, 
     /* settings */
     put(&o, ",\"contact\":");
     num(&o, q->contact_gf);
-    put(&o, ",\"dwell\":%u,\"step\":", (unsigned)q->dwell_ms);
-    num(&o, step_ms);
-    put(&o, ",\"nz\":%d,\"zin\":%d", nz, inspect_zones_in(q));
-    /* options: stop force (0: off), zones and End from the contact (1) or from Start (0) */
-    put(&o, ",\"stop\":");
-    num(&o, q->stop_gf);
-    put(&o, ",\"fc\":%d", q->from_contact ? 1 : 0);
-    float lo[INSPECT_ZONES_MAX] = {0}, hi[INSPECT_ZONES_MAX] = {0}, at[INSPECT_ZONES_MAX] = {0};
-    float gf[INSPECT_ZONES_MAX] = {0};
-    for (int z = 0; z < nz; z++) {
-        lo[z] = q->zone[z].min_gf;
-        hi[z] = q->zone[z].max_gf; /* 0: not set, measured only (inspect_zone_set) */
-        at[z] = inspect_zone_mm(q, z, NULL);
-        /* the force measured there, of the press the result is of */
-        gf[z] = res->n_zones == q->n_zones && (res->zone_have & (1u << z)) ? res->zone_gf[z] : NAN;
-    }
-    num_list(&o, "zmin", lo, nz);
-    num_list(&o, "zmax", hi, nz);
-    num_list_d(&o, "zmm", at, nz, true); /* where the zones lie, mm past the taught Start (fc: the contact) */
-    num_list(&o, "zgf", gf, nz);
+    put(&o, ",\"dwell\":%u,\"limit\":", (unsigned)q->dwell_ms);
+    num(&o, q->limit_gf);
+    /* method (inspect_mode_t: 0 Click, 1 Linear), the most past the contact and the click settings */
+    put(&o, ",\"mode\":%u,\"stroke\":", (unsigned)q->mode);
+    num_d(&o, q->stroke_mm, true);
+    put(&o, ",\"cmax\":");
+    num(&o, q->click_max_pct);
+    put(&o, ",\"cdrop\":");
+    num(&o, q->click_drop_gf);
+    put(&o, ",\"crise\":");
+    num(&o, q->click_rise_gf);
     /* result */
-    put(&o, ",\"st\":%u,\"verdict\":%u,\"rnz\":%u,\"bad\":%u,\"nc\":%d,\"lim\":%d,\"cmm\":", (unsigned)res->status,
-        (unsigned)res->verdict, (unsigned)res->n_zones, (unsigned)res->zone_bad, res->no_contact ? 1 : 0,
-        res->limit_hit ? 1 : 0);
+    put(&o, ",\"st\":%u,\"verdict\":%u,\"nc\":%d,\"lim\":%d,\"cmm\":", (unsigned)res->status,
+        (unsigned)res->verdict, res->no_contact ? 1 : 0, res->limit_hit ? 1 : 0);
     num_d(&o, res->contact_mm, true);
     put(&o, ",\"lmm\":");
     num_d(&o, res->limit_mm, true);
-    put(&o, ",\"sh\":%d,\"tmm\":", res->stop_hit ? 1 : 0); /* ended at the stop force; travel past the contact */
+    put(&o, ",\"tmm\":"); /* travel past the contact */
     num_d(&o, res->travel_mm, true);
     put(&o, ",\"peak\":");
     num(&o, res->peak_gf);
+    /* the click of the result (rmode: the method it was measured with): found, A and B (gf, mm past the taught
+       Start, ms on the curve), the ratio in % */
+    const bool ck = res->mode == INSPECT_MODE_CLICK && res->verdict != INSPECT_V_NONE;
+    put(&o, ",\"rmode\":%u,\"ck\":%d,\"ca\":", (unsigned)res->mode, ck && res->click ? 1 : 0);
+    num(&o, ck ? res->click_a_gf : NAN);
+    put(&o, ",\"cb\":");
+    num(&o, ck ? res->click_b_gf : NAN);
+    put(&o, ",\"cpct\":");
+    num(&o, ck ? res->click_pct : NAN);
+    put(&o, ",\"camm\":");
+    num_d(&o, ck ? res->click_a_mm : NAN, true);
+    put(&o, ",\"cbmm\":");
+    num_d(&o, ck ? res->click_b_mm : NAN, true);
+    put(&o, ",\"cams\":");
+    num(&o, c->click_ms[0]);
+    put(&o, ",\"cbms\":");
+    num(&o, c->click_ms[1]);
     /* curve */
     put(&o, ",\"bin\":%.4f,\"end\":", (double)(isnan(c->bin_ms) ? 0.0f : c->bin_ms));
     num(&o, c->end_ms);
@@ -173,7 +177,6 @@ size_t chartlink_pt_line(char *buf, size_t n, int i, const inspect_recipe_t *r, 
     num(&o, c->at_end_ms);
     put(&o, ",\"back\":");
     num(&o, c->back_ms);
-    num_list(&o, "zms", c->zone_ms, nz);
     num_list(&o, "press", c->press, INSPECT_CURVE_BINS);
     num_list(&o, "release", c->release, INSPECT_CURVE_BINS);
     num_list_d(&o, "pos", c->pos, INSPECT_CURVE_BINS, true);

@@ -10,7 +10,7 @@
  * v3 layout (Home, canvas mockup "v3", user 2026-12-07/08), top to bottom:
  *   - header: the recipe (watch model) combo, the counters OK, NG and the yield;
  *   - InfoBar: the state as Windows shows status. After a cycle the verdict, large (OK green, NG red,
- *     with the points out of range); while running a progress ring with the point and the step; a
+ *     with the NG points and why); while running a progress ring with the point and the step; a
  *     caution (not homed, STOP on, ...) amber; ready white. Its second line the tact time (user,
  *     2026-12-06: counts while a cycle runs, then stays at the last cycle over all points that ended,
  *     inspect_status_t.tact_ms) or the step; the third what the last button did, the scanned QR
@@ -26,12 +26,12 @@
  * cycle, and a short tap on one shows the next three. Dry run and Unload are left out for now (console
  * 'insp dry', 'insp goto load').
  *
- * Zones (user, 2026-12-05; a hill since 12-06): the press is judged at N positions from the taught
- * Start, on the way in and back (inspect_recipe.h). Each chart draws the press over time, so the curve
- * rises to End and falls again as Impact backs off; a box per zone, at the time Impact passes it,
- * shows its allowed range (grey before the result, then green or red) and the zones out of range are
- * named under it; a long press opens the details: the curve large, a line at each zone (no numbers on
- * the curve since 2026-12-07), and the force of every zone with its range.
+ * Click and Linear (user, 2026-12-08, the customer's method; inspect_recipe.h; until then the force
+ * was judged in zones): a Click point shows a dot at A (the top) and B (the bottom of the click) with
+ * their force, and under the chart (A - B) / A, green below the point's limit, red otherwise; a long
+ * press opens the details: the curve large with A and B, and Max A, Min B and the percent. A Linear
+ * point is measured, not judged: "Measured" and its peak; its details give the peak, the travel past
+ * the contact and the contact.
  *
  * Bypass sensor (user, 2026-12-06: the watches do not always reach the sensor yet): a button next to
  * Start that skips the watch sensor check. One tap lights it (amber) and it stays lit, also after a
@@ -79,12 +79,10 @@ typedef struct {
     int8_t look;          /* card_look() drawn: 0 plain, 1 pressed now, 2 NG; -1 none yet */
     lv_obj_t *name, *tag, *chart, *empty, *ymax;
     lv_obj_t *x0, *x1, *x2;            /* under the plot: the time at the left, the middle, the right */
-    lv_obj_t *gate[INSPECT_ZONES_MAX]; /* allowed range of each zone, at its position */
-    lv_obj_t *sum;                     /* small chart: the zones out of range, or OK */
+    lv_obj_t *mark[2], *mark_label[2]; /* Click: a dot at A (the top) and B (the bottom of the click) */
+    lv_obj_t *sum;                     /* small chart: the click ratio, the peak, or why NG */
     lv_obj_t *test_btn, *set_btn;      /* Test this point; Set Start to the contact of a test */
     lv_obj_t *set_label;               /* "Set Start -0.246": the shift it makes */
-    /* Large chart (details) only: a line at each zone */
-    lv_obj_t *zline[INSPECT_ZONES_MAX];
     bool big;
     lv_chart_series_t *press, *release;
     int point;      /* recipe index shown, -1: none */
@@ -122,13 +120,15 @@ static EXT_RAM_BSS_ATTR struct {
     lv_timer_t *poll;
 } s_m;
 
-/* Details of one point (long press on its chart): the curve large, with a line at each zone, and the
- * force of every zone. */
+/* Details of one point (long press on its chart): the curve large, and three values under it (Click:
+ * Max A, Min B, (A - B) / A; Linear: peak, travel, contact). */
+#define DT_CELLS 3
+
 static EXT_RAM_BSS_ATTR struct {
     lv_obj_t *ov; /* NULL: closed */
     int point;
     chart_t ch;
-    lv_obj_t *cell[INSPECT_ZONES_MAX], *val[INSPECT_ZONES_MAX], *lim[INSPECT_ZONES_MAX];
+    lv_obj_t *cell[DT_CELLS], *head[DT_CELLS], *val[DT_CELLS], *lim[DT_CELLS];
     lv_obj_t *note;
 } s_dt;
 
@@ -499,15 +499,11 @@ static void test_cb(lv_event_t *e)
         return;
     }
     const inspect_press_t *q = &s_r.pt[p].press;
-    char stop[40] = "";
-    if (q->stop_gf > 0.0f) {
-        snprintf(stop, sizeof(stop), " or until %.0f gf", (double)q->stop_gf);
-    }
     snprintf(t, sizeof(t),
-             "X and A go to the point and the watch is held. Impact presses %.3f mm past %s%s at %.2f mm/s, and "
-             "stops at %.0f gf at most; then the watch is released. Keep hands out of the machine.",
-             (double)q->stroke_mm, q->from_contact ? "the contact" : "Start", stop, (double)q->press_mm_s,
-             (double)q->limit_gf);
+             "X and A go to the point and the watch is held. Impact presses %s %.3f mm past the contact at "
+             "%.2f mm/s, and stops at %.0f gf at most; then the watch is released. Keep hands out of the machine.",
+             q->mode == INSPECT_MODE_CLICK ? "through the click, at most" : "on", (double)q->stroke_mm,
+             (double)q->press_mm_s, (double)q->limit_gf);
     hmi_confirm(title, t, "Test", false, test_go_cb, (void *)(intptr_t)p);
 }
 
@@ -586,8 +582,7 @@ static lv_obj_t *corner_label(lv_obj_t *parent, lv_align_t align)
 
 /* The chart of a point, growing to fill its card: force against time from the start of the press,
  * through End to the end of the release (a hill); the scale in the corners: top-left the force range,
- * along the bottom the time. A box per zone shows its allowed range. The large chart also gets a line
- * at each zone. */
+ * along the bottom the time. A Click point gets a dot at A and B. */
 static void chart_body(lv_obj_t *card, chart_t *c, bool big)
 {
     lv_obj_t *area = hmi_box(card, -1, 0);
@@ -609,24 +604,22 @@ static void chart_body(lv_obj_t *card, chart_t *c, bool big)
     lv_obj_set_clickable(c->chart, false);
     lv_chart_set_type(c->chart, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(c->chart, INSPECT_CURVE_BINS);
-    lv_chart_set_div_line_count(c->chart, 5, 0); /* the zone boxes mark the time */
+    lv_chart_set_div_line_count(c->chart, 5, 0); /* force lines only: the labels give the time */
     c->release = lv_chart_add_series(c->chart, HMI_C(HMI_RING), LV_CHART_AXIS_PRIMARY_Y);
     c->press = lv_chart_add_series(c->chart, HMI_C(HMI_ACCENT), LV_CHART_AXIS_PRIMARY_Y);
     lv_chart_set_all_values(c->chart, c->release, LV_CHART_POINT_NONE);
     lv_chart_set_all_values(c->chart, c->press, LV_CHART_POINT_NONE);
-    if (big) {
-        for (int i = 0; i < INSPECT_ZONES_MAX; i++) {
-            c->zline[i] = hmi_box(area, -1, 0);
-            lv_obj_set_style_bg_color(c->zline[i], lv_color_black(), 0);
-            lv_obj_set_style_bg_opa(c->zline[i], LV_OPA_20, 0);
-            lv_obj_set_hidden(c->zline[i], true);
-        }
-    }
-    for (int i = 0; i < INSPECT_ZONES_MAX; i++) {
-        c->gate[i] = hmi_box(area, -1, 0);
-        lv_obj_set_style_bg_opa(c->gate[i], LV_OPA_20, 0);
-        lv_obj_set_style_border_width(c->gate[i], 1, 0);
-        lv_obj_set_hidden(c->gate[i], true);
+    for (int i = 0; i < 2; i++) {
+        const int32_t d = big ? 11 : 9;
+        c->mark[i] = hmi_box(area, -1, 0);
+        lv_obj_set_size(c->mark[i], d, d);
+        lv_obj_set_style_radius(c->mark[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(c->mark[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(c->mark[i], lv_color_white(), 0);
+        lv_obj_set_style_border_width(c->mark[i], 2, 0);
+        lv_obj_set_hidden(c->mark[i], true);
+        c->mark_label[i] = hmi_label(area, "", big ? HMI_FS_CAPTION : 13, HMI_SEMIBOLD, HMI_TEXT);
+        lv_obj_set_hidden(c->mark_label[i], true);
     }
     c->ymax = corner_label(area, LV_ALIGN_TOP_LEFT);
     c->x0 = corner_label(area, LV_ALIGN_BOTTOM_LEFT);
@@ -832,8 +825,8 @@ static int32_t plot_x(const plot_t *p, float ms)
 }
 
 /* What a chart shows of the curve (user, 2026-12-07): from VIEW_PAD_MS before the force first reached
- * the point's Contact force on the way in to VIEW_PAD_MS after it last fell below it on the way back,
- * and every zone; time 0 at that first reach. Before the force reaches it nothing is shown; a press that
+ * the point's Contact force on the way in to VIEW_PAD_MS after it last fell below it on the way back;
+ * time 0 at that first reach. Before the force reaches it nothing is shown; a press that
  * never reached it is shown whole, from its start. While the press runs the end is expected (as long
  * back from End as in, after the dwell); it is set once the force has fallen below Contact force. */
 #define VIEW_PAD_MS 100.0f
@@ -874,19 +867,9 @@ static bool view_of(const inspect_press_t *q, view_t *v)
     if (backing && data > last) {
         v->to = (float)(last + 1) * bin + VIEW_PAD_MS; /* fallen below it: samples after the last above */
     } else {
-        const int mid = inspect_zones_in(q) - 1; /* the zone at End */
-        float at_end = !isnan(c->at_end_ms) ? c->at_end_ms : mid >= 0 ? c->zone_ms[mid] : NAN;
-        at_end = isnan(at_end) ? c->end_ms : at_end;
+        const float at_end = isnan(c->at_end_ms) ? c->end_ms : c->at_end_ms;
         const float back = backing ? c->back_ms : at_end + (float)q->dwell_ms;
         v->to = back + fmaxf(at_end - contact, 0.0f) + VIEW_PAD_MS;
-    }
-    /* every zone with its box */
-    const float half = q->press_mm_s > 0.0f ? 0.5f * inspect_zone_step_mm(q) / q->press_mm_s * 1000.0f : 0.0f;
-    for (int i = 0; i < q->n_zones && i < INSPECT_ZONES_MAX; i++) {
-        if (!isnan(c->zone_ms[i])) {
-            v->from = fminf(v->from, c->zone_ms[i] - half);
-            v->to = fmaxf(v->to, c->zone_ms[i] + half);
-        }
     }
     v->from = fmaxf(v->from, 0.0f);
     v->to = fminf(v->to, fmaxf(c->end_ms, v->from + 2.0f * bin));
@@ -906,61 +889,55 @@ static int32_t plot_y(const plot_t *p, float gf)
     return (int32_t)lroundf((p->ymax - gf) / (1.05f * p->ymax) * (float)p->h);
 }
 
-/* The result of the point, judged with the zones it has now (a result from before the number of
- * zones changed is left out) */
+/* The result of the point, judged with the method it has now (a result from before the method changed
+ * is left out) */
 static bool judged_now(const inspect_press_t *q, const inspect_result_t *r)
 {
-    return r->verdict != INSPECT_V_NONE && r->n_zones == q->n_zones;
+    return r->verdict != INSPECT_V_NONE && r->mode == q->mode;
 }
 
-/* The allowed range of each zone: a box at the time Impact passes it, from Min to Max (from 0 without a
- * Min), grey before a result, then green in range and red out of it. The large chart also gets a line
- * at each zone. */
-static void zones_draw(chart_t *c, const inspect_press_t *q, const inspect_result_t *r, bool any, float ymax,
-                       float t0_ms, float span_ms)
+static void marks_hide(chart_t *c)
 {
-    lv_obj_update_layout(c->chart);
-    const plot_t p = {lv_obj_get_width(c->chart), lv_obj_get_height(c->chart) - CHART_PAD_B, t0_ms, span_ms, ymax};
-    const bool on = any && span_ms > 0.0f && p.w > 0 && p.h > 0;
-    const bool judged = judged_now(q, r);
-    /* boxes half as wide as the time between two zones */
-    const float step_ms = q->press_mm_s > 0.0f ? inspect_zone_step_mm(q) / q->press_mm_s * 1000.0f : 0.0f;
-    int32_t bw = on ? (int32_t)lroundf(0.5f * step_ms / span_ms * (float)p.w) : 0;
-    bw = bw < 5 ? 5 : bw;
-    for (int i = 0; i < INSPECT_ZONES_MAX; i++) {
-        const bool zone = on && i < q->n_zones && !isnan(s_curve.zone_ms[i]) && s_curve.zone_ms[i] >= t0_ms &&
-                          s_curve.zone_ms[i] <= t0_ms + span_ms;
-        const bool bad = judged && (r->zone_bad & (1u << i));
-        const inspect_zone_t *z = zone ? &q->zone[i] : NULL; /* i < n_zones <= INSPECT_ZONES_N_MAX */
-        const int32_t x = zone ? plot_x(&p, s_curve.zone_ms[i]) : 0;
-        const bool gate = zone && inspect_zone_set(z);
-        lv_obj_set_hidden(c->gate[i], !gate);
-        if (gate) {
-            const int32_t y1 = plot_y(&p, z->max_gf), y0 = plot_y(&p, z->min_gf);
-            const uint32_t color = !judged ? HMI_TEXT_2 : bad ? HMI_CRITICAL : HMI_SUCCESS;
-            lv_obj_set_pos(c->gate[i], x - bw / 2, y1);
-            lv_obj_set_size(c->gate[i], bw, y0 - y1 < 4 ? 4 : y0 - y1);
-            lv_obj_set_style_bg_color(c->gate[i], HMI_C(color), 0);
-            lv_obj_set_style_border_color(c->gate[i], HMI_C(color), 0);
-        }
-        if (!c->big) {
-            continue;
-        }
-        lv_obj_set_hidden(c->zline[i], !zone);
-        if (zone) {
-            lv_obj_set_pos(c->zline[i], x, 0);
-            lv_obj_set_size(c->zline[i], 1, p.h);
-        }
+    for (int i = 0; i < 2; i++) {
+        lv_obj_set_hidden(c->mark[i], true);
+        lv_obj_set_hidden(c->mark_label[i], true);
     }
 }
 
-static void zones_hide(chart_t *c)
+/* Click (user, 2026-12-08): a dot at A, the top of the click, and at B, its bottom, with the force;
+ * green for OK, red for NG, grey before the result. Without a click only the top is shown. */
+static void marks_draw(chart_t *c, const inspect_press_t *q, const inspect_result_t *r, const plot_t *p, bool on)
 {
-    for (int i = 0; i < INSPECT_ZONES_MAX; i++) {
-        lv_obj_set_hidden(c->gate[i], true);
-        if (c->big) {
-            lv_obj_set_hidden(c->zline[i], true);
+    const bool judged = judged_now(q, r);
+    const bool click = on && q->mode == INSPECT_MODE_CLICK;
+    const uint32_t color = !judged ? HMI_TEXT_2 : r->verdict == INSPECT_V_OK ? HMI_SUCCESS : HMI_CRITICAL;
+    for (int i = 0; i < 2; i++) {
+        const float ms = s_curve.click_ms[i];
+        const float gf = i ? r->click_b_gf : r->click_a_gf;
+        const bool show = click && judged && !isnan(ms) && !isnan(gf) && ms >= p->t0_ms && ms <= p->t0_ms + p->span_ms;
+        lv_obj_set_hidden(c->mark[i], !show);
+        lv_obj_set_hidden(c->mark_label[i], !show);
+        if (!show) {
+            continue;
         }
+        const int32_t x = plot_x(p, ms), y = plot_y(p, gf), d = lv_obj_get_width(c->mark[i]);
+        lv_obj_set_pos(c->mark[i], x - d / 2, y - d / 2);
+        lv_obj_set_style_bg_color(c->mark[i], HMI_C(color), 0);
+        char t[24];
+        if (!r->click) {
+            snprintf(t, sizeof(t), c->big ? "Top %.1f gf" : "Top %.0f", (double)gf);
+        } else {
+            snprintf(t, sizeof(t), c->big ? "%c %.1f gf" : "%c %.0f", i ? 'B' : 'A', (double)gf);
+        }
+        hmi_set_text(c->mark_label[i], t);
+        lv_obj_set_style_text_color(c->mark_label[i], HMI_C(color), 0);
+        lv_obj_update_layout(c->mark_label[i]);
+        const int32_t lw = lv_obj_get_width(c->mark_label[i]), lh = lv_obj_get_height(c->mark_label[i]);
+        /* A above its dot, B under it; to the left of the dot near the right edge */
+        int32_t lx = x + d / 2 + 3, ly = i ? y + d / 2 : y - d / 2 - lh;
+        lx = lx + lw > p->w ? x - d / 2 - 3 - lw : lx;
+        ly = ly < 0 ? 0 : ly + lh > p->h ? p->h - lh : ly;
+        lv_obj_set_pos(c->mark_label[i], lx < 0 ? 0 : lx, ly);
     }
 }
 
@@ -976,9 +953,6 @@ static void chart_draw(chart_t *c, const inspect_press_t *q, const inspect_resul
         if (!isnan(s_curve.release[b])) {
             top = fmaxf(top, s_curve.release[b]);
         }
-    }
-    for (int i = 0; i < q->n_zones; i++) {
-        top = fmaxf(top, q->zone[i].max_gf);
     }
     /* gf x 10 on the chart; a little room under 0 for the noise of the load cell */
     const float ymax = nice_max(top * 1.08f);
@@ -1018,10 +992,12 @@ static void chart_draw(chart_t *c, const inspect_press_t *q, const inspect_resul
     hmi_set_text(c->ymax, t);
     const bool pressing = !any && bin > 0.0f && s_v.seq.busy && s_v.seq.point == c->point; /* not yet touched */
     hmi_set_text(c->empty, any ? "" : pressing ? "Pressing" : "Waiting for the press");
-    zones_draw(c, q, r, any, ymax, t0_ms, span_ms);
+    lv_obj_update_layout(c->chart);
+    const plot_t p = {lv_obj_get_width(c->chart), lv_obj_get_height(c->chart) - CHART_PAD_B, t0_ms, span_ms, ymax};
+    marks_draw(c, q, r, &p, any && span_ms > 0.0f && p.w > 0 && p.h > 0);
 }
 
-/* Under a small chart: the zones out of range, else that all are in, or only measured */
+/* Under a small chart: the click ratio (Click), the peak (Linear), or why NG */
 static void sum_show(chart_t *c, const inspect_press_t *q, const inspect_result_t *r)
 {
     char t[64];
@@ -1036,27 +1012,22 @@ static void sum_show(chart_t *c, const inspect_press_t *q, const inspect_result_
         snprintf(t, sizeof(t), "Contact %+.3f mm", (double)mm);
         color = fabsf(mm) <= 0.02f ? HMI_SUCCESS : HMI_CAUTION;
     } else if (!judged_now(q, r)) {
-        snprintf(t, sizeof(t), "%d zones", q->n_zones);
+        if (q->mode == INSPECT_MODE_CLICK) {
+            snprintf(t, sizeof(t), "Click < %.0f %%", (double)q->click_max_pct);
+        } else {
+            snprintf(t, sizeof(t), "Linear %.3g mm", (double)q->stroke_mm);
+        }
     } else if (r->no_contact) {
         snprintf(t, sizeof(t), "Not touched");
         color = HMI_CRITICAL;
-    } else if (r->zone_bad) {
-        int bad = 0;
-        for (int i = 0; i < r->n_zones; i++) {
-            bad += (r->zone_bad >> i) & 1u;
-        }
-        size_t n = (size_t)snprintf(t, sizeof(t), "NG zone%s", bad > 1 ? "s" : "");
-        for (int i = 0, k = 0; i < r->n_zones && n < sizeof(t) - 1; i++) {
-            if (r->zone_bad & (1u << i)) {
-                n += (size_t)snprintf(t + n, sizeof(t) - n, "%s %d", k++ ? "," : "", i + 1);
-            }
-        }
+    } else if (r->mode == INSPECT_MODE_CLICK && !r->click) { /* A and B are on the chart */
+        snprintf(t, sizeof(t), "No click");
         color = HMI_CRITICAL;
-    } else if (r->verdict == INSPECT_V_OK) {
-        snprintf(t, sizeof(t), "%d zones OK", r->n_zones);
-        color = HMI_SUCCESS;
+    } else if (r->mode == INSPECT_MODE_CLICK) {
+        snprintf(t, sizeof(t), "Click %.1f %%", (double)r->click_pct);
+        color = r->verdict == INSPECT_V_OK ? HMI_SUCCESS : HMI_CRITICAL;
     } else {
-        snprintf(t, sizeof(t), "%d zones measured", r->n_zones);
+        snprintf(t, sizeof(t), "Peak %.0f gf", (double)r->peak_gf);
     }
     hmi_set_text(c->sum, t);
     lv_obj_set_style_text_color(c->sum, HMI_C(color), 0);
@@ -1101,7 +1072,7 @@ static void chart_update(chart_t *c, int point)
         if (c->sum) {
             hmi_set_text(c->sum, "");
         }
-        zones_hide(c);
+        marks_hide(c);
         return;
     }
     if (c->num) {
@@ -1120,7 +1091,7 @@ static void chart_update(chart_t *c, int point)
     } else if (r->status == INSPECT_RES_DONE && r->verdict == INSPECT_V_NG) {
         hmi_tag_set(c->tag, "NG", HMI_CRITICAL, HMI_WHITE);
     } else if (r->status == INSPECT_RES_DONE && r->verdict == INSPECT_V_MEASURED) {
-        hmi_tag_set(c->tag, "No limits", HMI_CAUTION_BG, HMI_CAUTION);
+        hmi_tag_set(c->tag, "Measured", HMI_SUBTLE, HMI_TEXT); /* Linear: the customer judges */
     } else if (r->status == INSPECT_RES_DONE) {
         hmi_tag_set(c->tag, "OK", HMI_SUCCESS_BG, HMI_SUCCESS);
     } else if (r->status == INSPECT_RES_FAILED) {
@@ -1167,15 +1138,66 @@ static void details_close_cb(lv_event_t *e)
     details_close();
 }
 
-/* A force as the charts write it; a limit without decimals when it has none */
+/* A force as the charts write it */
 static void gf_text(char *t, size_t n, float v)
 {
     snprintf(t, n, fabsf(v) < 99.95f ? "%.1f" : "%.0f", (double)v);
 }
 
-static void limit_text(char *t, size_t n, float v)
+/* A cell of the details: what, the value (NONE: not measured), under it the unit or
+ * the limit */
+static void details_cell(int i, const char *head, const char *val, const char *under, uint32_t color, uint32_t bg)
 {
-    snprintf(t, n, v == roundf(v) ? "%.0f" : "%.1f", (double)v);
+    lv_obj_set_hidden(s_dt.cell[i], false);
+    hmi_set_text(s_dt.head[i], head);
+    hmi_set_text(s_dt.val[i], val);
+    hmi_set_text(s_dt.lim[i], under);
+    lv_obj_set_style_text_color(s_dt.val[i], HMI_C(color), 0);
+    lv_obj_set_style_bg_color(s_dt.cell[i], HMI_C(bg), 0);
+}
+
+/* Click: Max A, Min B and (A - B) / A against the limit (user, 2026-12-08). Linear: the peak, the travel
+ * past the contact and the contact, not judged (the customer judges). */
+static void details_modes(int p, const inspect_press_t *q, const inspect_result_t *r, bool judged)
+{
+    char v[24], u[32], t[128];
+    const bool touched = judged && !r->no_contact;
+    size_t n;
+    if (q->mode == INSPECT_MODE_CLICK) {
+        const bool ck = touched && r->click;
+        const bool ok = judged && r->verdict == INSPECT_V_OK;
+        const bool top = touched && !isnan(r->click_a_gf);
+        gf_text(v, sizeof(v), r->click_a_gf);
+        snprintf(u, sizeof(u), "gf at %+.3f mm", (double)r->click_a_mm);
+        details_cell(0, ck || !top ? "Max A" : "Top (no click)", top ? v : NONE, top ? u : "gf", top ? HMI_TEXT : HMI_TEXT_2,
+                     HMI_BG);
+        gf_text(v, sizeof(v), r->click_b_gf);
+        snprintf(u, sizeof(u), "gf at %+.3f mm", (double)r->click_b_mm);
+        details_cell(1, "Min B", ck ? v : NONE, ck ? u : touched ? "No click" : "gf", ck ? HMI_TEXT : HMI_TEXT_2, HMI_BG);
+        snprintf(v, sizeof(v), "%.1f %%", (double)r->click_pct);
+        snprintf(u, sizeof(u), "OK below %.0f %%", (double)q->click_max_pct);
+        details_cell(2, "(A \xE2\x88\x92 B) / A", ck ? v : NONE, u, !judged ? HMI_TEXT_2 : ok ? HMI_SUCCESS : HMI_CRITICAL,
+                     !judged ? HMI_BG : ok ? HMI_SUCCESS_BG : HMI_CRITICAL_BG);
+        n = (size_t)snprintf(t, sizeof(t), "Click: at most %.3f mm past the contact, then back fast",
+                             (double)q->stroke_mm);
+    } else {
+        gf_text(v, sizeof(v), r->peak_gf);
+        details_cell(0, "Peak", touched ? v : NONE, "gf", touched ? HMI_TEXT : HMI_TEXT_2, HMI_BG);
+        snprintf(v, sizeof(v), "%.3f", (double)r->travel_mm);
+        snprintf(u, sizeof(u), "mm past the contact (%.3f)", (double)q->stroke_mm);
+        details_cell(1, "Travel", touched ? v : NONE, u, touched ? HMI_TEXT : HMI_TEXT_2, HMI_BG);
+        snprintf(v, sizeof(v), "%+.3f", (double)contact_now_mm(p, r));
+        details_cell(2, "Contact", touched ? v : NONE, "mm from Start", touched ? HMI_TEXT : HMI_TEXT_2, HMI_BG);
+        n = (size_t)snprintf(t, sizeof(t), "Linear: in and back at the measuring speed, judged by the customer");
+    }
+    if (judged && r->no_contact && n < sizeof(t)) {
+        snprintf(t + n, sizeof(t) - n, " \xC2\xB7 Not touched");
+    } else if (judged && r->limit_hit && n < sizeof(t)) {
+        snprintf(t + n, sizeof(t) - n, " \xC2\xB7 Limit at %+.3f mm", (double)r->limit_mm);
+    } else if (q->mode == INSPECT_MODE_CLICK && touched && n < sizeof(t)) {
+        snprintf(t + n, sizeof(t) - n, " \xC2\xB7 Contact %+.3f mm", (double)contact_now_mm(p, r));
+    }
+    hmi_set_text(s_dt.note, t);
 }
 
 static void details_update(void)
@@ -1188,44 +1210,7 @@ static void details_update(void)
     chart_update(&s_dt.ch, p);
     const inspect_press_t *q = &s_r.pt[p].press;
     const inspect_result_t *r = &s_v.seq.res[p];
-    const bool judged = judged_now(q, r);
-    char t[96];
-    for (int i = 0; i < INSPECT_ZONES_MAX; i++) {
-        lv_obj_set_hidden(s_dt.cell[i], i >= q->n_zones);
-        if (i >= q->n_zones) {
-            continue;
-        }
-        const inspect_zone_t *z = &q->zone[i];
-        const bool set = inspect_zone_set(z);
-        const bool have = judged && (r->zone_have & (1u << i)), bad = judged && (r->zone_bad & (1u << i));
-        gf_text(t, sizeof(t), r->zone_gf[i]);
-        hmi_set_text(s_dt.val[i], have ? t : NONE);
-        lv_obj_set_style_text_color(s_dt.val[i], HMI_C(bad ? HMI_CRITICAL : have ? HMI_TEXT : HMI_TEXT_2), 0);
-        if (set) {
-            char lo[12], hi[12];
-            limit_text(lo, sizeof(lo), z->min_gf);
-            limit_text(hi, sizeof(hi), z->max_gf);
-            snprintf(t, sizeof(t), "%s\xE2\x80\x93%s", lo, hi);
-        } else {
-            snprintf(t, sizeof(t), "No limit");
-        }
-        hmi_set_text(s_dt.lim[i], t);
-        lv_obj_set_style_bg_color(s_dt.cell[i], HMI_C(bad ? HMI_CRITICAL_BG : have && set ? HMI_SUCCESS_BG : HMI_BG), 0);
-    }
-    const int in = inspect_zones_in(q);
-    size_t n = in == q->n_zones ? (size_t)snprintf(t, sizeof(t), "Zone 1 at End")
-                                : (size_t)snprintf(t, sizeof(t), "Zones every %.3f mm: 1-%d in, %d-%d back",
-                                                   (double)inspect_zone_step_mm(q), in, in + 1, q->n_zones);
-    if (judged && r->no_contact) {
-        snprintf(t + n, sizeof(t) - n, " \xC2\xB7 Not touched");
-    } else if (judged) {
-        n += (size_t)snprintf(t + n, sizeof(t) - n, " \xC2\xB7 Peak %.1f gf \xC2\xB7 Contact %+.3f mm",
-                              (double)r->peak_gf, (double)contact_now_mm(p, r));
-        if (r->limit_hit && n < sizeof(t)) {
-            snprintf(t + n, sizeof(t) - n, " \xC2\xB7 Limit at %+.3f mm", (double)r->limit_mm);
-        }
-    }
-    hmi_set_text(s_dt.note, t);
+    details_modes(p, q, r, judged_now(q, r));
 }
 
 static void details_open(int point)
@@ -1257,10 +1242,10 @@ static void details_open(int point)
 
     chart_body(top, c, true);
 
-    /* The force of every zone: number, average, allowed range */
+    /* Three values under the chart (details_modes) */
     lv_obj_t *cells = hmi_box(top, LV_FLEX_FLOW_ROW, 6);
     lv_obj_set_width(cells, LV_PCT(100));
-    for (int i = 0; i < INSPECT_ZONES_MAX; i++) {
+    for (int i = 0; i < DT_CELLS; i++) {
         lv_obj_t *cell = hmi_box(cells, LV_FLEX_FLOW_COLUMN, 0);
         lv_obj_set_width(cell, 0);
         lv_obj_set_flex_grow(cell, 1);
@@ -1268,9 +1253,7 @@ static void details_open(int point)
         lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(cell, 6, 0);
         lv_obj_set_style_pad_ver(cell, 4, 0);
-        char no[12];
-        snprintf(no, sizeof(no), "%d", i + 1);
-        hmi_label(cell, no, HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2);
+        s_dt.head[i] = hmi_label(cell, "", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2);
         s_dt.val[i] = hmi_label(cell, "", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
         s_dt.lim[i] = hmi_label(cell, "", 13, HMI_REGULAR, HMI_TEXT_2);
         s_dt.cell[i] = cell;
@@ -1335,7 +1318,7 @@ static void bar_icon(hmi_icon_t icon, uint32_t color)
     }
 }
 
-/* "P1 HOME zone 7, P3 TOP not touched": the NG points of the last cycle and why */
+/* "P1 HOME click 42.0 %, P3 TOP not touched": the NG points of the last cycle and why */
 static void ng_points_text(char *t, size_t len)
 {
     const inspect_status_t *st = &s_v.seq;
@@ -1354,19 +1337,24 @@ static void ng_points_text(char *t, size_t len)
             n += (size_t)snprintf(t + n, len - n, " not touched");
         } else if (r->limit_hit) {
             n += (size_t)snprintf(t + n, len - n, " limit reached");
-        } else if (r->zone_bad) {
-            int bad = 0;
-            for (int z = 0; z < r->n_zones; z++) {
-                bad += (r->zone_bad >> z) & 1u;
-            }
-            n += (size_t)snprintf(t + n, len - n, " \xC2\xB7 zone%s", bad > 1 ? "s" : "");
-            for (int z = 0, k = 0; z < r->n_zones && n + 1 < len; z++) {
-                if (r->zone_bad & (1u << z)) {
-                    n += (size_t)snprintf(t + n, len - n, "%s %d", k++ ? "," : "", z + 1);
-                }
-            }
+        } else if (r->mode == INSPECT_MODE_CLICK && !r->click) {
+            n += (size_t)snprintf(t + n, len - n, " no click");
+        } else if (r->mode == INSPECT_MODE_CLICK) {
+            n += (size_t)snprintf(t + n, len - n, " click %.1f %%", (double)r->click_pct);
         }
     }
+}
+
+/* A Linear point measured in the last cycle (not judged: the customer judges it) */
+static bool linear_measured(void)
+{
+    for (int i = 0; i < s_r.n_points; i++) {
+        const inspect_result_t *r = &s_v.seq.res[i];
+        if (r->status == INSPECT_RES_DONE && r->verdict == INSPECT_V_MEASURED) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void update(void)
@@ -1441,7 +1429,7 @@ static void update(void)
     if (ng) {
         ng_points_text(t, sizeof(t));
     } else if (ok) {
-        snprintf(t, sizeof(t), "All points in range");
+        snprintf(t, sizeof(t), linear_measured() ? "Click points OK, Linear measured" : "All points OK");
     } else if (st->busy && pt_ok) {
         snprintf(t, sizeof(t), "%s \xC2\xB7 P%d %s", s.title, st->point + 1, s_r.pt[st->point].name);
     } else {
@@ -1493,7 +1481,7 @@ static void update(void)
     } else if (s_pst.active[PANEL_IN_STOP]) {
         snprintf(t, sizeof(t), "Release STOP (IN10)");
     } else if (st->verdict == INSPECT_V_MEASURED) {
-        snprintf(t, sizeof(t), "Measured, not judged: set Limits in Teaching");
+        snprintf(t, sizeof(t), "Measured: the Linear points are judged by the customer");
     } else {
         snprintf(t, sizeof(t), need_code ? "Scan the QR code" : s_v.no_watch ? "Load a watch" : "Press Start");
     }

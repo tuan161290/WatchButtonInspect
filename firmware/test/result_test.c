@@ -53,53 +53,65 @@ int main(void)
     }
     st.verdict = INSPECT_V_NG;
     st.run_ms = 48312;
-    st.res[0] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .n_zones = 3, .zone_have = 7,
-                                   .zone_bad = 4, .peak_gf = 151.5f, .zone_gf = {0.4f, 144.0f, 129.5f}};
+    st.res[0] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .mode = INSPECT_MODE_CLICK,
+                                   .click = true, .click_a_gf = 180.0f, .click_b_gf = 108.0f, .click_pct = 40.0f,
+                                   .peak_gf = 181.5f, .travel_mm = 0.31f};
     st.res[1] = (inspect_result_t){.status = INSPECT_RES_NONE}; /* left out of the cycle */
-    st.res[2] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_OK, .n_zones = 3, .zone_have = 7, .zone_gf = {-0.3f, 151.2f, 1300.04f}};
+    st.res[2] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_MEASURED, .mode = INSPECT_MODE_LINEAR,
+                                   .peak_gf = 605.04f, .travel_mm = 1.0f};
     rec.local = (struct tm){.tm_year = 126, .tm_mon = 11, .tm_mday = 4, .tm_hour = 14, .tm_min = 5, .tm_sec = 32};
     strcpy(rec.qr, "R9ABC123");
     rec.counter = 128;
     result_rec_points(&rec, &r, &st);
-    check(rec.n == 2 && rec.pt[0].no == 1 && rec.pt[1].no == 3 && rec.tact_ms == 48312 && rec.pt[0].bad == 4 &&
-              rec.pt[0].peak_gf == 151.5f && rec.pt[1].bad == 0 && !rec.pt[1].no_contact,
-          "record for the history: tested points, tact, bad zones and peak");
+    check(rec.n == 2 && rec.pt[0].no == 1 && rec.pt[1].no == 3 && rec.tact_ms == 48312 && rec.pt[0].click &&
+              rec.pt[0].peak_gf == 181.5f && rec.pt[1].mode == INSPECT_MODE_LINEAR && !rec.pt[1].no_contact,
+          "record for the history: tested points, tact, the click and peak");
     check(result_csv_header(&rec, t, sizeof(t)) && same(t, "Date,Time,QR,Model,Result,P1,P3,Counter\r\n"), "header: a column per tested point");
     check(result_csv_line(&rec, t, sizeof(t)) &&
-          same(t, "2026-12-04,14:05:32,R9ABC123,Watch 7,NG,0.4-144.0-129.5-NG,0.0-151.2-1300.0-OK,128\r\n"),
-          "line: zone forces and result in one column, counter last, no negative force");
+          same(t, "2026-12-04,14:05:32,R9ABC123,Watch 7,NG,180.0-108.0-40.0-NG,605.0-1.000-MEAS,128\r\n"),
+          "line: Click A-B-%-result, Linear peak-travel-MEAS, counter last");
     check(result_csv_name(&rec, t, sizeof(t)) && same(t, "20261204_Watch_7.csv"), "file name: date and model");
-    rec.pt[0].have = 1;
-    rec.pt[1].verdict = INSPECT_V_MEASURED;
+    rec.pt[0].click = false;
+    rec.pt[0].a_gf = 305.0f;
+    rec.pt[1].peak_gf = -0.3f;
     strcpy(rec.qr, "A,B\"C");
     rec.local = (struct tm){0};
     check(result_csv_line(&rec, t, sizeof(t)) &&
-          same(t, ",,\"A,B\"\"C\",Watch 7,NG,0.4-x-x-NG,0.0-151.2-1300.0-NOLIMIT,128\r\n"),
-          "no clock, a QR with comma and quote, forces not measured, no limits");
+          same(t, ",,\"A,B\"\"C\",Watch 7,NG,305.0-x-x-NG,0.0-1.000-MEAS,128\r\n"),
+          "no clock, a QR with comma and quote, no click: x, no negative force");
     check(result_csv_name(&rec, t, sizeof(t)) && same(t, "NODATE_Watch_7.csv"), "file name without a clock");
-    st.res[2] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .n_zones = 5, .zone_have = 0x17,
-                                   .zone_gf = {12, 36.04f, 60, 0, 108}};
+    st.res[0] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .mode = INSPECT_MODE_CLICK,
+                                   .no_contact = true};
+    st.res[2] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .mode = INSPECT_MODE_LINEAR,
+                                   .no_contact = true};
+    st.verdict = INSPECT_V_NG;
     result_rec_points(&rec, &r, &st);
     rec.local = (struct tm){0};
     check(result_csv_line(&rec, t, sizeof(t)) &&
-          same(t, ",,\"A,B\"\"C\",Watch 7,NG,0.4-144.0-129.5-NG,12.0-36.0-60.0-x-108.0-NG,128\r\n"),
-          "as many forces as the point has zones; a zone not measured is x");
+          same(t, ",,\"A,B\"\"C\",Watch 7,NG,x-x-x-NG,x-x-NG,128\r\n"),
+          "not touched: x for every value, NG");
+    st.res[0] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_MEASURED, .mode = INSPECT_MODE_LINEAR,
+                                   .peak_gf = 598.2f, .travel_mm = 1.0f};
+    st.res[2] = st.res[0];
+    st.verdict = INSPECT_V_MEASURED;
+    result_rec_points(&rec, &r, &st);
+    check(result_csv_line(&rec, t, sizeof(t)) &&
+          same(t, ",,\"A,B\"\"C\",Watch 7,MEAS,598.2-1.000-MEAS,598.2-1.000-MEAS,128\r\n"),
+          "only Linear points: the watch is MEAS");
     check(result_csv_line(&rec, t, 40) == 0 && result_csv_header(&rec, t, 10) == 0, "a buffer that is too small is refused");
 
     while (inspect_recipe_add(&r, -1, NULL, pos) >= 0) {
     }
     for (int i = 0; i < INSPECT_MAX_POINTS; i++) {
-        st.res[i] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_MEASURED, .n_zones = INSPECT_ZONES_MAX,
-                                       .zone_have = (1u << INSPECT_ZONES_MAX) - 1};
-        for (int z = 0; z < INSPECT_ZONES_MAX; z++) {
-            st.res[i].zone_gf[z] = 5000.0f;
-        }
+        st.res[i] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .mode = INSPECT_MODE_CLICK,
+                                       .click = true, .click_a_gf = 99999.0f, .click_b_gf = 99999.0f,
+                                       .click_pct = 100.0f};
     }
     memset(rec.qr, '"', RESULT_QR_LEN - 1);
     rec.qr[RESULT_QR_LEN - 1] = '\0';
     rec.counter = 4000000000u;
     result_rec_points(&rec, &r, &st);
-    check(result_csv_line(&rec, t, sizeof(t)) > 0 && result_csv_header(&rec, t, 128) > 0, "the longest line (16 points x 10 zones of 5000 gf) and header fit");
+    check(result_csv_line(&rec, t, sizeof(t)) > 0 && result_csv_header(&rec, t, 128) > 0, "the longest line (16 points of large values) and header fit");
 
     printf("Scanner\n");
     check(scan("R9ABC123\n", last) == 1 && same(last, "R9ABC123"), "a code ends with LF");

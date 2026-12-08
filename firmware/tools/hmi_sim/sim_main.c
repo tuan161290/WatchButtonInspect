@@ -96,13 +96,14 @@ static void report_overflow(lv_obj_t *obj, const char *page)
 /* Scenes: a page with something done on it; main_details is the Main page with its first chart held. */
 static bool scene(const char *name)
 {
-    /* A page with one button tapped: Teaching dialogs (teach_teach, teach_press, teach_edit) and
+    /* A page with one button tapped: Teaching dialogs (teach_teach, teach_press, teach_edit; and
+     * teach_press_linear, the Linear point TOP) and
      * the Known weight view of Settings > Load cell (loadcell_weight). */
     /* teach_ready: the Ready row selected; teach_ready_teach: then its Teach (asks first). */
     static const char *const scenes[][4] = {{"teach_teach", "teach", "Teach", NULL},
                                             {"teach_press", "teach", "Press", NULL},
                                             {"teach_edit", "teach", "Edit", NULL},
-                                            {"teach_limits", "teach", "Limits", NULL},
+                                            {"teach_press_linear", "teach", "TOP", "Press"},
                                             {"teach_ready", "teach", "Ready", NULL},
                                             {"teach_ready_teach", "teach", "Ready", "Teach"},
                                             {"teach_hold", "teach", "Hold watch", NULL},

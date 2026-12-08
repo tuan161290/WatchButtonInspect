@@ -11,7 +11,10 @@
  *
  * Checked on every tick, whatever the scenario:
  *   - X and A never move while Impact is away from the safe position;
- *   - Impact never goes past End of the point (stroke_mm past Start).
+ * and in the scenarios: Impact never goes past End of the point (stroke_mm past the contact).
+ *
+ * The points are Linear presses of 0.5 mm unless a scenario switches them (test_click_linear): a plain
+ * spring of 600 gf/mm is pressed 0.5 mm past its contact and released at the measuring speed.
  */
 
 #include <math.h>
@@ -53,6 +56,7 @@ typedef struct {
     double surface;    /* Impact position of the button surface */
     double k_gf_mm;    /* stiffness */
     double click_mm;   /* > 0: at this depth the dome snaps, the force falls 40 % over 30 um, then rises at k/6 */
+    double click_frac; /* > 0: the click falls this much instead of 40 % */
     double bottom_mm;  /* > 0: at this depth the button bottoms out: k_hard gf/mm more from there (the case) */
     double k_hard;
 } sim_button_t;
@@ -127,14 +131,14 @@ static double raw_force(void)
         if (b->present && fabs(g_ax[INSPECT_AX_X].pos - b->x) < 30 && fabs(g_ax[INSPECT_AX_A].pos - b->a) < 30) {
             const sim_axis_t *im = &g_ax[INSPECT_AX_IMPACT];
             const double depth = (im->pos - b->surface) / UPM;
-            const double c = b->click_mm, w = 0.030;
+            const double c = b->click_mm, w = 0.030, fr = b->click_frac > 0 ? b->click_frac : 0.4;
             const double k = im->job == JOB_MOVE && im->target < im->pos ? g_back_factor : 1.0;
             if (depth > 0 && (c <= 0 || depth < c)) {
                 f += k * depth * b->k_gf_mm;
             } else if (depth > 0 && depth < c + w) {
-                f += k * c * b->k_gf_mm * (1.0 - 0.4 * (depth - c) / w);
+                f += k * c * b->k_gf_mm * (1.0 - fr * (depth - c) / w);
             } else if (depth > 0) {
-                f += k * (0.6 * c * b->k_gf_mm + (depth - c - w) * b->k_gf_mm / 6); /* softer after the click */
+                f += k * ((1.0 - fr) * c * b->k_gf_mm + (depth - c - w) * b->k_gf_mm / 6); /* softer after the click */
             }
             if (b->bottom_mm > 0 && depth > b->bottom_mm) {
                 f += k * (depth - b->bottom_mm) * b->k_hard;
@@ -409,6 +413,7 @@ static int add_button(int b)
     const int32_t pos[3] = {g_btn[b].x, g_btn[b].a, (int32_t)g_btn[b].surface};
     const int i = inspect_recipe_add(&g_r, -1, NULL, pos);
     if (i >= 0) {
+        inspect_press_set_mode(&g_r.pt[i].press, INSPECT_MODE_LINEAR);
         g_r.pt[i].press.stroke_mm = 0.5f;
     }
     return i;
@@ -444,7 +449,7 @@ static void setup(void)
         .impact_units_per_mm = UPM,
     };
 
-    /* Two buttons; Start taught on the surface, End 0.5 mm deeper (300 gf at 600 gf/mm). */
+    /* Two buttons; Start taught on the surface, End 0.5 mm past the contact (305 gf at 600 gf/mm). */
     inspect_recipe_init(&g_r, "Watch 2B");
     g_btn[0] = (sim_button_t){.present = true, .x = 20000, .a = 3000, .surface = 11000, .k_gf_mm = 600};
     g_btn[1] = (sim_button_t){.present = true, .x = 26000, .a = 6000, .surface = 11500, .k_gf_mm = 600};
@@ -455,9 +460,11 @@ static void setup(void)
     }
 }
 
+/* End of point i on button i: stroke_mm past the contact (5 gf, 8 um past the surface), a few units for
+ * the step and the stop */
 static double point_limit(int i)
 {
-    return g_r.pt[i].pos[INSPECT_AX_IMPACT] + g_r.pt[i].press.stroke_mm * UPM + 1; /* rounding of the simulated position */
+    return g_btn[i].surface + (5.0 / 600.0 + g_r.pt[i].press.stroke_mm) * UPM + 4;
 }
 
 static double standby_of(int i)
@@ -490,6 +497,7 @@ static void test_recipe_edit(void)
     while (inspect_recipe_add(&r, -1, NULL, p0) >= 0) {
     }
     check(r.n_points == INSPECT_MAX_POINTS, "the recipe holds INSPECT_MAX_POINTS points, then refuses");
+    check(sizeof(inspect_press_t) == 32 && sizeof(inspect_point_t) == 64, "a press of 32 bytes (recipe version 6)");
 
     inspect_machine_t m;
     inspect_machine_defaults(&m);
@@ -497,53 +505,14 @@ static void test_recipe_edit(void)
     inspect_recipe_init(&r, "T");
     check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "an empty recipe may not run");
     inspect_recipe_add(&r, -1, NULL, p0);
-    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL, "one point with Start may run (limits not set)");
+    const inspect_press_t *d = &r.pt[0].press;
+    check(d->mode == INSPECT_MODE_CLICK && d->stroke_mm == 0.5f && d->limit_gf == 1000.0f && d->contact_gf == 5.0f &&
+              d->click_max_pct == 35.0f && d->click_drop_gf == 10.0f && d->click_rise_gf == 20.0f,
+          "a new point is Click with the customer's values: 0.5 mm, 1000 gf, OK below 35 %, drop 10, rise 20 gf");
+    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL, "one point with Start may run");
     r.pt[0].press.stroke_mm = 0;
     check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "a press distance of 0 is refused");
-    inspect_press_t *q = &r.pt[0].press;
-    q->stroke_mm = 0.4f;
-    bool b3 = true, b5 = true, b6 = false, b9 = false;
-    const float z3 = inspect_zone_mm(q, 2, &b3), z5 = inspect_zone_mm(q, 4, &b5);
-    const float z6 = inspect_zone_mm(q, 5, &b6), z9 = inspect_zone_mm(q, 8, &b9);
-    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL && q->n_zones == 9 && inspect_zones_in(q) == 5 &&
-              fabsf(z3 - 0.24f) < 1e-6f && !b3 && fabsf(z5 - 0.4f) < 1e-6f && !b5 && fabsf(z6 - 0.32f) < 1e-6f && b6 &&
-              fabsf(z9 - 0.08f) < 1e-6f && b9,
-          "9 zones by default; over 0.4 mm: 0.08 0.16 0.24 0.32 0.40 in, 0.32 0.24 0.16 0.08 back");
-    q->n_zones = 0;
-    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "0 zones are refused");
-    q->n_zones = 11;
-    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "more than 9 zones are refused");
-    q->n_zones = 4;
-    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "an even number of zones is refused");
-    q->n_zones = 9;
-    q->stroke_mm = 0.04f;
-    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "zones closer than 0.01 mm are refused");
-    inspect_press_set_zones(q, 7);
-    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL, "7 zones 0.01 mm apart are fine");
-    q->stroke_mm = 0.4f;
-    inspect_press_set_zones(q, 9);
-    q->zone[3] = (inspect_zone_t){.min_gf = 100, .max_gf = 90};
-    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "Max below Min is refused");
-    q->zone[3].max_gf = q->limit_gf;
-    check(inspect_recipe_check(&r, &m, -1, &bad) != NULL, "Max not below the limit force is refused");
-    q->zone[3].max_gf = 200;
-    q->zone[8] = (inspect_zone_t){.min_gf = 0, .max_gf = 300};
-    check(inspect_recipe_check(&r, &m, -1, &bad) == NULL && inspect_recipe_add(&r, -1, NULL, p0) == 1 &&
-          r.pt[1].press.n_zones == 9 && !inspect_zone_set(&r.pt[1].press.zone[3]) && inspect_recipe_remove(&r, 1),
-          "a new point copies the number of zones, not the limits");
-    inspect_press_set_zones(q, 5);
-    check(q->n_zones == 5 && inspect_zone_set(&q->zone[3]) && !inspect_zone_set(&q->zone[8]),
-          "fewer zones: the limits past them are cleared");
-    inspect_press_set_zones(q, 4);
-    const bool up = q->n_zones == 5;
-    inspect_press_set_zones(q, 0);
-    const bool low = q->n_zones == 1;
-    inspect_press_set_zones(q, 99);
-    const bool high = q->n_zones == 9;
-    q->n_zones = 10; /* a recipe stored before the zones became a hill */
-    inspect_recipe_sanitize(&r);
-    check(up && low && high && q->n_zones == 9, "an even number goes one up; kept within 1 to 9, also by sanitize");
-    inspect_press_set_zones(q, 9);
+    r.pt[0].press.stroke_mm = 0.5f;
     r.pt[0].press.limit_gf = r.pt[0].press.contact_gf;
     check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "limit force not above the contact force is refused");
     r.pt[0].enabled = 0;
@@ -610,15 +579,16 @@ static void test_cycle_two(void)
     for (int i = 0; i < 2; i++) {
         const inspect_result_t *res = &g_seq.st.res[i];
         /* contact 5 gf at 600 gf/mm = 8 um past the surface (= Start); press at 0.5 mm/s, 2 ms steps */
-        ok = ok && res->status == INSPECT_RES_DONE && res->presses == 1 &&
-             fabs(res->contact_pos - (g_btn[i].surface + 8)) < 4 && fabs(res->contact_mm - 0.008) < 0.004 &&
-             fabs(res->travel_mm - (0.5 - 0.008)) < 0.004 && res->peak_gf >= 299 && res->peak_gf < 302;
+        ok = ok && res->status == INSPECT_RES_DONE && res->presses == 1 && res->mode == INSPECT_MODE_LINEAR &&
+             res->verdict == INSPECT_V_MEASURED && fabs(res->contact_pos - (g_btn[i].surface + 8)) < 4 &&
+             fabs(res->contact_mm - 0.008) < 0.004 && fabs(res->travel_mm - 0.5) < 0.004 && fabs(res->peak_gf - 305) < 3;
     }
-    check(ok, "both points: contact at Start, pressed to End (0.5 mm, 300 gf)");
+    check(ok, "both points: contact at Start, pressed 0.5 mm past it (305 gf), measured");
+    check(g_seq.st.verdict == INSPECT_V_MEASURED, "Linear points only: the watch is Measured");
     check(g_tares == 3, "force zeroed once at the start and once per press");
     {
-        /* From the standby 0.5 mm before Start at 0.5 mm/s: Start at 1.0 s, End (0.5 mm) at 2.0 s, back to
-           the standby at 4.0 s; bins of 1.25 x 4.0 s / 256 */
+        /* From the standby 0.5 mm before Start at 0.5 mm/s: Start at 1.0 s, End (0.508 mm) at 2.016 s, back
+           to the standby at 4.03 s; the move is sent 1 mm past Start: bins of 1.25 x 6.0 s / 256 */
         const inspect_curve_t *c = &g_seq.curve[0];
         float top = 0;
         for (int b = 0; b < INSPECT_CURVE_BINS; b++) {
@@ -626,23 +596,20 @@ static void test_cycle_two(void)
         }
         printf("    curve: bin %.2f ms, End at %.0f ms, back at %.0f ms, end %.0f ms, top %.1f gf" "\n", (double)c->bin_ms,
                (double)c->at_end_ms, (double)c->back_ms, (double)c->end_ms, (double)top);
-        check(fabs(c->bin_ms - 5000.0 / 256) < 0.01 && fabs(c->at_end_ms - 2000) < 30 &&
-                  c->back_ms >= c->at_end_ms && c->back_ms - c->at_end_ms < 10 && fabs(c->end_ms - 4000) < 40,
+        check(fabs(c->bin_ms - 7500.0 / 256) < 0.01 && fabs(c->at_end_ms - 2016) < 30 &&
+                  c->back_ms >= c->at_end_ms && c->back_ms - c->at_end_ms < 10 && fabs(c->end_ms - 4032) < 40,
               "curve against time: End at 2.0 s, back at once, back at the standby at 4.0 s");
         check(curve_gaps(0, c->at_end_ms - 1, false) == 0 && curve_gaps(c->back_ms + c->bin_ms, c->end_ms - 1, true) == 0,
               "every bin filled, in and back");
         check(fabs(curve_at_ms(500, false)) < 1 && fabs(curve_at_ms(1500, false) - 150) < 6 &&
-                  fabs(curve_at_ms(2500, true) - 150) < 6 && fabs(top - 300) < 6 && fabs(curve_at_ms(3900, true)) < 1,
-              "0 gf before Start, 150 gf half way in and back, 300 gf at End, 0 gf at the end");
-        check(fabs(c->zone_ms[0] - 1000 - 1000.0 * 0.1 / 0.5) < 30 && fabs(c->zone_ms[4] - 2000) < 30 &&
-                  fabs(c->zone_ms[8] - 2000 - 1000.0 * 0.4 / 0.5) < 30,
-              "the zones at the times Impact passed them");
+                  fabs(curve_at_ms(2532, true) - 150) < 6 && fabs(top - 305) < 6 && fabs(curve_at_ms(3900, true)) < 1,
+              "0 gf before Start, 150 gf half way in and back, 305 gf at End, 0 gf at the end");
         /* 0.5 mm/s from 0.5 mm before Start; a bin is 0.01 mm of travel */
         printf("    position: %.3f %.3f %.3f %.3f %.3f mm" "\n", (double)curve_pos_at_ms(10), (double)curve_pos_at_ms(500),
-               (double)curve_pos_at_ms(1500), (double)curve_pos_at_ms(2005), (double)curve_pos_at_ms(2500));
+               (double)curve_pos_at_ms(1500), (double)curve_pos_at_ms(2005), (double)curve_pos_at_ms(2532));
         check(fabs(curve_pos_at_ms(10) + 0.5) < 0.02 && fabs(curve_pos_at_ms(500) + 0.25) < 0.02 &&
                   fabs(curve_pos_at_ms(1500) - 0.25) < 0.02 && fabs(curve_pos_at_ms(2005) - 0.5) < 0.02 &&
-                  fabs(curve_pos_at_ms(2500) - 0.25) < 0.02,
+                  fabs(curve_pos_at_ms(2532) - 0.25) < 0.02,
               "the Impact position in the curve: -0.5 mm at the standby, Start at 1 s, End at 2 s, back");
     }
     check(!g_xa_moved_unsafe, "X and A never moved while Impact was away from safe");
@@ -682,9 +649,9 @@ static void test_contact_offset(void)
     check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done, "cycle ends");
     const inspect_result_t *res = &g_seq.st.res[0];
     check(res->status == INSPECT_RES_DONE && fabs(res->contact_mm - 0.208) < 0.004 &&
-          fabs(res->travel_mm - 0.292) < 0.004 && fabs(res->peak_gf - 180) < 2,
-          "contact 0.208 mm after Start, 0.292 mm to End, 180 gf");
-    check(g_impact_max < point_limit(0), "still pressed only to End");
+          fabs(res->travel_mm - 0.5) < 0.004 && fabs(res->peak_gf - 305) < 3,
+          "contact 0.208 mm after Start, then 0.5 mm past it: the same 305 gf");
+    check(g_impact_max < point_limit(0), "pressed only to End, 0.5 mm past this contact");
     g_btn[0].surface -= 200;
 }
 
@@ -709,283 +676,176 @@ static void test_trace_click(void)
     g_noise_gf = 0;
 }
 
-/* 600 gf/mm from the taught Start: the force at zone z is 600 gf/mm x its position, times the release
- * factor on the way back. At End only the last INSPECT_ZONE_WIN_MM of the way in counts (Impact does not
- * go past End): there the average is half a window short. 9 zones over 0.4 mm: 48 96 144 192 237 in,
- * 192 144 96 48 back. */
-static double zone_expect(int z, const inspect_press_t *q)
-{
-    bool back;
-    double mm = inspect_zone_mm(q, z, &back);
-    if (z == inspect_zones_in(q) - 1) {
-        mm -= 0.5 * fmin(INSPECT_ZONE_WIN_MM, 0.25 * inspect_zone_step_mm(q));
-    }
-    return 600.0 * mm * (back ? g_back_factor : 1.0);
-}
-
-/* Every zone of point i: the expected force +/- band */
-static void zone_limits(int i, double band)
-{
-    inspect_press_t *q = &g_r.pt[i].press;
-    for (int z = 0; z < q->n_zones; z++) {
-        const double e = zone_expect(z, q);
-        q->zone[z] = (inspect_zone_t){.min_gf = (float)fmax(0.0, e - band), .max_gf = (float)(e + band)};
-    }
-}
-
-static bool zones_ok(const inspect_result_t *r, const inspect_press_t *q, double tol)
-{
-    if (r->n_zones != q->n_zones || r->zone_have != (1u << q->n_zones) - 1) {
-        return false;
-    }
-    for (int z = 0; z < q->n_zones; z++) {
-        if (fabs(r->zone_gf[z] - zone_expect(z, q)) > tol) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static void zones_print(const inspect_result_t *r)
-{
-    printf("   ");
-    for (int z = 0; z < r->n_zones; z++) {
-        printf(" %.2f", (double)r->zone_gf[z]);
-    }
-    printf(" gf\n");
-}
-
 static bool cycle(int point)
 {
     return start(INSPECT_RUN_CYCLE, point, false) == INSPECT_ERR_NONE && run(200000, NULL) && g_seq.st.done;
 }
 
-static void test_zones(void)
+/* Dwell, standby on Start, and the press without the trace buffer or the sample stream */
+static void test_press_more(void)
 {
     const inspect_result_t *res = g_seq.st.res;
-    const int n = g_r.n_points;
-    printf("Force at 9 zones over 0.4 mm, 5 in and 4 back (a hill), one move each way\n");
-    for (int i = 0; i < n; i++) {
-        g_r.pt[i].press.stroke_mm = 0.4f;
-        inspect_press_set_zones(&g_r.pt[i].press, 9);
-        zone_limits(i, 10);
-    }
-    g_noise_gf = 0.5;
-    const uint32_t ok = g_seq.st.n_ok;
-    check(cycle(-1), "cycle ends");
-    zones_print(&res[0]);
-    bool all = true;
-    for (int i = 0; i < n; i++) {
-        all = all && zones_ok(&res[i], &g_r.pt[i].press, 1.0) && res[i].verdict == INSPECT_V_OK && res[i].zone_bad == 0;
-    }
-    check(all, "48 96 144 192 237 in, 192 144 96 48 back, within 1 gf at every point, all OK");
-    check(g_seq.st.verdict == INSPECT_V_OK && g_seq.st.n_ok == ok + 1, "cycle OK and counted");
-    double deepest = 0;
-    for (int i = 0; i < n; i++) {
-        deepest = fmax(deepest, point_limit(i));
-    }
-    check(!g_xa_moved_unsafe && g_impact_max < deepest && at_load(), "interlock kept, pressed only to End");
-
-    printf("The button pushes back 30 %% less while Impact backs off\n");
-    g_back_factor = 0.7;
-    check(cycle(0), "cycle ends");
-    zones_print(&res[0]);
-    check(res[0].verdict == INSPECT_V_NG && res[0].zone_bad == 0x1E0 && fabs(res[0].zone_gf[5] - 134.4) < 1 &&
-              fabs(res[0].zone_gf[3] - 192) < 1,
-          "the zones on the way back are measured on the way back: 134 gf at zone 6 against 192 gf at zone 4, "
-          "NG in 6-9");
-    zone_limits(0, 10);
-    check(cycle(0) && zones_ok(&res[0], &g_r.pt[0].press, 1.0) && res[0].verdict == INSPECT_V_OK,
-          "with limits for that: OK");
-    g_back_factor = 1;
-    zone_limits(0, 10);
-
-    printf("One zone out of range\n");
-    inspect_press_t *q1 = &g_r.pt[1].press;
-    q1->zone[6] = (inspect_zone_t){.min_gf = 170, .max_gf = 200}; /* 144 gf there (0.24 mm back) */
-    const uint32_t ng = g_seq.st.n_ng;
-    check(cycle(-1), "cycle ends");
-    check(res[1].verdict == INSPECT_V_NG && res[1].zone_bad == 1u << 6 && res[0].verdict == INSPECT_V_OK,
-          "point 2 NG in zone 7 (below Min), point 1 OK");
-    check(res[n - 1].verdict == INSPECT_V_OK && g_seq.st.verdict == INSPECT_V_NG && g_seq.st.n_ng == ng + 1,
-          "the points after it were still measured, cycle NG");
-    q1->zone[6] = (inspect_zone_t){.min_gf = 100, .max_gf = 130};
-    check(cycle(1) && res[1].zone_bad == 1u << 6 && g_seq.st.n_ng == ng + 1,
-          "above Max: NG too; a point run alone is not counted");
-    q1->zone[6] = (inspect_zone_t){.min_gf = 0, .max_gf = 170};
-    check(cycle(1) && res[1].verdict == INSPECT_V_OK, "Min 0 is no lower limit");
-    for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
-        q1->zone[z] = (inspect_zone_t){0};
-    }
-    check(cycle(1) && res[1].verdict == INSPECT_V_MEASURED && g_seq.st.verdict == INSPECT_V_MEASURED &&
-          zones_ok(&res[1], q1, 1.0) && res[1].zone_bad == 0, "limits not set (0 0): measured, not judged OK");
-    q1->zone[6] = (inspect_zone_t){.min_gf = 134, .max_gf = 154};
-    check(cycle(1) && res[1].verdict == INSPECT_V_MEASURED, "one zone set and in range, the others not: measured");
-    zone_limits(1, 10);
-
-    printf("The zones count from the taught Start, not from the contact\n");
-    g_btn[0].surface += 100;
-    check(cycle(0), "cycle ends");
-    zones_print(&res[0]);
-    check(fabs(res[0].zone_gf[0]) < 1 && fabs(res[0].zone_gf[1] - 36) < 1 && fabs(res[0].zone_gf[5] - 132) < 1 &&
-              fabs(res[0].zone_gf[8]) < 1 && res[0].zone_bad == 0x1FF && res[0].verdict == INSPECT_V_NG,
-          "watch 0.1 mm deeper: 0 gf at 0.08 mm both ways, 60 gf less from 0.16 mm on, NG");
-    g_btn[0].surface -= 100;
-
-    printf("Number of zones\n");
     inspect_press_t *q0 = &g_r.pt[0].press;
-    inspect_press_set_zones(q0, 5);
-    zone_limits(0, 10);
-    check(cycle(0) && zones_ok(&res[0], q0, 1.0) && res[0].zone_have == 0x1F && res[0].verdict == INSPECT_V_OK,
-          "5 zones: 80 160 237 in, 160 80 back, OK");
-    inspect_press_set_zones(q0, 1);
-    zone_limits(0, 10);
-    check(cycle(0) && zones_ok(&res[0], q0, 1.0) && res[0].verdict == INSPECT_V_OK, "1 zone: the force at End");
-    inspect_press_set_zones(q0, 9);
-    zone_limits(0, 10);
+    g_noise_gf = 0.5;
 
     printf("Dwell at End, two presses\n");
     q0->dwell_ms = 300;
     q0->repeat = 2;
-    check(cycle(0) && res[0].presses == 2 && zones_ok(&res[0], q0, 1.0) && res[0].verdict == INSPECT_V_OK,
-          "standing at End adds nothing to the zone there");
+    check(cycle(0) && res[0].presses == 2 && fabs(res[0].peak_gf - 305) < 3 &&
+              fabs(g_seq.curve[0].back_ms - g_seq.curve[0].at_end_ms - 300) < 10,
+          "Linear stands 300 ms at End, pressed twice");
     q0->dwell_ms = 0;
     q0->repeat = 1;
 
     printf("Standby on Start itself (approach 0)\n");
     const float approach = g_m.approach_mm;
     g_m.approach_mm = 0;
-    check(cycle(0) && zones_ok(&res[0], q0, 1.0) && res[0].verdict == INSPECT_V_OK &&
-              fabs(g_seq.curve[0].at_end_ms - 1000.0 * q0->stroke_mm / q0->press_mm_s) < 30,
-          "the zones all the same; the curve starts at the standby (Start)");
+    check(cycle(0) && fabs(res[0].peak_gf - 305) < 3 && fabs(g_seq.curve[0].at_end_ms - 1000.0 * 0.508 / 0.5) < 30,
+          "the same press; the curve starts at the standby (Start)");
     g_m.approach_mm = approach;
 
     printf("No trace buffer, then no sample stream\n");
     inspect_seq_set_trace(&g_seq, NULL, 0);
-    check(cycle(0) && zones_ok(&res[0], q0, 1.0), "zones from the samples, without the trace buffer");
+    check(cycle(0) && fabs(res[0].peak_gf - 305) < 3 && fabs(res[0].contact_mm - 0.008) < 0.004 &&
+              fabs(res[0].travel_mm - 0.5) < 0.004,
+          "contact, travel and peak from the steps, without the trace buffer");
     inspect_seq_set_trace(&g_seq, g_trace, sizeof(g_trace) / sizeof(g_trace[0]));
     g_no_samples = true;
-    check(cycle(0) && zones_ok(&res[0], q0, 2.0), "zones from the filtered force of each step");
-    zones_print(&res[0]);
+    check(cycle(0) && fabs(res[0].peak_gf - 305) < 3 && fabs(res[0].travel_mm - 0.5) < 0.004 &&
+              curve_gaps(0, g_seq.curve[0].at_end_ms - 1, false) == 0,
+          "from the filtered force of each step: the same, and the curve filled");
     g_no_samples = false;
-
     g_noise_gf = 0;
-    for (int i = 0; i < n; i++) {
-        inspect_press_t *q = &g_r.pt[i].press;
-        q->stroke_mm = 0.5f;
-        inspect_press_set_zones(q, 9);
-        for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
-            q->zone[z] = (inspect_zone_t){0};
-        }
-    }
 }
 
 /* X or A stops a few units beside the point (user, 2026-12-06: A stood 3 units short through a press) */
-/* The options of a press (2026-12-07): the force of a button that bottoms out ranged from 500 to 1800 gf
- * between watches on the machine, as their buttons sat higher or lower. */
-static void test_stop_force(void)
+/* Click and Linear (user, 2026-12-08, the customer's method): Click finds the top A of the click and the
+ * bottom B after it, stops as soon as the force rises again and backs off fast; OK below 35 %. Linear
+ * presses 1 mm past the contact and back, measured only. */
+static void test_click_linear(void)
 {
     const inspect_result_t *res = g_seq.st.res;
-    inspect_press_t *q = &g_r.pt[0].press;
-    const inspect_point_t keep_p = g_r.pt[0];
-    const sim_button_t keep_b = g_btn[0];
+    const inspect_curve_t *c = &g_seq.curve[0];
+    const inspect_point_t keep_p0 = g_r.pt[0], keep_p1 = g_r.pt[1];
+    const sim_button_t keep_b0 = g_btn[0], keep_b1 = g_btn[1];
     const double start = g_r.pt[0].pos[INSPECT_AX_IMPACT];
+    inspect_press_t *q = &g_r.pt[0].press;
     g_noise_gf = 0;
-    q->stroke_mm = 0.5f;
-    q->limit_gf = 2500;
-    inspect_press_set_zones(q, 9);
-    for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
-        q->zone[z] = (inspect_zone_t){0};
-    }
-    g_btn[0].bottom_mm = 0.2;
+
+    printf("Click: switching a point takes the customer's values\n");
+    q->click_max_pct = 50;
+    inspect_press_set_mode(q, INSPECT_MODE_CLICK);
+    check(q->mode == INSPECT_MODE_CLICK && q->stroke_mm == 0.5f && q->limit_gf == 1000.0f && q->click_max_pct == 35.0f &&
+              q->click_drop_gf == 10.0f && q->click_rise_gf == 20.0f && inspect_recipe_check(&g_r, &g_m, 0, NULL) == NULL,
+          "0.5 mm past the contact, limit 1000 gf, OK below 35 %, drop 10 gf, rise 20 gf");
+
+    printf("A click at 0.25 mm (150 gf) falling 20 %% to 120 gf, the button bottoming out 0.30 mm in\n");
+    g_btn[0].click_mm = 0.25;
+    g_btn[0].click_frac = 0.2;
+    g_btn[0].bottom_mm = 0.30;
     g_btn[0].k_hard = 5000;
+    for (int noisy = 0; noisy < 2; noisy++) {
+        g_noise_gf = noisy ? 1.0 : 0.0;
+        const bool ran = cycle(0);
+        printf("    noise %.0f gf: A %.1f gf at %+.4f mm, B %.1f gf at %+.4f mm, %.1f %%, peak %.1f gf, deepest %+.4f mm, "
+               "back off %.0f ms\n", g_noise_gf, (double)res[0].click_a_gf, (double)res[0].click_a_mm,
+               (double)res[0].click_b_gf, (double)res[0].click_b_mm, (double)res[0].click_pct, (double)res[0].peak_gf,
+               (g_impact_max - start) / UPM, (double)(c->end_ms - c->back_ms));
+        check(ran && res[0].mode == INSPECT_MODE_CLICK && res[0].click && res[0].verdict == INSPECT_V_OK,
+              "the click is found, 20 % is below 35 %: OK");
+        check(fabs(res[0].click_a_gf - 150) < 3 && fabs(res[0].click_b_gf - 120) < 3 && fabs(res[0].click_pct - 20) < 1.5,
+              "A 150 gf, B 120 gf, 20 %, within 3 gf");
+        check(fabs(res[0].click_a_mm - 0.25) < 0.006 && fabs(res[0].click_b_mm - 0.28) < 0.006,
+              "A 0.25 mm and B 0.28 mm past Start, within 6 um");
+        check((g_impact_max - start) / UPM < 0.31 && res[0].peak_gf < 160,
+              "stopped as the force rose 20 gf over B, 0.004 mm into the bottom: not pressed on");
+        check(!isnan(c->click_ms[0]) && !isnan(c->click_ms[1]) && c->click_ms[1] > c->click_ms[0] &&
+                  c->end_ms - c->back_ms < 100,
+              "the curve marks A and B; backed off fast (not 0.5 mm/s)");
+    }
+    g_noise_gf = 0;
 
-    printf("A button that bottoms out 0.2 mm in (5000 gf/mm more from there), pressed 0.5 mm past Start\n");
-    check(cycle(0) && fabs(res[0].peak_gf - 1800) < 15 && !res[0].stop_hit && res[0].zone_have == 0x1FF,
-          "to End: 1800 gf, every zone measured");
+    printf("Without the sample stream: the click on the filtered force of the steps\n");
+    g_no_samples = true;
+    check(cycle(0) && res[0].click && res[0].verdict == INSPECT_V_OK && fabs(res[0].click_pct - 20) < 2,
+          "found all the same: 20 %, OK");
+    g_no_samples = false;
 
-    printf("Stop force 300 gf\n");
-    q->stop_gf = 300;
-    check(cycle(0), "cycle ends");
-    printf("    contact %+.4f mm, travel %.4f mm, peak %.1f gf, deepest %+.4f mm, zones measured 0x%03X\n",
-           (double)res[0].contact_mm, (double)res[0].travel_mm, (double)res[0].peak_gf, (g_impact_max - start) / UPM,
-           res[0].zone_have);
-    check(res[0].stop_hit && res[0].peak_gf >= 300 && res[0].peak_gf < 315 &&
-              fabs(res[0].contact_mm + res[0].travel_mm - 0.232) < 0.003 && (g_impact_max - start) / UPM < 0.240,
-          "the press ended at 300 gf, 0.232 mm past Start (600 + 5000 gf/mm past 0.2), and went no deeper");
-    check(res[0].zone_have == 0x183 && res[0].zone_bad == 0 && res[0].verdict == INSPECT_V_MEASURED,
-          "zones at 0.1 and 0.2 mm measured in and back, the deeper ones not");
-    check(isnan(g_seq.curve[0].zone_ms[2]) && isnan(g_seq.curve[0].zone_ms[6]) && !isnan(g_seq.curve[0].zone_ms[7]) &&
-              !isnan(g_seq.curve[0].zone_ms[1]),
-          "the curve has no time for the zones never passed");
-    q->zone[2] = (inspect_zone_t){.min_gf = 0, .max_gf = 400};
-    check(cycle(0) && res[0].verdict == INSPECT_V_NG && res[0].zone_bad == 1u << 2,
-          "a zone with limits that the press did not come to: NG");
-    q->zone[2] = (inspect_zone_t){0};
+    printf("The same button falling 40 %%: NG (35 %% or more)\n");
+    g_btn[0].click_frac = 0.4;
+    check(cycle(0) && res[0].click && fabs(res[0].click_pct - 40) < 1.5 && res[0].verdict == INSPECT_V_NG &&
+              g_seq.st.verdict == INSPECT_V_NG,
+          "40 %: NG, and the watch is NG");
 
-    printf("Zones from the contact, 0.15 mm: the button sticking out 0.1 mm, then sitting 0.05 mm low\n");
-    q->stop_gf = 0;
-    q->from_contact = 1;
-    q->stroke_mm = 0.15f;
+    printf("No click: a plain spring\n");
+    g_btn[0].click_mm = 0;
     g_btn[0].bottom_mm = 0;
-    double zg[2][INSPECT_ZONES_N_MAX] = {{0}};
-    const double off[2] = {-0.1, 0.05}, c0 = 5.0 / 600.0; /* the contact force 5 gf is 8 um in */
-    bool ran = true, where = true;
-    for (int k = 0; k < 2; k++) {
-        g_btn[0].surface = start + off[k] * UPM;
-        ran = cycle(0) && ran;
-        printf("    contact %+.4f mm, travel %.4f mm, deepest %+.4f mm;", (double)res[0].contact_mm,
-               (double)res[0].travel_mm, (g_impact_max - start) / UPM);
-        zones_print(&res[0]);
-        for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
-            zg[k][z] = res[0].zone_gf[z];
-        }
-        where = where && fabs(res[0].contact_mm - (off[k] + c0)) < 0.003 && fabs(res[0].travel_mm - 0.15) < 0.004 &&
-                fabs((g_impact_max - start) / UPM - (off[k] + c0 + 0.15)) < 0.004 && res[0].zone_have == 0x1FF &&
-                res[0].verdict == INSPECT_V_MEASURED;
-    }
-    bool same = fabs(zg[0][0] - (5.0 + 18.0)) < 2.0;
-    for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
-        same = same && fabs(zg[0][z] - zg[1][z]) < 1.5;
-    }
-    check(ran && where, "each pressed 0.15 mm past its own contact, every zone measured");
-    check(same, "the zones measure the same forces on both (23 gf 0.03 mm past the contact)");
+    check(cycle(0) && !res[0].click && !res[0].no_contact && res[0].verdict == INSPECT_V_NG &&
+              fabs((g_impact_max - start) / UPM - (5.0 / 600 + 0.5)) < 0.004 && isnan(res[0].click_b_gf) &&
+              fabs(res[0].click_a_gf - 305) < 4,
+          "no click by 0.5 mm past the contact: NG; A is the highest force (305 gf)");
 
-    printf("Zones from the contact, nothing to touch within 0.15 mm past Start\n");
-    g_btn[0].surface = start + 0.4 * UPM;
-    check(cycle(0) && res[0].no_contact && res[0].verdict == INSPECT_V_NG && res[0].zone_have == 0 &&
-              (g_impact_max - start) / UPM < 0.155,
-          "not touched: NG, and Impact went no further than 0.15 mm past Start");
+    printf("Limit force before the click: the button bottoms out 0.1 mm in, 20000 gf/mm\n");
+    g_btn[0].bottom_mm = 0.1;
+    g_btn[0].k_hard = 20000;
+    check(cycle(0) && res[0].limit_hit && !res[0].click && res[0].verdict == INSPECT_V_NG && res[0].peak_gf < 1050,
+          "stopped at 1000 gf: NG, no click");
+    g_btn[0].bottom_mm = 0;
 
-    printf("Zones from the contact and stop force 200 gf: sticking out 0.1 mm, bottoms out 0.05 mm in\n");
-    g_btn[0].surface = start - 0.1 * UPM;
-    g_btn[0].bottom_mm = 0.05;
-    q->stop_gf = 200;
-    q->stroke_mm = 0.3f;
-    check(cycle(0) && res[0].stop_hit && res[0].peak_gf < 215 &&
-              fabs(res[0].contact_mm + res[0].travel_mm - (-0.1 + 0.080)) < 0.003,
-          "stopped at 200 gf, 0.080 mm into the button");
+    printf("Not touched within 0.5 mm past Start\n");
+    g_btn[0].surface = start + 0.8 * UPM;
+    check(cycle(0) && res[0].no_contact && res[0].verdict == INSPECT_V_NG && (g_impact_max - start) / UPM < 0.505,
+          "not touched: NG, Impact no further than 0.5 mm past Start");
+    g_btn[0].surface = start;
 
-    printf("Checks of the options\n");
-    q->stop_gf = 4;
-    check(inspect_recipe_check(&g_r, &g_m, 0, NULL) != NULL, "a stop force not above the contact force is refused");
-    q->stop_gf = q->limit_gf;
-    check(inspect_recipe_check(&g_r, &g_m, 0, NULL) != NULL, "a stop force not below the limit is refused");
-    q->stop_gf = 0;
-    check(inspect_recipe_check(&g_r, &g_m, 0, NULL) == NULL, "0: off");
+    printf("Linear: 1 mm past the contact and back at the measuring speed, a plain spring\n");
+    inspect_press_set_mode(q, INSPECT_MODE_LINEAR);
+    check(q->stroke_mm == 1.0f && q->limit_gf == 1000.0f && inspect_recipe_check(&g_r, &g_m, 0, NULL) == NULL,
+          "switching takes 1 mm and 1000 gf");
+    check(cycle(0) && res[0].mode == INSPECT_MODE_LINEAR && res[0].verdict == INSPECT_V_MEASURED &&
+              fabs(res[0].travel_mm - 1.0) < 0.004 && fabs(res[0].peak_gf - 605) < 5 &&
+              fabs((g_impact_max - start) / UPM - (5.0 / 600 + 1.0)) < 0.004 && c->end_ms - c->back_ms > 2500,
+          "measured, not judged: 1 mm past the contact (605 gf), released at 0.5 mm/s");
+    check(g_seq.st.verdict == INSPECT_V_MEASURED, "a watch of Linear points only: Measured");
+
+    printf("Linear P1, P3 and P4 with a Click P2 that is OK, then NG\n");
+    inspect_press_set_mode(&g_r.pt[1].press, INSPECT_MODE_CLICK);
+    g_btn[1].click_mm = 0.2;
+    g_btn[1].click_frac = 0.25;
+    g_btn[1].bottom_mm = 0.25;
+    g_btn[1].k_hard = 5000;
+    const bool mixed = cycle(-1);
+    printf("    P1 %s, P2 %s: A %.1f B %.1f %.1f %%, click %d, limit %d, no contact %d; watch %s\n",
+           inspect_verdict_text(res[0].verdict), inspect_verdict_text(res[1].verdict), (double)res[1].click_a_gf,
+           (double)res[1].click_b_gf, (double)res[1].click_pct, res[1].click, res[1].limit_hit, res[1].no_contact,
+           inspect_verdict_text(g_seq.st.verdict));
+    check(mixed && res[0].verdict == INSPECT_V_MEASURED && res[1].verdict == INSPECT_V_OK &&
+              g_seq.st.verdict == INSPECT_V_OK,
+          "the watch takes the verdict of its Click point: OK");
+    g_btn[1].click_frac = 0.5;
+    check(cycle(-1) && res[1].verdict == INSPECT_V_NG && g_seq.st.verdict == INSPECT_V_NG, "and NG");
+
+    printf("Checks and stored values\n");
+    q->mode = INSPECT_MODE_CLICK;
+    q->click_drop_gf = 0;
+    check(inspect_recipe_check(&g_r, &g_m, 0, NULL) != NULL, "a click drop of 0 is refused");
+    q->click_drop_gf = 10;
+    q->click_max_pct = 0;
+    check(inspect_recipe_check(&g_r, &g_m, 0, NULL) != NULL, "OK below 0 % is refused");
     static inspect_recipe_t r;
     r = g_r;
-    r.pt[0].press.stop_gf = NAN;
-    r.pt[0].press.from_contact = 7;
-    r.pt[0].press.reserved[1] = 9;
+    r.pt[0].press.mode = 9;
+    r.pt[0].press.click_rise_gf = NAN;
+    r.pt[0].press.click_max_pct = 300;
     inspect_recipe_sanitize(&r);
-    check(r.pt[0].press.stop_gf == 0 && r.pt[0].press.from_contact == 1 && r.pt[0].press.reserved[1] == 0,
-          "sanitized: NaN stop force off, from_contact 0 or 1");
-    check(offsetof(inspect_press_t, stop_gf) == offsetof(inspect_press_t, zone) + 9 * sizeof(inspect_zone_t),
-          "the options lie where recipe version 5 kept its unused 10th zone");
+    check(r.pt[0].press.mode == INSPECT_MODE_CLICK && r.pt[0].press.click_rise_gf == 0 &&
+              r.pt[0].press.click_max_pct == 100,
+          "sanitized: an unknown mode is Click, the click values in range");
 
-    g_r.pt[0] = keep_p;
-    g_btn[0] = keep_b;
+    g_r.pt[0] = keep_p0;
+    g_r.pt[1] = keep_p1;
+    g_btn[0] = keep_b0;
+    g_btn[1] = keep_b1;
 }
 
 static bool in_xa_settle(void) { return g_seq.st.state == INSPECT_ST_XA_SETTLE; }
@@ -1125,7 +985,7 @@ static void test_no_part(void)
     check(g_seq.st.res[0].verdict == INSPECT_V_NG && g_seq.st.res[0].no_contact && g_seq.st.verdict == INSPECT_V_NG &&
           g_seq.st.n_ng == ng + 1, "point 1 NG (not touched), cycle NG");
     check(g_seq.st.res[1].status == INSPECT_RES_DONE && g_seq.st.res[1].verdict == INSPECT_V_MEASURED &&
-          !g_seq.st.res[1].no_contact, "the other points were measured (no limits: not judged)");
+          !g_seq.st.res[1].no_contact, "the other points were measured (Linear: not judged)");
     check(at_load() && !g_xa_moved_unsafe, "ends at the load position");
     g_btn[0].present = true;
 }
@@ -1148,7 +1008,7 @@ static void test_collision(void)
 static void test_overload(void)
 {
     printf("Button far stiffer than expected\n");
-    g_btn[0].k_gf_mm = 800000; /* 2 ms at 0.5 mm/s = 800 gf: jumps over contact and limit */
+    g_btn[0].k_gf_mm = 3000000; /* 2 ms at 0.5 mm/s = 3000 gf: jumps over contact and 1.5 x the limit */
     check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE, "cycle starts");
     check(run(60000, NULL) && g_seq.st.state == INSPECT_ST_ERROR && g_seq.st.error == INSPECT_ERR_OVERLOAD,
           "stops with 'force above the limit'");
@@ -1297,7 +1157,6 @@ static void test_test_point(void)
 
     /* Start taught too deep: the limit is reached on the way to End */
     const inspect_press_t keep = g_r.pt[1].press;
-    memset(g_r.pt[1].press.zone, 0, sizeof(g_r.pt[1].press.zone));
     g_r.pt[1].press.limit_gf = 90.0f; /* 0.15 mm into the button at 600 gf/mm */
     check(start_test(1) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done && g_seq.st.state == INSPECT_ST_IDLE &&
               g_seq.st.error == INSPECT_ERR_NONE,
@@ -1306,8 +1165,6 @@ static void test_test_point(void)
               r->peak_gf < 105.0f,
           "the press stopped at the limit, about 0.15 mm past Start (NG)");
     check(g_impact_max < g_r.pt[1].pos[INSPECT_AX_IMPACT] + 0.2 * UPM, "Impact did not go on to End");
-    check(r->zone_have == ((1u << 0) | (1u << 8)) && fabs(r->zone_gf[0] - 60) < 2 && fabs(r->zone_gf[8] - 60) < 2,
-          "zones only where Impact came: 0.1 mm in and back (60 gf), not the others");
     check(impact_at(g_m.safe_impact) && !g_seq.st.fix && r->presses == 1, "backed off to safe, watch released, no second press");
     /* The same in a cycle, on the first point: NG, and the cycle goes on (user, 2026-12-07) */
     const inspect_press_t keep0 = g_r.pt[0].press;
@@ -1449,8 +1306,8 @@ int main(void)
     test_four_points();
     test_contact_offset();
     test_trace_click();
-    test_zones();
-    test_stop_force();
+    test_press_more();
+    test_click_linear();
     test_xa_exact();
     test_slow_step();
     test_no_part();

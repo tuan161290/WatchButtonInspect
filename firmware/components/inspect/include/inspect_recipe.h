@@ -3,23 +3,21 @@
  *
  * A recipe is a list of points, in the order they are measured. A point is one button: where X and
  * A put the watch, the taught Impact position Start (the probe just touches the button), and how the
- * button is pressed: from a little before Start (the standby, machine approach_mm in front of it) to
- * End, which is stroke_mm past Start, and back. The force is judged at n_zones positions (zones) along
- * that way in and out, each against a range of its own (user, 2026-12-06, "a hill": n odd, (n+1)/2
- * zones on the way in, equally spaced from Start and the last one at End, the others at the same
- * positions on the way back; 9 zones over 0.4 mm: 0.08 0.16 0.24 0.32 0.40 in, 0.32 0.24 0.16 0.08
- * out). The force of a zone is the average of the samples within INSPECT_ZONE_WIN_MM of its position,
- * on its way. (2026-12-05: equal parts of the way in, averaged over each; 12-04: three positions.)
- *
- * Two options of a press (user, 2026-12-07, after the force of one button ranged from 500 to 1800 gf
- * between watches: their buttons stick out by up to 0.37 mm more or less, and bottom out at different
- * depths, where 0.01 mm deeper is 20 to 60 gf more):
- *   - stop_gf: the press ends where the force reaches it (Impact stops there, dwells, backs off), or at
- *     End if it does not; every watch then gets at most that force. 0: off, the press goes to End.
- *   - from_contact: End and the zones are counted from where this watch's button was touched (the
- *     contact force), not from the taught Start. The button must be touched by stroke_mm past Start; the
- *     press then goes on at most stroke_mm past the contact (so never further than 2 x stroke_mm past
- *     Start).
+ * button is pressed and judged, by the customer's method (mode; user, 2026-12-08):
+ *   - Click, a button with a click: from the standby (machine approach_mm before Start) slowly to the
+ *     contact force (contact_gf), on slowly; the force rises to the top of the click A, falls at the
+ *     click (by click_drop_gf at least) to its bottom B, and the press ends as soon as it rises
+ *     click_rise_gf above B again (the button bottoms out); then Impact backs off fast (the speed
+ *     between the points). OK while the click ratio (A - B) / A x 100 is below click_max_pct (35 %).
+ *     No click within stroke_mm past the contact (0.5 mm), or the limit force (1000 gf) reached first:
+ *     NG.
+ *   - Linear: from the standby to the contact force, on stroke_mm past the contact (1 mm), dwell, and
+ *     back to the standby at the measuring speed. Measured only: the customer judges the curve.
+ * Both count from the contact of each watch, not from Start: the buttons of two watches stick out by up
+ * to 0.37 mm more or less (2026-12-07). The button must be touched by stroke_mm past Start.
+ * (Until 2026-12-08 the force was judged at zones along the way in and back, each against a range of
+ * its own, with a stop force and "from the contact" as options; the user dropped them for the
+ * customer's method.)
  * Points are added, inserted, removed and reordered freely, up to INSPECT_MAX_POINTS; a 2-button
  * and a 4-button watch are two recipes.
  *
@@ -33,6 +31,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -51,39 +50,37 @@ enum {
     INSPECT_AX_COUNT,
 };
 
-#define INSPECT_ZONES_MAX     10    /*!< Room in the results and curves (a stored recipe of version 4 had 10
-                                         zones; the 10th place now holds stop_gf and from_contact) */
-#define INSPECT_ZONES_N_MAX   9     /*!< Most zones a press has: 5 in, 4 out */
-#define INSPECT_ZONE_MM_MIN   0.01f /*!< Closest spacing of the zones */
-#define INSPECT_ZONE_WIN_MM   0.01f /*!< The force of a zone: samples this close to it, or a quarter of the
-                                         spacing if that is less */
+/** How a point is pressed and judged (inspect_press_t.mode, see the top of this file). */
+typedef enum {
+    INSPECT_MODE_CLICK,  /*!< To the click and just past it: the click ratio (A - B) / A */
+    INSPECT_MODE_LINEAR, /*!< stroke_mm past the contact and back: measured, not judged */
+    INSPECT_MODE_COUNT,
+} inspect_mode_t;
 
-/** Force wanted at one zone of the press: the average of the samples around its position. */
-typedef struct {
-    float min_gf;        /*!< 0: no lower limit */
-    float max_gf;        /*!< 0: not set, the zone is measured but not judged */
-} inspect_zone_t;
+/* The customer's values (user, 2026-12-08): a new point, and a point switched to Click or Linear */
+#define INSPECT_CLICK_STROKE_MM  0.5f    /*!< No click this far past the contact: NG */
+#define INSPECT_CLICK_LIMIT_GF   1000.0f /*!< Limit force of Click and Linear */
+#define INSPECT_CLICK_MAX_PCT    35.0f   /*!< OK below this click ratio */
+#define INSPECT_CLICK_DROP_GF    10.0f   /*!< First guess until the logs of the customer's watches */
+#define INSPECT_CLICK_RISE_GF    20.0f   /*!< Same */
+#define INSPECT_LINEAR_STROKE_MM 1.0f
 
 /** How one button is pressed (from standby to End and back) and judged. */
 typedef struct {
-    float press_mm_s;    /*!< Measuring speed, pressing and releasing */
+    float press_mm_s;    /*!< Measuring speed, pressing (and releasing, Linear) */
     float contact_gf;    /*!< Force that counts as touching: the measured contact (travel 0) is there */
-    float limit_gf;      /*!< Above this force the cycle stops with an error */
-    float stroke_mm;     /*!< Start to End (from_contact: the contact to End) */
-    uint16_t dwell_ms;   /*!< Hold at End */
+    float limit_gf;      /*!< Reaching this force ends the press: NG */
+    float stroke_mm;     /*!< Farthest past the contact (End); the button must be touched by this past Start */
+    uint16_t dwell_ms;   /*!< Linear: hold at End (Click backs off at once) */
     uint8_t repeat;      /*!< Presses per cycle, 1..INSPECT_REPEAT_MAX */
-    uint8_t n_zones;     /*!< Zones, odd, 1..INSPECT_ZONES_N_MAX (inspect_zone_mm) */
-    inspect_zone_t zone[INSPECT_ZONES_N_MAX]; /*!< In the order Impact passes them; past n_zones: zero */
-    /* Version 5 kept a 10th zone here, always zero (never more than 9 zones): a stored recipe loads as it
-       is, with both options off, and firmware without them reads it as before. */
-    float stop_gf;       /*!< > 0: the press ends where the force reaches this (above contact_gf, below
-                              limit_gf); 0: at End (see the top of this file) */
-    uint8_t from_contact; /*!< 1: End and the zones from the contact of the press, not from Start */
-    uint8_t reserved[3];
+    uint8_t mode;        /*!< inspect_mode_t */
+    float click_max_pct; /*!< Click: OK while (A - B) / A x 100 is below this */
+    float click_drop_gf; /*!< Click: the force must fall this far below its top A to be the click */
+    float click_rise_gf; /*!< Click: after the click, the force rising this far above its bottom B ends the press */
 } inspect_press_t;
 
-_Static_assert(sizeof(inspect_press_t) == 4 * 4 + 4 + 10 * sizeof(inspect_zone_t),
-               "inspect_press_t keeps the layout of recipe version 5");
+/* Recipe version 6 (inspect.c) */
+_Static_assert(sizeof(inspect_press_t) == 32, "inspect_press_t of recipe version 6");
 
 #define INSPECT_STROKE_MM_MAX 10.0f
 
@@ -129,6 +126,7 @@ typedef struct {
 #define INSPECT_SETTLE_MS_MAX   5000
 #define INSPECT_APPROACH_MM_MAX 5.0f
 
+/** A Click press with the customer's values. */
 void inspect_press_defaults(inspect_press_t *p);
 void inspect_machine_defaults(inspect_machine_t *m);
 
@@ -138,8 +136,7 @@ void inspect_recipe_init(inspect_recipe_t *r, const char *name);
 /**
  * Add a point before index `at` (-1 or n_points: at the end). The press settings are copied from
  * the point that was last before it (the defaults for the first point), so a new button only
- * needs its positions and force limits (they are each button's own and start unset). pos[] is X, A
- * and Start.
+ * needs its positions. pos[] is X, A and Start.
  * @param name NULL: "P<n>"
  * @return its index, or -1 if the recipe is full or `at` is out of range
  */
@@ -150,22 +147,13 @@ bool inspect_recipe_remove(inspect_recipe_t *r, int i);
 /** Move point `from` so that it becomes point `to`; the others keep their order. */
 bool inspect_recipe_move(inspect_recipe_t *r, int from, int to);
 
-/** The force limits of a zone are set. */
-bool inspect_zone_set(const inspect_zone_t *z);
+/** Switch the method of a press. It takes the customer's values of that method (INSPECT_CLICK_* and
+ *  INSPECT_LINEAR_STROKE_MM: the press distance, the limit force, the click settings). An unknown mode,
+ *  or the one it has, changes nothing. */
+void inspect_press_set_mode(inspect_press_t *q, int mode);
 
-/** Zones on the way in: (n_zones + 1) / 2; the last of them is at End. */
-int inspect_zones_in(const inspect_press_t *q);
-
-/** Distance between two zones on the same way: stroke_mm / inspect_zones_in(). */
-float inspect_zone_step_mm(const inspect_press_t *q);
-
-/** Position of zone `i`, mm from Start (from_contact: from the contact); `back` (may be NULL): it is on
- *  the way back. */
-float inspect_zone_mm(const inspect_press_t *q, int i, bool *back);
-
-/** Set the number of zones: odd (an even number goes one up), 1..INSPECT_ZONES_N_MAX; the limits of
- *  the zones that no longer exist are cleared, the others are kept. */
-void inspect_press_set_zones(inspect_press_t *q, int n);
+/** "Click", "Linear" */
+const char *inspect_mode_text(int mode);
 
 /** Bring every value of a stored recipe / machine setup into its range (after loading). */
 void inspect_recipe_sanitize(inspect_recipe_t *r);

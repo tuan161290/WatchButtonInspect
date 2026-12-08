@@ -38,19 +38,20 @@ static const char *TAG = "inspect";
  * of release_mm. Version 1 data is converted when loaded (recipe_from_v1, machine load).
  * Recipe 3 (2026-12-04): stroke_mm in place of the taught End, check positions with force limits.
  * Recipe 4 (2026-12-05): zones (the press distance in up to 10 equal parts, the average force of each)
- * in place of the three check positions; no stops at the positions any more (recipe_from_v3).
- * Recipe 5 (2026-12-06): the same layout; the zones are positions on the way in and back (a hill,
- * inspect_recipe.h), so the limits of version 4 mean something else: they are cleared and every point
- * gets 9 zones (recipe_from_v4).
- * Still recipe 5 (2026-12-07): stop_gf and from_contact took the place of the 10th zone, which version 5
- * never used and kept zero; so version 5 data loads with both off, and firmware before them reads a
- * recipe written now as before (the options are lost there, nothing else).
+ * in place of the three check positions; no stops at the positions any more.
+ * Recipe 5 (2026-12-06): the same layout; the zones are positions on the way in and back (a hill).
+ * Still recipe 5 (2026-12-07): a stop force and "from the contact" in the place of the 10th zone.
+ * Recipe 6 (2026-12-08): the customer's method, Click or Linear, in place of the zones and their options
+ * (a press of 32 bytes). Older versions keep the names, positions, the measuring speed, the contact force,
+ * the dwell and the repeats; every point becomes Click with the customer's values (recipe_from_v5 ...).
+ * Firmware before version 6 does not read a recipe written now: it starts an empty model (saving there
+ * would overwrite the stored one).
  * Machine 3 (2026-11-26): vacuum_ms added at the end; versions 1 and 2 load into the front.
  * Machine 4 (2026-12-05): vacuum_ms is clamp_ms, and fix_ms took the reserved place behind it.
  * Machine 5 (2026-12-06): use_clamp and 3 reserved bytes added at the end; versions 3 and 4 load into
  * the front and get the default (the clamp not used: the user's fixture holds the watch with fix only). */
 #define MACHINE_VERSION  5
-#define RECIPE_VERSION   5
+#define RECIPE_VERSION   6
 #define KEY_MACHINE      "insp_m"
 
 typedef struct {
@@ -81,6 +82,34 @@ typedef struct {
     uint16_t reserved;
     inspect_recipe_t r;
 } recipe_blob_t;
+
+/* Versions 4 and 5 layout of a recipe, only to convert it. */
+typedef struct {
+    float press_mm_s, contact_gf, limit_gf, stroke_mm;
+    uint16_t dwell_ms;
+    uint8_t repeat, n_zones;
+    uint8_t zones[80]; /* the force range of 9 zones, the stop force and the options: dropped */
+} press_v5_t;
+
+typedef struct {
+    char name[INSPECT_NAME_LEN];
+    uint8_t enabled;
+    uint8_t reserved[3];
+    int32_t pos[INSPECT_AX_COUNT];
+    press_v5_t press;
+} point_v5_t;
+
+typedef struct {
+    uint16_t version;
+    uint16_t reserved;
+    char name[INSPECT_NAME_LEN];
+    uint8_t n_points;
+    uint8_t reserved2[3];
+    point_v5_t pt[INSPECT_MAX_POINTS];
+} recipe_blob_v5_t;
+
+/* The size versions 4 and 5 were stored with */
+_Static_assert(sizeof(recipe_blob_v5_t) == 2136, "recipe version 5 layout");
 
 /* Version 3 layout of a recipe, only to convert it: three check positions, each with a force range. */
 typedef struct {
@@ -163,6 +192,7 @@ static EXT_RAM_BSS_ATTR recipe_blob_t s_blob;
 static EXT_RAM_BSS_ATTR recipe_blob_v1_t s_blob_v1;
 static EXT_RAM_BSS_ATTR recipe_blob_v2_t s_blob_v2;
 static EXT_RAM_BSS_ATTR recipe_blob_v3_t s_blob_v3;
+static EXT_RAM_BSS_ATTR recipe_blob_v5_t s_blob_v5;
 static EXT_RAM_BSS_ATTR inspect_trace_pt_t s_trace[TRACE_CAP];
 static inspect_sample_t s_samples[STEP_SAMPLES];
 static inspect_machine_t s_machine;
@@ -646,36 +676,36 @@ static void recipe_key(uint8_t slot, char *key, size_t len)
     snprintf(key, len, "insp_r%u", (unsigned)slot);
 }
 
-/* Version 4 had the same layout, with zones that were equal parts of the way in. Their limits are
- * cleared (they no longer fit the zones), every point gets the default zones.
- * @return true if there were limits */
-static bool recipe_from_v4(inspect_recipe_t *r)
+/* The press of an older version: its measuring speed, contact force, dwell and repeats; Click with the
+ * customer's values (the press distance and the limit force were for the zones). */
+static void press_from_old(inspect_press_t *q, float press_mm_s, float contact_gf, uint16_t dwell_ms, uint8_t repeat)
 {
-    bool limits = false;
-    for (int i = 0; i < INSPECT_MAX_POINTS; i++) {
-        inspect_press_t *q = &r->pt[i].press;
-        for (int z = 0; z < INSPECT_ZONES_N_MAX; z++) {
-            limits = limits || inspect_zone_set(&q->zone[z]);
-        }
-        /* its 10th zone lies where stop_gf and from_contact are now */
-        inspect_zone_t tenth;
-        memcpy(&tenth, &q->stop_gf, sizeof(tenth));
-        limits = limits || inspect_zone_set(&tenth);
-        memset(q->zone, 0, sizeof(q->zone));
-        q->stop_gf = 0.0f;
-        q->from_contact = 0;
-        memset(q->reserved, 0, sizeof(q->reserved));
-        q->n_zones = INSPECT_ZONES_N_MAX;
-    }
-    return limits;
+    inspect_press_defaults(q);
+    q->press_mm_s = press_mm_s;
+    q->contact_gf = contact_gf;
+    q->dwell_ms = dwell_ms;
+    q->repeat = repeat;
 }
 
-/* Everything is kept but the checks: the press gets the default zones, without force ranges (none were
- * set on the machine on 2026-12-05).
- * @return true if a check had a range (now lost) */
-static bool recipe_from_v3(const recipe_blob_v3_t *o, inspect_recipe_t *r)
+/* Versions 5 and 4 (zones) */
+static void recipe_from_v5(const recipe_blob_v5_t *o, inspect_recipe_t *r)
 {
-    bool ranges = false;
+    inspect_recipe_init(r, NULL);
+    memcpy(r->name, o->name, sizeof(r->name));
+    r->n_points = o->n_points > INSPECT_MAX_POINTS ? INSPECT_MAX_POINTS : o->n_points;
+    for (int i = 0; i < r->n_points; i++) {
+        const point_v5_t *a = &o->pt[i];
+        inspect_point_t *b = &r->pt[i];
+        memcpy(b->name, a->name, sizeof(b->name));
+        b->enabled = a->enabled;
+        memcpy(b->pos, a->pos, sizeof(b->pos));
+        press_from_old(&b->press, a->press.press_mm_s, a->press.contact_gf, a->press.dwell_ms, a->press.repeat);
+    }
+}
+
+/* Version 3 (three check positions) */
+static void recipe_from_v3(const recipe_blob_v3_t *o, inspect_recipe_t *r)
+{
     inspect_recipe_init(r, NULL);
     memcpy(r->name, o->name, sizeof(r->name));
     r->n_points = o->n_points > INSPECT_MAX_POINTS ? INSPECT_MAX_POINTS : o->n_points;
@@ -685,24 +715,11 @@ static bool recipe_from_v3(const recipe_blob_v3_t *o, inspect_recipe_t *r)
         memcpy(b->name, a->name, sizeof(b->name));
         b->enabled = a->enabled;
         memcpy(b->pos, a->pos, sizeof(b->pos));
-        inspect_press_defaults(&b->press);
-        b->press.press_mm_s = a->press.press_mm_s;
-        b->press.contact_gf = a->press.contact_gf;
-        b->press.limit_gf = a->press.limit_gf;
-        b->press.stroke_mm = a->press.stroke_mm;
-        b->press.dwell_ms = a->press.dwell_ms;
-        b->press.repeat = a->press.repeat;
-        bool set = false;
-        for (int k = 0; k < 3; k++) {
-            set = set || a->press.chk[k].max_gf > 0.0f;
-        }
-        ranges = ranges || set;
+        press_from_old(&b->press, a->press.press_mm_s, a->press.contact_gf, a->press.dwell_ms, a->press.repeat);
     }
-    return ranges;
 }
 
-/* Everything but End is kept. The stroke is the default: End was in drive units, and their mm are not
- * known for sure before the bus runs. The force limits start unset. */
+/* Version 2 (a taught End) */
 static void recipe_from_v2(const recipe_blob_v2_t *o, inspect_recipe_t *r)
 {
     inspect_recipe_init(r, NULL);
@@ -714,17 +731,11 @@ static void recipe_from_v2(const recipe_blob_v2_t *o, inspect_recipe_t *r)
         memcpy(b->name, a->name, sizeof(b->name));
         b->enabled = a->enabled;
         memcpy(b->pos, a->pos, sizeof(b->pos));
-        inspect_press_defaults(&b->press);
-        b->press.press_mm_s = a->press_mm_s;
-        b->press.contact_gf = a->contact_gf;
-        b->press.limit_gf = a->limit_gf;
-        b->press.dwell_ms = a->dwell_ms;
-        b->press.repeat = a->repeat;
+        press_from_old(&b->press, a->press_mm_s, a->contact_gf, a->dwell_ms, a->repeat);
     }
 }
 
-/* Names, X, A and the press speed, forces and repeats are kept; the old standby becomes Start: it
- * has to be taught again. */
+/* Version 1: the old standby becomes Start, it has to be taught again. */
 static void recipe_from_v1(const recipe_blob_v1_t *o, inspect_recipe_t *r)
 {
     inspect_recipe_init(r, NULL);
@@ -736,12 +747,7 @@ static void recipe_from_v1(const recipe_blob_v1_t *o, inspect_recipe_t *r)
         memcpy(b->name, a->name, sizeof(b->name));
         b->enabled = a->enabled;
         memcpy(b->pos, a->pos, sizeof(b->pos));
-        inspect_press_defaults(&b->press);
-        b->press.press_mm_s = a->press_mm_s;
-        b->press.contact_gf = a->contact_gf;
-        b->press.limit_gf = a->limit_gf;
-        b->press.dwell_ms = a->dwell_ms;
-        b->press.repeat = a->repeat;
+        press_from_old(&b->press, a->press_mm_s, a->contact_gf, a->dwell_ms, a->repeat);
     }
 }
 
@@ -753,36 +759,26 @@ static void recipe_load_locked(uint8_t slot)
     if (machine_store_load(key, &s_blob, sizeof(s_blob)) == ESP_OK && s_blob.version == RECIPE_VERSION) {
         s_recipe = s_blob.r;
         inspect_recipe_sanitize(&s_recipe);
-    } else if (machine_store_load(key, &s_blob, sizeof(s_blob)) == ESP_OK && s_blob.version == 4) {
-        s_recipe = s_blob.r;
-        const bool limits = recipe_from_v4(&s_recipe);
+    } else if (machine_store_load(key, &s_blob_v5, sizeof(s_blob_v5)) == ESP_OK &&
+               (s_blob_v5.version == 5 || s_blob_v5.version == 4)) {
+        recipe_from_v5(&s_blob_v5, &s_recipe);
         inspect_recipe_sanitize(&s_recipe);
-        if (limits) {
-            ESP_LOGW(TAG, "recipe %u converted from version 4: the zones are now %d positions in and back, "
-                     "their force limits were cleared: set them again", (unsigned)slot + 1, INSPECT_ZONES_N_MAX);
-        } else {
-            ESP_LOGI(TAG, "recipe %u converted from version 4: %d zones in and back", (unsigned)slot + 1,
-                     INSPECT_ZONES_N_MAX);
-        }
+        ESP_LOGW(TAG, "recipe %u converted from version %u: every point Click with the customer's values, "
+                 "the zones and their limits dropped", (unsigned)slot + 1, (unsigned)s_blob_v5.version);
     } else if (machine_store_load(key, &s_blob_v3, sizeof(s_blob_v3)) == ESP_OK && s_blob_v3.version == 3) {
-        const bool ranges = recipe_from_v3(&s_blob_v3, &s_recipe);
+        recipe_from_v3(&s_blob_v3, &s_recipe);
         inspect_recipe_sanitize(&s_recipe);
-        if (ranges) {
-            ESP_LOGW(TAG, "recipe %u converted from version 3: the force ranges of the checks were dropped, "
-                     "set the zone limits", (unsigned)slot + 1);
-        } else {
-            ESP_LOGI(TAG, "recipe %u converted from version 3: %d zones per point, no force ranges yet",
-                     (unsigned)slot + 1, INSPECT_ZONES_N_MAX);
-        }
+        ESP_LOGW(TAG, "recipe %u converted from version 3: every point Click with the customer's values",
+                 (unsigned)slot + 1);
     } else if (machine_store_load(key, &s_blob_v2, sizeof(s_blob_v2)) == ESP_OK && s_blob_v2.version == 2) {
         recipe_from_v2(&s_blob_v2, &s_recipe);
         inspect_recipe_sanitize(&s_recipe);
-        ESP_LOGW(TAG, "recipe %u converted from version 2: check the press distance, set the force limits",
+        ESP_LOGW(TAG, "recipe %u converted from version 2: every point Click with the customer's values",
                  (unsigned)slot + 1);
     } else if (machine_store_load(key, &s_blob_v1, sizeof(s_blob_v1)) == ESP_OK && s_blob_v1.version == 1) {
         recipe_from_v1(&s_blob_v1, &s_recipe);
         inspect_recipe_sanitize(&s_recipe);
-        ESP_LOGW(TAG, "recipe %u converted from version 1: teach Start of every point, set the force limits", (unsigned)slot + 1);
+        ESP_LOGW(TAG, "recipe %u converted from version 1: teach Start of every point", (unsigned)slot + 1);
     } else {
         char name[INSPECT_NAME_LEN];
         snprintf(name, sizeof(name), "Model %u", (unsigned)slot + 1);
