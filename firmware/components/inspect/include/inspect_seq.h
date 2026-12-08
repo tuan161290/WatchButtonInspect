@@ -30,9 +30,10 @@
  * INSPECT_ERR_XA_OFF.
  *
  * Judgement (press.mode, inspect_recipe.h; the customer's method, user 2026-12-08): both modes count
- * from the contact the step saw (the filtered force reaching contact_gf): the press is sent 2 x
- * stroke_mm past Start and stopped stroke_mm past the contact, or stroke_mm past Start if nothing was
- * touched by then (NG, not touched). Click follows the filtered force from the contact on: its top A,
+ * from the contact the step saw (the filtered force reaching contact_gf): the press is sent
+ * INSPECT_SEARCH_MM + stroke_mm past Start and stopped stroke_mm past the contact, or INSPECT_SEARCH_MM
+ * past Start if nothing was touched by then (NG, not touched; user 2026-12-08: it goes on until it
+ * touches, until then it stopped stroke_mm past Start). Click follows the filtered force from the contact on: its top A,
  * then, once it fell click_drop_gf below A (the click), its bottom B; when it rises click_rise_gf above B
  * again Impact is stopped there and, without a dwell, backs off to the standby at the speed between the
  * points. The trace then gives A and B again on the smoothed force (the same rule), and the point is OK
@@ -261,8 +262,9 @@ typedef struct {
  * Force against time for the last press of a point (user, 2026-12-07: the boss wants the force over
  * time). Time 0 is when the press starts from the standby; the curve goes on through the dwell at End
  * and the release back to the standby. Every bin is bin_ms long and holds the average of the load-cell
- * samples in it; NAN: none. A bin is in press[] while Impact goes in or stands at End, in release[]
- * once it backs off. end_ms is the end of the release: expected from the speed until the release
+ * samples in it; NAN: none. The bins are sized for a press that touches near Start; a press that goes
+ * on past them (a late contact) makes every two bins one, at twice bin_ms. A bin is in press[] while
+ * Impact goes in or stands at End, in release[] once it backs off. end_ms is the end of the release: expected from the speed until the release
  * starts, then from where it goes, and at least the last sample.
  * The Main page draws the part around the contact (from the point's Contact force on).
  */

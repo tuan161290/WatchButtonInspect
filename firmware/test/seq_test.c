@@ -792,10 +792,18 @@ static void test_click_linear(void)
           "stopped at 1000 gf: NG, no click");
     g_btn[0].bottom_mm = 0;
 
-    printf("Not touched within 0.5 mm past Start\n");
+    printf("The button 0.8 mm past Start: the press goes on until it touches (user, 2026-12-08)\n");
     g_btn[0].surface = start + 0.8 * UPM;
-    check(cycle(0) && res[0].no_contact && res[0].verdict == INSPECT_V_NG && (g_impact_max - start) / UPM < 0.505,
-          "not touched: NG, Impact no further than 0.5 mm past Start");
+    check(cycle(0) && !res[0].no_contact && fabs(res[0].contact_mm - (0.8 + 5.0 / 600)) < 0.004 &&
+              fabs((g_impact_max - start) / UPM - (0.8 + 5.0 / 600 + 0.5)) < 0.004 && fabs(res[0].click_a_gf - 305) < 4,
+          "touched 0.808 mm past Start, then on 0.5 mm past the contact (a plain spring, no click: NG)");
+
+    printf("Not touched within %.1f mm past Start\n", (double)INSPECT_SEARCH_MM);
+    g_btn[0].surface = start + (INSPECT_SEARCH_MM + 0.3) * UPM;
+    check(cycle(0) && res[0].no_contact && res[0].verdict == INSPECT_V_NG &&
+              (g_impact_max - start) / UPM < INSPECT_SEARCH_MM + 0.005 &&
+              (g_impact_max - start) / UPM > INSPECT_SEARCH_MM - 0.005,
+          "not touched: NG, Impact stopped 2 mm past Start");
     g_btn[0].surface = start;
 
     printf("Linear: 1 mm past the contact and back at the measuring speed, a plain spring\n");
@@ -807,6 +815,25 @@ static void test_click_linear(void)
               fabs((g_impact_max - start) / UPM - (5.0 / 600 + 1.0)) < 0.004 && c->end_ms - c->back_ms > 2500,
           "measured, not judged: 1 mm past the contact (605 gf), released at 0.5 mm/s");
     check(g_seq.st.verdict == INSPECT_V_MEASURED, "a watch of Linear points only: Measured");
+
+    printf("Linear, the button 1.9 mm past Start: a longer press than the bins were made for\n");
+    const float bin0 = c->bin_ms;
+    g_btn[0].surface = start + 1.9 * UPM;
+    const bool late = cycle(0);
+    printf("    bin %.2f -> %.2f ms, End at %.0f ms, back at %.0f ms, end %.0f ms\n", (double)bin0, (double)c->bin_ms,
+           (double)c->at_end_ms, (double)c->back_ms, (double)c->end_ms);
+    check(late && !res[0].no_contact && fabs(res[0].contact_mm - (1.9 + 5.0 / 600)) < 0.004 &&
+              fabs(res[0].travel_mm - 1.0) < 0.004 && fabs(res[0].peak_gf - 605) < 5,
+          "touched 1.908 mm past Start, 1 mm past the contact (605 gf)");
+    check(fabs(c->bin_ms - 2.0f * bin0) < 0.01f && c->end_ms <= INSPECT_CURVE_BINS * c->bin_ms &&
+              curve_gaps(0, c->at_end_ms - 1, false) == 0 && curve_gaps(c->back_ms + c->bin_ms, c->end_ms - 1, true) == 0,
+          "the bins twice as long: the whole press in them, no gap in or back");
+    const double near_end = c->at_end_ms - 2.0 * c->bin_ms;
+    const float f_end = curve_at_ms(near_end, false), mm_end = curve_pos_at_ms(near_end);
+    printf("    %.0f ms: %.1f gf at %+.3f mm\n", near_end, (double)f_end, (double)mm_end);
+    check(fabs(mm_end - 2.908) < 0.15 && fabs(f_end - 600.0 * (mm_end - 1.9)) < 10,
+          "just before End: the force of the spring at the position of the bin (600 gf/mm past 1.9 mm)");
+    g_btn[0].surface = start;
 
     printf("Linear P1, P3 and P4 with a Click P2 that is OK, then NG\n");
     inspect_press_set_mode(&g_r.pt[1].press, INSPECT_MODE_CLICK);

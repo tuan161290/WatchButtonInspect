@@ -104,9 +104,16 @@ static int32_t standby_pos(const inspect_seq_t *s, const inspect_point_t *p)
     return ((int64_t)sb - s->m.safe_impact) * s->m.impact_dir < 0 ? s->m.safe_impact : sb;
 }
 
-/* Where the press move is sent: 2 x stroke_mm past Start; it is stopped stroke_mm past the contact
- * (press_short). */
+/* Where the press move is sent: far enough for a contact INSPECT_SEARCH_MM past Start and stroke_mm past
+ * it; it is stopped stroke_mm past the contact, or INSPECT_SEARCH_MM past Start untouched (press_short). */
 static int32_t end_pos(const inspect_seq_t *s, const inspect_point_t *p)
+{
+    return forward(s, p->pos[AX_I], mm_to_units(s, INSPECT_SEARCH_MM + p->press.stroke_mm));
+}
+
+/* Where the press is expected to end, for the size of the curve's bins: 2 x stroke_mm past Start (a
+ * contact near Start) */
+static int32_t expect_pos(const inspect_seq_t *s, const inspect_point_t *p)
 {
     return forward(s, p->pos[AX_I], mm_to_units(s, 2.0f * p->press.stroke_mm));
 }
@@ -154,13 +161,14 @@ static float curve_ms(const inspect_seq_t *s, uint32_t t_us)
 }
 
 /* Start the curve of the current point as its press starts from the standby (time 0), after
- * press_begin. The bins cover the press - in to End, the dwell, back to the standby - with a quarter to
- * spare. The end of the release is expected from the measuring speed until it is seen. */
+ * press_begin. The bins cover the expected press - in to End (expect_pos), the dwell, back to the
+ * standby - with a quarter to spare; a longer one halves them (curve_halve). The end of the release is
+ * expected from the measuring speed until it is seen. */
 static void curve_begin(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p)
 {
     inspect_curve_t *c = &s->curve[s->st.point];
     const inspect_press_t *q = &p->press;
-    const int32_t sb = standby_pos(s, p), end = end_pos(s, p);
+    const int32_t sb = standby_pos(s, p), end = expect_pos(s, p);
     curve_clear(c);
     s->curve_t0 = in->t_us;
     memset(s->curve_n, 0, sizeof(s->curve_n));
@@ -169,6 +177,51 @@ static void curve_begin(inspect_seq_t *s, const inspect_in_t *in, const inspect_
     const float t_end = press_ms(p, gap_mm(s, sb, end));
     c->bin_ms = 1.25f * (2.0f * t_end + (float)q->dwell_ms) / (float)INSPECT_CURVE_BINS;
     c->end_ms = 2.0f * t_end + (float)q->dwell_ms;
+}
+
+/* Mean of two bin values (NAN: none), weighted by their samples */
+static float mean2(float a, uint32_t na, float b, uint32_t nb)
+{
+    if (isnan(a)) {
+        return b;
+    }
+    if (isnan(b)) {
+        return a;
+    }
+    na = na ? na : 1;
+    nb = nb ? nb : 1;
+    return (float)(((double)a * na + (double)b * nb) / (double)(na + nb));
+}
+
+/* The press went on past the bins (a late contact): every two bins become one, twice as long. */
+static void curve_halve(inspect_seq_t *s)
+{
+    inspect_curve_t *c = &s->curve[s->st.point];
+    for (int i = 0; i < INSPECT_CURVE_BINS / 2; i++) {
+        const int a = 2 * i, b = a + 1;
+        /* curve_n counts the samples of the array curve_back names; the other one has at least one */
+        const uint32_t pa = s->curve_back[a] ? 1 : s->curve_n[a], pb = s->curve_back[b] ? 1 : s->curve_n[b];
+        const uint32_t ra = s->curve_back[a] ? s->curve_n[a] : 1, rb = s->curve_back[b] ? s->curve_n[b] : 1;
+        c->press[i] = mean2(c->press[a], pa, c->press[b], pb);
+        c->release[i] = mean2(c->release[a], ra, c->release[b], rb);
+        c->pos[i] = mean2(c->pos[a], s->curve_pn[a], c->pos[b], s->curve_pn[b]);
+        const uint8_t back = s->curve_back[b]; /* the later one: where new samples of this time go */
+        uint32_t n = (s->curve_back[a] == back ? s->curve_n[a] : 0) + s->curve_n[b];
+        s->curve_n[i] = (uint16_t)(n < UINT16_MAX ? n : UINT16_MAX);
+        s->curve_back[i] = back;
+        n = (uint32_t)s->curve_pn[a] + s->curve_pn[b];
+        s->curve_pn[i] = (uint16_t)(n < UINT16_MAX ? n : UINT16_MAX);
+    }
+    for (int i = INSPECT_CURVE_BINS / 2; i < INSPECT_CURVE_BINS; i++) {
+        c->press[i] = NAN;
+        c->release[i] = NAN;
+        c->pos[i] = NAN;
+        s->curve_n[i] = 0;
+        s->curve_back[i] = 0;
+        s->curve_pn[i] = 0;
+    }
+    c->bin_ms *= 2.0f;
+    c->seq++;
 }
 
 /* A load-cell sample taken at t_us into its bin: the average of the samples there. A bin Impact
@@ -180,7 +233,11 @@ static void curve_put(inspect_seq_t *s, uint32_t t_us, float gf, int32_t pos, bo
     if (ms < 0.0f || !(c->bin_ms > 0.0f)) {
         return;
     }
-    const int b = (int)(ms / c->bin_ms);
+    int b = (int)(ms / c->bin_ms);
+    for (int k = 0; b >= INSPECT_CURVE_BINS && k < 8; k++) { /* 8 halvings: 256 x as long as expected */
+        curve_halve(s);
+        b = (int)(ms / c->bin_ms);
+    }
     if (b >= INSPECT_CURVE_BINS) {
         return;
     }
@@ -1004,14 +1061,15 @@ static void st_tare(inspect_seq_t *s, const inspect_in_t *in)
 }
 
 /* The press ends before the target of its move: Click past the click; also stroke_mm past the contact,
- * or stroke_mm past Start with nothing touched. */
+ * or INSPECT_SEARCH_MM past Start with nothing touched. */
 static bool press_short(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p)
 {
     const inspect_press_t *q = &p->press;
     if (q->mode == INSPECT_MODE_CLICK && s->ck_phase == CK_DONE) {
         return true;
     }
-    const int32_t lim = forward(s, s->contact ? s->contact_pos : p->pos[AX_I], mm_to_units(s, q->stroke_mm));
+    const int32_t lim = s->contact ? forward(s, s->contact_pos, mm_to_units(s, q->stroke_mm))
+                                   : forward(s, p->pos[AX_I], mm_to_units(s, INSPECT_SEARCH_MM));
     return !deeper(s, lim, in->ax[AX_I].pos);
 }
 

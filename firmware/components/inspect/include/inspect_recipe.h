@@ -14,7 +14,8 @@
  *   - Linear: from the standby to the contact force, on stroke_mm past the contact (1 mm), dwell, and
  *     back to the standby at the measuring speed. Measured only: the customer judges the curve.
  * Both count from the contact of each watch, not from Start: the buttons of two watches stick out by up
- * to 0.37 mm more or less (2026-12-07). The button must be touched by stroke_mm past Start.
+ * to 0.37 mm more or less (2026-12-07). The press goes on from Start until the button is touched (user,
+ * 2026-12-08: "go until it touches"), at most INSPECT_SEARCH_MM past Start; not touched by then: NG.
  * (Until 2026-12-08 the force was judged at zones along the way in and back, each against a range of
  * its own, with a stop force and "from the contact" as options; the user dropped them for the
  * customer's method.)
@@ -64,13 +65,16 @@ typedef enum {
 #define INSPECT_CLICK_DROP_GF    10.0f   /*!< First guess until the logs of the customer's watches */
 #define INSPECT_CLICK_RISE_GF    20.0f   /*!< Same */
 #define INSPECT_LINEAR_STROKE_MM 1.0f
+/** The contact is looked for up to this far past Start (from the standby approach_mm before it); not
+ * touched by then: NG, not touched. The probe stops at the limit force on anything harder. */
+#define INSPECT_SEARCH_MM 2.0f
 
 /** How one button is pressed (from standby to End and back) and judged. */
 typedef struct {
     float press_mm_s;    /*!< Measuring speed, pressing (and releasing, Linear) */
     float contact_gf;    /*!< Force that counts as touching: the measured contact (travel 0) is there */
     float limit_gf;      /*!< Reaching this force ends the press: NG */
-    float stroke_mm;     /*!< Farthest past the contact (End); the button must be touched by this past Start */
+    float stroke_mm;     /*!< Farthest past the contact (End); the contact is looked for up to INSPECT_SEARCH_MM past Start */
     uint16_t dwell_ms;   /*!< Linear: hold at End (Click backs off at once) */
     uint8_t repeat;      /*!< Presses per cycle, 1..INSPECT_REPEAT_MAX */
     uint8_t mode;        /*!< inspect_mode_t */
