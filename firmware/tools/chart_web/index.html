@@ -1,0 +1,1325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Force over time</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface-1: #ffffff;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11, 11, 11, 0.10);
+  --series-1: #257de0;   /* press: the way in and the dwell at End */
+  --series-2: #f47230;   /* release: the way back */
+  --series-3: #00b894;   /* Impact position (its own chart under the force) */
+  --ref: #191919;        /* the reference curve */
+  --good: #0aac23;
+  --good-text: #006c10;
+  --good-bg: #dff6dd;
+  --caution-text: #9d5d00;
+  --caution-bg: #fff4ce;
+  --critical: #dc3c3d;
+  --critical-bg: #fde7e9;
+  --neutral: #8a8a8a;
+  --neutral-bg: #efefef;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface-1: #191919;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.10);
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --ref: #efefef;
+    --good-text: #53c556;
+    --good-bg: #133a18;
+    --caution-text: #fbb315;
+    --caution-bg: #3a2e0a;
+    --critical-bg: #3d1517;
+    --neutral: #9c9c9c;
+    --neutral-bg: #2a2a2a;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--page);
+  color: var(--text-primary);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  display: flex;
+  flex-direction: column;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 10px 20px;
+  flex-wrap: wrap;
+  position: relative;
+}
+header h1 { font-size: 22px; font-weight: 600; margin: 0; }
+#model { font-size: 18px; color: var(--text-secondary); }
+.legend { display: flex; gap: 18px; font-size: 16px; color: var(--text-secondary); align-items: center; flex-wrap: wrap; }
+.key { display: inline-flex; align-items: center; gap: 8px; }
+.key i { display: inline-block; width: 22px; height: 3px; border-radius: 2px; }
+.key i.thin { height: 2px; opacity: 0.45; }
+.key i.dash { height: 0; border-top: 2px dashed var(--ref); background: none !important; }
+.key b { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 2px solid var(--neutral); }
+#link { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 16px; }
+#link .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--neutral); }
+#pager { display: none; gap: 8px; align-items: center; font-size: 16px; color: var(--text-secondary); }
+button {
+  font: inherit; font-size: 15px; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--axis);
+  background: var(--surface-1); color: var(--text-primary); cursor: pointer;
+}
+button:hover { border-color: var(--text-secondary); }
+#opts {
+  display: none; position: absolute; right: 20px; top: 52px; z-index: 5; width: 330px;
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); padding: 12px 16px; font-size: 16px;
+}
+#opts.open { display: block; }
+#opts h2 { font-size: 13px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; margin: 10px 0 6px; }
+#opts h2:first-child { margin-top: 0; }
+#opts label { display: flex; align-items: center; gap: 10px; padding: 4px 0; cursor: pointer; }
+#opts input[type=checkbox], #opts input[type=radio] { width: 18px; height: 18px; margin: 0; }
+#opts select { font: inherit; font-size: 15px; margin-left: auto; }
+#opts .row { display: flex; align-items: center; gap: 10px; }
+#opts .note { font-size: 13px; color: var(--text-secondary); margin: 2px 0 0 28px; }
+#wrap { flex: 1; display: flex; min-height: 0; }
+main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 20px 14px;
+  min-height: 0;
+  min-width: 0;
+}
+#hist-btn.on { background: var(--series-1); border-color: var(--series-1); color: #ffffff; }
+#hpanel { display: none; width: 440px; flex: none; flex-direction: column; gap: 8px; padding: 0 0 14px 20px; min-height: 0; }
+body.history #hpanel { display: flex; }
+.hp-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.hp-top select {
+  font: inherit; font-size: 15px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--axis);
+  background: var(--surface-1); color: var(--text-primary);
+}
+.hp-note { font-size: 14px; color: var(--text-secondary); }
+#h-list {
+  flex: 1; overflow-y: auto; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+}
+.hrow {
+  display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--grid);
+  cursor: pointer; font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.hrow:hover { background: var(--neutral-bg); }
+.hrow.sel { background: var(--neutral-bg); box-shadow: inset 4px 0 0 var(--series-1); }
+.hrow input { width: 16px; height: 16px; margin: 0; flex: none; }
+.hrow .tag { font-size: 13px; padding: 1px 8px; }
+.hrow .test { font-size: 12px; padding: 0 6px; border: 1px solid var(--axis); border-radius: 4px; color: var(--text-secondary); }
+.hrow .hp { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; }
+.hrow .hp b { font-weight: 400; color: var(--critical); }
+.card {
+  flex: 1;
+  min-height: 200px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 14px 6px;
+}
+.card.hidden { visibility: hidden; }
+.head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.name { font-size: 22px; font-weight: 600; min-width: 110px; }
+.tag {
+  font-size: 18px; font-weight: 700; padding: 2px 12px; border-radius: 6px;
+  background: var(--neutral-bg); color: var(--text-secondary);
+}
+.tag.ok { background: var(--good-bg); color: var(--good-text); }
+.tag.now { background: var(--good-bg); color: var(--good-text); }
+.tag.ng { background: var(--critical); color: #ffffff; }
+.tag.fail { background: var(--critical-bg); color: var(--critical); }
+.tag.nolim { background: var(--caution-bg); color: var(--caution-text); }
+.sum { font-size: 18px; color: var(--text-secondary); }
+.sum.good { color: var(--good-text); }
+.sum.bad { color: var(--critical); }
+.sum.caution { color: var(--caution-text); }
+.info { font-size: 17px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.refbox { margin-left: auto; display: none; gap: 8px; align-items: baseline; font-size: 14px; color: var(--text-secondary); }
+.plot { flex: 1; position: relative; min-height: 0; }
+.plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.empty {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-size: 20px; color: var(--text-secondary); pointer-events: none;
+}
+.tip {
+  position: absolute; pointer-events: none; display: none; z-index: 2;
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); padding: 6px 10px; font-size: 15px;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.tip .row { display: flex; align-items: center; gap: 8px; }
+.tip i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; }
+</style>
+</head>
+<body class="viz-root">
+<header>
+  <h1>Force over time</h1>
+  <span id="model"></span>
+  <div class="legend" id="legend"></div>
+  <div id="pager"><button id="prev">&#8249;</button><span id="page"></span><button id="next">&#8250;</button></div>
+  <div id="link"><span class="dot"></span><span id="link-text">Connecting&#8230;</span></div>
+  <button id="hist-btn">History</button>
+  <button id="opts-btn">Display &#9662;</button>
+  <div id="opts">
+    <h2>Horizontal axis</h2>
+    <label><input type="radio" name="xaxis" value="time">Time from the contact (s)</label>
+    <label><input type="radio" name="xaxis" value="mm">Position from the contact (mm)</label>
+    <div class="note">The same chart, read in mm: deeper up to the turn, then back</div>
+    <label><input type="radio" name="xaxis" value="pos">Force against travel (mm)</label>
+    <div class="note">The release drawn back over the press</div>
+    <h2>Show</h2>
+    <label><input type="checkbox" data-opt="strip">Position under the chart</label>
+    <label><input type="checkbox" data-opt="release">Release line</label>
+    <label><input type="checkbox" data-opt="zones">Zone boxes (Min to Max)</label>
+    <label><input type="checkbox" data-opt="zonegf">Force at each zone</label>
+    <label><input type="checkbox" data-opt="peak">Peak force</label>
+    <label><input type="checkbox" data-opt="click">Click ratio (F1, F2)</label>
+    <div class="note">F1: top before the click, F2: bottom after it, ratio (F1&#8722;F2)/F1</div>
+    <div class="row"><label><input type="checkbox" data-opt="hist">Earlier presses</label>
+      <select id="hist-n"><option>5</option><option>10</option><option>20</option></select></div>
+    <div class="row"><button id="hist-clear">Clear earlier presses</button></div>
+    <label><input type="checkbox" data-opt="ref">Reference curve</label>
+    <div class="note">Set it from a good press with the button on its chart</div>
+    <h2>Scale</h2>
+    <label><input type="checkbox" data-opt="same">Same force scale on all charts</label>
+    <label><input type="checkbox" data-opt="full">Whole press (not only from the Contact force)</label>
+  </div>
+</header>
+<div id="wrap">
+  <aside id="hpanel">
+    <div class="hp-top">
+      <select id="h-day"></select>
+      <select id="h-filter">
+        <option value="all">All</option>
+        <option value="OK">OK</option>
+        <option value="NG">NG</option>
+        <option value="NOLIM">No limits</option>
+        <option value="other">Failed or stopped</option>
+        <option value="test">Test only</option>
+        <option value="notest">Without Test</option>
+      </select>
+      <button id="h-csv">Excel (CSV)</button>
+    </div>
+    <div class="hp-note" id="h-count"></div>
+    <div id="h-list"></div>
+    <div class="hp-note">Click a run to show it; tick others to draw them too, thin. &#8593; &#8595;: the next one</div>
+  </aside>
+  <main id="charts"></main>
+</div>
+<script>
+"use strict";
+/*
+ * The force curves of the machine, as the Main page of its display draws them (hmi_page_main.c):
+ * three enabled points, those around the point being worked on; each chart from VIEW_PAD_MS before
+ * the force first reached the point's Contact force to VIEW_PAD_MS after it fell below it again, and
+ * every zone with its limits; time 0 at the contact. Here, on the time and mm axes, only from the contact
+ * to where the force has fallen below it again (Whole press: all of it). History: the runs chart_web.py
+ * keeps on this PC (/history/...), one shown at a time instead of the machine, others ticked drawn thin. The lines: components/chartlink/chartlink_fmt.h;
+ * the earlier presses come from chart_web.py ({"t":"hist"}). What is shown is chosen under Display and
+ * kept in this browser.
+ */
+const N_CHARTS = 3;
+const VIEW_PAD_MS = 100;
+const LINE_VERSIONS = [1, 2];
+const HIST_MAX = 20;
+const RES = { NONE: 0, DONE: 1, FAILED: 2 };
+const V = { NONE: 0, OK: 1, NG: 2, MEASURED: 3 };
+const FONT = "15px system-ui, -apple-system, 'Segoe UI', sans-serif";
+
+const DEFAULTS = {
+  xaxis: "time", strip: true, release: true, zones: true, zonegf: false, peak: false, click: false,
+  hist: false, histN: 5, ref: false, same: false, full: false,
+};
+const OPTS_KEY = "chartweb.opts";
+let opts = Object.assign({}, DEFAULTS, load(OPTS_KEY) || {});
+
+const state = { hb: null, pt: {}, hist: {}, histCut: {}, link: null, group: 0, followed: -1, sse: false };
+const charts = [];
+
+/* History: a run kept by chart_web.py (one line of <day>.jsonl) shown instead of the machine. src is
+   what the charts show: the machine (state), or the run as its hb and pt lines; ticked: runs drawn too */
+const hv = { on: false, dir: null, day: "", rows: [], k: -1, run: null, src: null, ticked: new Map(), cache: new Map() };
+const RUN_TAG = { OK: ["OK", "ok"], NG: ["NG", "ng"], NOLIM: ["No limits", "nolim"], FAIL: ["Failed", "fail"], PART: ["Stopped", ""] };
+const RUN_CACHE = 300;
+
+function src() {
+  return hv.on && hv.src ? hv.src : state;
+}
+
+/* The curves drawn thin behind a point's own: the ticked runs, or the earlier presses */
+function overlays(i) {
+  if (hv.on) {
+    return [...hv.ticked.values()].filter((r) => r !== hv.run).map((r) => r.pts.find((q) => q.i === i)).filter(Boolean);
+  }
+  return opts.hist ? histOf(i).map((e) => e.pt) : [];
+}
+
+function load(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; }
+}
+
+function save(key, v) {
+  try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* private window: not kept */ }
+}
+
+function css(name) {
+  return getComputedStyle(document.body).getPropertyValue(name).trim();
+}
+
+const isNum = (x) => x !== null && x !== undefined;
+
+/* ---- What a chart shows: view_of() of the display ---- */
+
+function viewOf(p) {
+  const bin = p.bin, thr = p.contact;
+  if (!(bin > 0)) return null;
+  let first = -1, last = -1, data = -1;
+  for (let b = 0; b < p.press.length; b++) {
+    const a = p.press[b], r = p.release[b];
+    if (isNum(a) || isNum(r)) data = b;
+    if (first < 0 && isNum(a) && a >= thr) first = b;
+    if ((isNum(a) && a >= thr) || (isNum(r) && r >= thr)) last = b;
+  }
+  const backing = isNum(p.back);
+  let v;
+  if (first < 0) { /* not reached yet; or never: the whole press */
+    v = { from: 0, to: p.end, zero: 0, first: -1, any: backing && data >= 0 };
+  } else {
+    v = { zero: first * bin, from: first * bin - VIEW_PAD_MS, to: 0, first, last, fell: backing && data > last, any: true };
+    if (v.fell) {
+      v.to = (last + 1) * bin + VIEW_PAD_MS; /* fallen below it */
+    } else {
+      const mid = p.zin - 1; /* the zone at End */
+      let atEnd = isNum(p.at_end) ? p.at_end : (mid >= 0 && isNum(p.zms[mid]) ? p.zms[mid] : null);
+      if (atEnd === null) atEnd = p.end;
+      const back = backing ? p.back : atEnd + p.dwell;
+      v.to = back + Math.max(atEnd - v.zero, 0) + VIEW_PAD_MS;
+    }
+    const half = 0.5 * p.step;
+    for (let i = 0; i < p.nz; i++) {
+      if (isNum(p.zms[i])) {
+        v.from = Math.min(v.from, p.zms[i] - half);
+        v.to = Math.max(v.to, p.zms[i] + half);
+      }
+    }
+    v.from = Math.max(v.from, 0);
+    v.to = Math.min(v.to, Math.max(p.end, v.from + 2 * bin));
+  }
+  if (opts.full && data >= 0) { /* the whole press, from the standby back to it */
+    v.from = 0;
+    v.to = Math.max(p.end, (data + 1) * bin);
+    v.any = true;
+  }
+  return v;
+}
+
+const hasPos = (p) => Array.isArray(p.pos) && p.pos.some(isNum);
+
+/* Impact position at the contact, mm past Start: where the time axis has its 0 */
+function contactPos(p, v) {
+  if (!hasPos(p)) return null;
+  const b0 = v && v.first >= 0 ? v.first : 0;
+  for (let d = 0; d < 6; d++) { /* the nearest bin with a position */
+    if (isNum(p.pos[b0 + d])) return p.pos[b0 + d];
+    if (b0 - d >= 0 && isNum(p.pos[b0 - d])) return p.pos[b0 - d];
+  }
+  return null;
+}
+
+/* Where zone i lies, mm past the taught Start: the line gives it from the contact when the press counts
+   its zones from there (fc); null if that contact is not known */
+function zoneAt(p, i) {
+  if (!p.zmm || !isNum(p.zmm[i])) return null;
+  if (!p.fc) return p.zmm[i];
+  return !p.nc && isNum(p.cmm) ? p.zmm[i] + p.cmm : null;
+}
+
+function niceMax(v) {
+  const steps = [50, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000];
+  for (const s of steps) if (s >= v) return s;
+  return 10000;
+}
+
+function niceStep(raw) {
+  const k = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * k >= raw) return m * k;
+  return 10 * k;
+}
+
+function decimals(step) {
+  let d = 0;
+  while (d < 4 && Math.abs(step * 10 ** d - Math.round(step * 10 ** d)) > 1e-6) d++;
+  return d;
+}
+
+function judged(p) {
+  return p.verdict !== V.NONE && p.rnz === p.nz;
+}
+
+/* ---- Figures taken from a curve ---- */
+
+/* Click: the first top on the way in after the contact that the force falls from by at least 2 gf and 5 %,
+ * and the bottom after it (before the force is back above the top); on a 3-bin average */
+function clickOf(p, v) {
+  if (!v || v.first < 0) return null;
+  let end = isNum(p.at_end) ? Math.floor(p.at_end / p.bin) : p.press.length - 1;
+  end = Math.min(end, p.press.length - 1);
+  const s = [];
+  for (let b = 0; b <= end; b++) {
+    let sum = 0, n = 0;
+    for (let k = b - 1; k <= b + 1; k++) if (k >= 0 && k <= end && isNum(p.press[k])) { sum += p.press[k]; n++; }
+    s.push(n ? sum / n : null);
+  }
+  for (let m = v.first + 1; m < end; m++) {
+    if (!isNum(s[m]) || !isNum(s[m - 1]) || !isNum(s[m + 1]) || !(s[m] >= s[m - 1] && s[m] > s[m + 1])) continue;
+    let mn = m + 1;
+    for (let j = m + 1; j <= end; j++) {
+      if (!isNum(s[j])) continue;
+      if (s[j] > s[m]) break;
+      if (s[j] < s[mn]) mn = j;
+    }
+    const drop = s[m] - s[mn];
+    if (drop >= Math.max(2, 0.05 * s[m])) return { b1: m, f1: s[m], b2: mn, f2: s[mn], ratio: drop / s[m] };
+  }
+  return null;
+}
+
+function peakOf(p) {
+  let best = null;
+  for (const [vals, back] of [[p.press, false], [p.release, true]]) {
+    for (let b = 0; b < vals.length; b++) {
+      if (isNum(vals[b]) && (!best || vals[b] > best.f)) best = { b, f: vals[b], back };
+    }
+  }
+  return best;
+}
+
+/* ---- Header of a chart: the tag and the summary of sum_show() ---- */
+
+function tagOf(p, cur) {
+  if (cur) return ["Now", "now"];
+  if (p.st === RES.DONE && p.verdict === V.NG) return ["NG", "ng"];
+  if (p.st === RES.DONE && p.verdict === V.MEASURED) return ["No limits", "nolim"];
+  if (p.st === RES.DONE) return ["OK", "ok"];
+  if (p.st === RES.FAILED) return ["Failed", "fail"];
+  return ["—", ""];
+}
+
+function sumOf(p) {
+  const hb = src().hb;
+  const tested = hb && hb.test && p.st === RES.DONE;
+  if (tested && p.lim) return [`Limit at ${sign(p.lmm, 3)} mm`, "bad"];
+  if (tested && !p.nc && isNum(p.cmm)) {
+    return [`Contact ${sign(p.cmm, 3)} mm`, Math.abs(p.cmm) <= 0.02 ? "good" : "caution"];
+  }
+  if (!judged(p)) return [`${p.nz} zones`, ""];
+  if (p.nc) return ["Not touched", "bad"];
+  if (p.bad) {
+    const z = [];
+    for (let i = 0; i < p.rnz; i++) if (p.bad & (1 << i)) z.push(i + 1);
+    const miss = missedZones(p);
+    const why = !miss.length ? "" : miss.length === z.length ? (p.lim ? " not reached: stopped at the Limit force" : " not reached")
+      : ` (${miss.join(", ")} not reached${p.lim ? ": Limit force" : ""})`;
+    return [`NG zone${z.length > 1 ? "s" : ""} ${z.join(", ")}${why}`, "bad"];
+  }
+  if (p.verdict === V.OK) return [`${p.rnz} zones OK`, "good"];
+  return [`${p.rnz} zones measured`, ""];
+}
+
+/* Judged zones the press never got to (no force there: NG), 1-based; e.g. it stopped at the Limit force */
+function missedZones(p) {
+  const z = [];
+  if (!judged(p) || p.nc || !p.bad || !p.zgf) return z;
+  for (let i = 0; i < p.rnz; i++) if ((p.bad & (1 << i)) && !isNum(p.zgf[i])) z.push(i + 1);
+  return z;
+}
+
+function sign(v, d) {
+  return (v >= 0 ? "+" : "") + v.toFixed(d);
+}
+
+/* ---- Reference curves: one per point and watch model, kept in this browser ---- */
+
+function refKey(i) {
+  return `chartweb.ref.${src().hb ? src().hb.model : ""}.${i}`;
+}
+
+function refOf(i) {
+  const r = load(refKey(i));
+  return r && r.pt ? r : null;
+}
+
+/* ---- Charts ---- */
+
+function makeChart() {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.innerHTML = '<div class="head"><span class="name"></span><span class="tag"></span><span class="sum"></span>' +
+    '<span class="info"></span><span class="refbox"><span class="reftime"></span>' +
+    '<button class="refset">Set as reference</button><button class="refclr">Clear</button></span></div>' +
+    '<div class="plot"><canvas></canvas><div class="empty"></div><div class="tip"></div></div>';
+  document.getElementById("charts").appendChild(card);
+  const q = (s) => card.querySelector(s);
+  const c = {
+    card, name: q(".name"), tag: q(".tag"), sum: q(".sum"), info: q(".info"), refbox: q(".refbox"),
+    reftime: q(".reftime"), plot: q(".plot"), canvas: q("canvas"), empty: q(".empty"), tip: q(".tip"),
+    point: -1, hover: null, ymax: 100,
+  };
+  c.canvas.addEventListener("mousemove", (e) => {
+    const r = c.canvas.getBoundingClientRect();
+    c.hover = { x: e.clientX - r.left, y: e.clientY - r.top };
+    draw(c);
+  });
+  c.canvas.addEventListener("mouseleave", () => { c.hover = null; draw(c); });
+  q(".refset").onclick = () => {
+    const p = src().pt[c.point];
+    if (p) save(refKey(c.point), { pt: p, at: new Date().toLocaleString() });
+    redraw();
+  };
+  q(".refclr").onclick = () => { localStorage.removeItem(refKey(c.point)); redraw(); };
+  return c;
+}
+
+/* The earlier presses of point i to draw, newest last */
+function histOf(i) {
+  const h = (state.hist[i] || []).filter((e) => e.n > (state.histCut[i] || 0));
+  return h.slice(Math.max(0, h.length - opts.histN));
+}
+
+/* Highest force a chart shows, for its scale */
+function topOf(i) {
+  const p = src().pt[i];
+  if (!p) return 0;
+  let top = 0;
+  const curves = [p];
+  curves.push(...overlays(i));
+  const ref = opts.ref ? refOf(i) : null;
+  if (ref) curves.push(ref.pt);
+  for (const q of curves) {
+    for (const a of q.press) if (isNum(a)) top = Math.max(top, a);
+    if (opts.release) for (const r of q.release) if (isNum(r)) top = Math.max(top, r);
+  }
+  for (let z = 0; z < p.nz; z++) top = Math.max(top, p.zmax[z] || 0);
+  return top;
+}
+
+/* A line through bins b0..b1: xf(b) and yf(b) give its point, or null where it has none */
+function polyline(g, b0, b1, xf, yf) {
+  g.beginPath();
+  let pen = false;
+  for (let b = b0; b <= b1; b++) {
+    const x = xf(b), y = yf(b);
+    if (x === null || y === null || !isFinite(x) || !isFinite(y)) { pen = false; continue; }
+    if (pen) g.lineTo(x, y); else g.moveTo(x, y);
+    pen = true;
+  }
+  g.stroke();
+}
+
+/* The way back starts on the last point of the way in: one line through the turn */
+function releaseAt(q, b, b1) {
+  const y = q.release[b];
+  if (!isNum(y) && b + 1 <= b1 && isNum(q.release[b + 1])) return isNum(q.press[b]) ? q.press[b] : null;
+  return isNum(y) ? y : null;
+}
+
+/* A curve: its press and release lines, from its own contact (time 0 / position 0) */
+function drawCurve(g, q, geo, style) {
+  const v = viewOf(q);
+  if (!v || !v.any) return;
+  const n = q.press.length;
+  let xf;
+  if (geo.mode === "pos") {
+    const c0 = contactPos(q, v);
+    if (c0 === null) return;
+    xf = (b) => (isNum(q.pos[b]) ? geo.X(q.pos[b] - c0) : null);
+  } else {
+    xf = (b) => geo.X((b + 0.5) * q.bin - v.zero);
+  }
+  const b0 = geo.mode === "pos" ? 0 : Math.max(0, Math.floor((geo.x0 + v.zero) / q.bin) - 1);
+  const b1 = geo.mode === "pos" ? n - 1 : Math.min(n - 1, Math.ceil((geo.x1 + v.zero) / q.bin) + 1);
+  g.lineWidth = style.width;
+  g.lineJoin = "round";
+  g.globalAlpha = style.alpha;
+  g.setLineDash(style.dash || []);
+  if (opts.release) {
+    g.strokeStyle = style.color2;
+    polyline(g, b0, b1, xf, (b) => { const y = releaseAt(q, b, b1); return y === null ? null : geo.Y(y); });
+  }
+  g.strokeStyle = style.color1;
+  polyline(g, b0, b1, xf, (b) => (isNum(q.press[b]) ? geo.Y(q.press[b]) : null));
+  g.globalAlpha = 1;
+  g.setLineDash([]);
+}
+
+function dot(g, x, y, color) {
+  g.fillStyle = color;
+  g.strokeStyle = css("--surface-1");
+  g.lineWidth = 2;
+  g.beginPath(); g.arc(x, y, 5, 0, 2 * Math.PI); g.fill(); g.stroke();
+  g.lineWidth = 1;
+}
+
+/* A label with a halo of the surface, so that it reads over lines */
+function label(g, text, x, y, color, align, base) {
+  g.font = FONT;
+  g.textAlign = align || "center";
+  g.textBaseline = base || "bottom";
+  g.lineWidth = 4;
+  g.lineJoin = "round"; /* no spikes off the commas */
+  g.strokeStyle = css("--surface-1");
+  g.strokeText(text, x, y);
+  g.lineJoin = "miter";
+  g.fillStyle = color;
+  g.fillText(text, x, y);
+  g.lineWidth = 1;
+}
+
+function draw(c) {
+  const p = c.point >= 0 ? src().pt[c.point] : null;
+  const dpr = window.devicePixelRatio || 1;
+  const W = c.plot.clientWidth, H = c.plot.clientHeight;
+  if (c.canvas.width !== Math.round(W * dpr) || c.canvas.height !== Math.round(H * dpr)) {
+    c.canvas.width = Math.round(W * dpr);
+    c.canvas.height = Math.round(H * dpr);
+  }
+  const g = c.canvas.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  c.tip.style.display = "none";
+  if (!p) {
+    c.empty.textContent = c.point < 0 ? "" : !hv.on ? "Waiting for the machine" :
+      hv.run ? "Not in this run" : "Pick a run in the list";
+    return;
+  }
+  const v = viewOf(p);
+  const any = v !== null && v.any;
+  const cur = src().hb && src().hb.busy && src().hb.point === c.point;
+  c.empty.textContent = any ? "" : (p.bin > 0 && cur ? "Pressing" : "Waiting for the press");
+  const posOk = hasPos(p) && contactPos(p, v) !== null;
+  /* time: s; mm: the same chart, labelled with the position; pos: force against travel */
+  const mode = opts.xaxis !== "time" && posOk ? opts.xaxis : "time";
+  const strip = opts.strip && mode !== "pos" && posOk && any;
+
+  const ymax = c.ymax, ymin = -0.05 * ymax;
+  g.font = FONT;
+  const L = Math.ceil(Math.max(g.measureText(String(ymax)).width, g.measureText("mm").width)) + 14;
+  const R = 16, T = 24, B = 34;
+  const pw = W - L - R, total = H - T - B;
+  const gap = strip ? 34 : 0;
+  const ph = strip ? Math.round((total - gap) * 0.64) : total;
+  const sT = T + ph + gap, sh = strip ? total - ph - gap : 0;
+  if (pw < 50 || ph < 30) return;
+  const Y = (gf) => T + (ymax - Math.min(Math.max(gf, ymin), ymax)) / (ymax - ymin) * ph;
+
+  /* force grid and ticks */
+  const ystep = niceStep(ymax / 5);
+  g.lineWidth = 1;
+  g.textAlign = "right";
+  g.textBaseline = "middle";
+  for (let f = 0; f <= ymax + 1e-6; f += ystep) {
+    const y = Math.round(Y(f)) + 0.5;
+    g.strokeStyle = f === 0 ? css("--axis") : css("--grid");
+    g.beginPath(); g.moveTo(L, y); g.lineTo(L + pw, y); g.stroke();
+    g.fillStyle = css("--text-secondary");
+    g.fillText(String(Math.round(f * 10) / 10), L - 8, y);
+  }
+  g.textBaseline = "top";
+  g.fillText("gf", L - 8, 0); /* the unit over the force scale */
+  if (!any) return;
+
+  /* the horizontal axis: ms from the contact (time, and mm, which only labels it with the position), or mm
+     from the contact (pos) */
+  const c0 = posOk ? contactPos(p, v) : 0;
+  const at = (b) => (b + 0.5) * p.bin - v.zero;
+  let x0, x1;
+  const crop = mode !== "pos" && !opts.full && v.first >= 0;
+  if (mode !== "pos") {
+    x0 = v.from - v.zero;
+    x1 = v.to - v.zero;
+    if (crop) {
+      /* time and mm: only while the probe presses the button, from the contact (0) to where the force has
+         fallen below the Contact force again (zones outside are not shown); no label below 0 */
+      if (v.fell) x1 = at(v.last + 1);
+      const pad = 0.015 * x1;
+      x0 = -pad; x1 += pad;
+    }
+  } else {
+    x0 = Infinity; x1 = -Infinity;
+    const bf = Math.floor(v.from / p.bin), bt = Math.min(p.pos.length - 1, Math.ceil(v.to / p.bin));
+    for (let b = Math.max(0, bf); b <= bt; b++) {
+      if (isNum(p.pos[b])) { x0 = Math.min(x0, p.pos[b] - c0); x1 = Math.max(x1, p.pos[b] - c0); }
+    }
+    const half = 0.5 * (p.zmm && p.zmm.length ? p.zmm[0] : 0);
+    for (let i = 0; i < p.nz; i++) {
+      const z = zoneAt(p, i);
+      if (z === null) continue;
+      x0 = Math.min(x0, z - c0 - half);
+      x1 = Math.max(x1, z - c0 + half);
+    }
+    if (!(x1 > x0)) { x0 = -0.1; x1 = 1; }
+    const padx = 0.03 * (x1 - x0);
+    x0 -= padx; x1 += padx;
+  }
+  const X = (x) => L + (x - x0) / (x1 - x0) * pw;
+  const geo = { mode, X, Y, x0, x1 };
+
+  /* vertical grid through the force and the position, labels at the bottom; the unit at the left, and a
+     label that would run into it or into another one is left out */
+  const yl = T + total + 6;
+  g.textBaseline = "top";
+  g.textAlign = "right";
+  g.fillStyle = css("--text-secondary");
+  g.fillText(mode === "time" ? "s" : "mm", L - 8, yl);
+  let right = L - 8; /* where the last label ends */
+  const taken = []; /* labels placed before the others: [left, right] */
+  const fits = (a, b) => a >= right + 6 && b <= W && taken.every(([c, d]) => b + 6 <= c || a >= d + 6);
+  const gridAt = (x, axis) => {
+    x = Math.round(x) + 0.5;
+    g.strokeStyle = axis ? css("--axis") : css("--grid");
+    g.beginPath(); g.moveTo(x, T); g.lineTo(x, T + ph); g.stroke();
+    if (strip) { g.beginPath(); g.moveTo(x, sT); g.lineTo(x, sT + sh); g.stroke(); }
+  };
+  const tick = (x, text, color) => {
+    const w = g.measureText(text).width;
+    if (!fits(x - w / 2, x + w / 2)) return false;
+    g.textAlign = "center";
+    g.fillStyle = color;
+    g.fillText(text, x, yl);
+    right = x + w / 2;
+    return true;
+  };
+  if (mode !== "mm") {
+    const unit = mode === "time" ? 1000 : 1; /* labels in s or mm */
+    const xstep = niceStep((x1 - x0) / Math.max(2, Math.floor(pw / 110)));
+    const dec = decimals(xstep / unit);
+    for (let k = Math.ceil(x0 / xstep - 1e-6); k * xstep <= x1 + 1e-6; k++) {
+      if (crop && k < 0) continue;
+      const x = X(k * xstep);
+      gridAt(x, k === 0);
+      tick(x, k === 0 ? "0" : (k * xstep / unit).toFixed(dec), css("--text-secondary"));
+    }
+  } else {
+    /* the time axis labelled where Impact passes each step of the position scale: deeper on the way in
+       (in the colour of the press), back on the way out (the release); the turn, the deepest point,
+       with its value first */
+    const bf = Math.max(0, Math.floor(v.from / p.bin)), bt = Math.min(p.pos.length - 1, Math.ceil(v.to / p.bin));
+    let path = 0, last = null, deep = -1;
+    for (let b = bf; b <= bt; b++) {
+      if (!isNum(p.pos[b])) continue;
+      if (last !== null) path += Math.abs(p.pos[b] - last);
+      last = p.pos[b];
+      if (deep < 0 || p.pos[b] > p.pos[deep]) deep = b;
+    }
+    const xstep = niceStep(Math.max(path, 0.001) / Math.max(2, Math.floor(pw / 90)));
+    const dec = decimals(xstep);
+    if (deep >= 0) {
+      const x = X(at(deep)), text = (p.pos[deep] - c0).toFixed(Math.max(dec, 3));
+      const w = g.measureText(text).width;
+      if (x - w / 2 >= L && x + w / 2 <= W) {
+        gridAt(x, false);
+        g.textAlign = "center";
+        g.fillStyle = css("--text-primary");
+        g.fillText(text, x, yl);
+        taken.push([x - w / 2, x + w / 2]);
+      }
+    }
+    let pb = -1;
+    for (let b = bf; b <= bt; b++) {
+      if (!isNum(p.pos[b])) continue;
+      if (pb >= 0) {
+        const a = p.pos[pb] - c0, e = p.pos[b] - c0;
+        const ks = a < e ? [Math.ceil(a / xstep - 1e-9), Math.floor(e / xstep + 1e-9), 1]
+                         : [Math.floor(a / xstep + 1e-9), Math.ceil(e / xstep - 1e-9), -1];
+        for (let k = ks[0]; ks[2] > 0 ? k <= ks[1] : k >= ks[1]; k += ks[2]) {
+          const val = k * xstep;
+          if (!(a < e ? a < val && e >= val : a > val && e <= val)) continue; /* passed, not only touched */
+          if (crop && k < 0) continue;
+          const x = X(at(pb) + (val - a) / (e - a) * (at(b) - at(pb)));
+          if (x < L || x > L + pw) continue;
+          if (tick(x, k === 0 ? "0" : val.toFixed(dec), css(a < e ? "--series-1" : "--series-2"))) gridAt(x, k === 0);
+        }
+      }
+      pb = b;
+    }
+  }
+
+  g.save();
+  g.beginPath(); g.rect(L, T - 2, pw, ph + 4); g.clip();
+
+  /* earlier presses and the reference behind */
+  {
+    for (const q of overlays(c.point)) {
+      drawCurve(g, q, geo, { width: 1.5, alpha: 0.28, color1: css("--series-1"), color2: css("--series-2") });
+    }
+  }
+  const ref = opts.ref ? refOf(c.point) : null;
+  if (ref) drawCurve(g, ref.pt, geo, { width: 2, alpha: 0.7, dash: [6, 5], color1: css("--ref"), color2: css("--ref") });
+
+  /* zones: Min to Max where Impact passes them, grey before a result, then good or critical */
+  const ok = judged(p);
+  const zoneX = (i) => {
+    if (mode === "pos") { const z = zoneAt(p, i); return z === null ? null : X(z - c0); }
+    return isNum(p.zms[i]) ? X(p.zms[i] - v.zero) : null;
+  };
+  const zw = mode === "pos" ? (p.zmm ? 0.5 * p.zmm[0] : 0) : 0.5 * p.step;
+  const bw = Math.max(5, zw / (x1 - x0) * pw);
+  const boxes = [];
+  for (let i = 0; i < p.nz; i++) {
+    const x = zoneX(i);
+    if (x === null || x < L - bw || x > L + pw + bw) continue;
+    const bad = ok && (p.bad & (1 << i));
+    const set = p.zmax[i] > 0 && opts.zones;
+    boxes.push({ i, x, bad, set });
+    if (!opts.zones) continue; /* Display: no zone boxes (the values still go on with Force at each zone) */
+    g.strokeStyle = css("--grid");
+    g.setLineDash([4, 4]);
+    g.beginPath(); g.moveTo(Math.round(x) + 0.5, T); g.lineTo(Math.round(x) + 0.5, T + ph); g.stroke();
+    g.setLineDash([]);
+    if (!set) continue; /* measured only */
+    const col = !ok ? css("--neutral") : bad ? css("--critical") : css("--good");
+    const y1 = Y(p.zmax[i]), y0 = Y(p.zmin[i] || 0);
+    g.globalAlpha = 0.16;
+    g.fillStyle = col;
+    g.fillRect(x - bw / 2, y1, bw, Math.max(4, y0 - y1));
+    g.globalAlpha = 1;
+    g.strokeStyle = col;
+    g.lineWidth = 2;
+    roundRect(g, x - bw / 2, y1, bw, Math.max(4, y0 - y1), 3);
+    g.stroke();
+    g.lineWidth = 1;
+  }
+
+  /* zones the press never got to have no time: one dashed critical box where it turned back */
+  const miss = mode === "pos" || !opts.zones ? [] : missedZones(p).filter((n) => !boxes.some((z) => z.i === n - 1));
+  let missAt = null;
+  if (miss.length) {
+    let tb = -1;
+    for (let b = 0; b < p.press.length; b++) if (isNum(p.press[b])) tb = b;
+    if (tb >= 0) {
+      const x = X(at(tb));
+      const hi = Math.max(...miss.map((n) => p.zmax[n - 1])), lo = Math.min(...miss.map((n) => p.zmin[n - 1] || 0));
+      const y1 = Y(hi), hgt = Math.max(4, Y(lo) - y1);
+      g.globalAlpha = 0.12;
+      g.fillStyle = css("--critical");
+      g.fillRect(x - bw / 2, y1, bw, hgt);
+      g.globalAlpha = 1;
+      g.strokeStyle = css("--critical");
+      g.lineWidth = 2;
+      g.setLineDash([5, 4]);
+      roundRect(g, x - bw / 2, y1, bw, hgt, 3);
+      g.stroke();
+      g.setLineDash([]);
+      g.lineWidth = 1;
+      let top = 0; /* above the curve too: it turned back near there */
+      for (let b = Math.max(0, tb - 8); b <= tb + 8; b++) {
+        for (const f of [p.press[b], p.release[b]]) if (isNum(f)) top = Math.max(top, f);
+      }
+      missAt = { x, y: Math.min(y1, Y(top)) - 4 };
+    }
+  }
+
+  /* the curve */
+  drawCurve(g, p, geo, { width: 2, alpha: 1, color1: css("--series-1"), color2: css("--series-2") });
+  const xOf = (b) => (mode === "pos" ? (isNum(p.pos[b]) ? X(p.pos[b] - c0) : null) : X(at(b)));
+  g.restore();
+  if (missAt) {
+    label(g, `Zone${miss.length > 1 ? "s" : ""} ${miss.join(", ")} not reached`, missAt.x, Math.max(T + 14, missAt.y),
+          css("--critical"));
+  }
+
+  /* figures on the curve; first how the press ended when it has the options */
+  const info = [];
+  if (p.fc) info.push("From the contact");
+  if (p.sh && isNum(p.tmm)) info.push(`Stopped at ${Math.round(p.stop)} gf, ${p.tmm.toFixed(3)} mm past the contact`);
+  else if (p.stop > 0 && p.st === RES.DONE && !p.nc) info.push(`${Math.round(p.stop)} gf not reached`);
+  if (opts.zonegf && p.zgf) {
+    for (const z of boxes) {
+      const f = p.zgf[z.i];
+      if (!isNum(f)) continue;
+      const y = z.set ? Y(p.zmax[z.i]) - 4 : Y(f) - 8;
+      label(g, f.toFixed(1), z.x, Math.max(T + 14, y), z.bad ? css("--critical") : css("--text-primary"));
+    }
+  }
+  if (opts.click) {
+    const k = clickOf(p, v);
+    if (k) {
+      for (const [b, f, name, base] of [[k.b1, k.f1, "F1", "bottom"], [k.b2, k.f2, "F2", "top"]]) {
+        const x = xOf(b);
+        if (x === null) continue;
+        dot(g, x, Y(f), css("--series-1"));
+        /* to the right of the point, clear of the zone values over the boxes */
+        label(g, `${name} ${f.toFixed(1)}`, x + 8, base === "bottom" ? Y(f) - 6 : Y(f) + 6, css("--text-primary"), "left", base);
+      }
+      let t = `Click ${(k.ratio * 100).toFixed(1)} % · F1 ${k.f1.toFixed(1)} · F2 ${k.f2.toFixed(1)} gf`;
+      if (posOk && isNum(p.pos[k.b1]) && isNum(p.pos[k.b2])) {
+        t += ` at ${(p.pos[k.b1] - c0).toFixed(3)} / ${(p.pos[k.b2] - c0).toFixed(3)} mm`;
+      }
+      info.push(t);
+    } else {
+      info.push("No click");
+    }
+  }
+  if (opts.peak) {
+    const pk = peakOf(p);
+    if (pk) {
+      const x = xOf(pk.b);
+      if (x !== null) {
+        dot(g, x, Y(pk.f), css(pk.back ? "--series-2" : "--series-1"));
+        label(g, `Peak ${pk.f.toFixed(1)}`, x + 8, Y(pk.f) - 6, css("--text-primary"), "left");
+      }
+      info.push(`Peak ${pk.f.toFixed(1)} gf`);
+    }
+  }
+  c.info.textContent = info.join("   ·   ");
+
+  /* Impact position under the force, mm from the contact */
+  let SY = null;
+  if (strip) {
+    const bf = Math.max(0, Math.floor(v.from / p.bin)), bt = Math.min(p.pos.length - 1, Math.ceil(v.to / p.bin));
+    let lo = Infinity, hi = -Infinity;
+    for (let b = bf; b <= bt; b++) if (isNum(p.pos[b])) { lo = Math.min(lo, p.pos[b] - c0); hi = Math.max(hi, p.pos[b] - c0); }
+    if (!(hi > lo)) { lo = -0.1; hi = 0.1; }
+    const ss = niceStep((hi - lo) / Math.max(1, Math.min(3, Math.floor(sh / 24))));
+    lo = Math.floor(lo / ss - 1e-6) * ss;
+    hi = Math.ceil(hi / ss + 1e-6) * ss;
+    SY = (mm) => sT + (hi - mm) / (hi - lo) * sh;
+    const sd = decimals(ss);
+    g.textAlign = "right";
+    g.textBaseline = "middle";
+    for (let k = Math.round(lo / ss); k * ss <= hi + 1e-9; k++) {
+      const y = Math.round(SY(k * ss)) + 0.5;
+      g.strokeStyle = k === 0 ? css("--axis") : css("--grid");
+      g.beginPath(); g.moveTo(L, y); g.lineTo(L + pw, y); g.stroke();
+      g.fillStyle = css("--text-secondary");
+      g.fillText(k === 0 ? "0" : (k * ss).toFixed(sd), L - 8, y);
+    }
+    g.textBaseline = "bottom";
+    g.fillText("mm", L - 8, sT - 10); /* the unit in the gap over the position scale */
+    g.save();
+    g.beginPath(); g.rect(L, sT - 2, pw, sh + 4); g.clip();
+    g.strokeStyle = css("--series-3");
+    g.lineWidth = 2;
+    polyline(g, bf, bt, (b) => X(at(b)), (b) => (isNum(p.pos[b]) ? SY(p.pos[b] - c0) : null));
+    g.restore();
+    g.lineWidth = 1;
+  }
+
+  /* hover: crosshair and the values there */
+  if (c.hover && c.hover.x >= L && c.hover.x <= L + pw) {
+    const rows = [];
+    const row = (col, name, val) =>
+      rows.push(`<div class="row"><i style="background:${css(col)}"></i>${name} <b>${val}</b></div>`);
+    let head;
+    if (mode !== "pos") {
+      const t = x0 + (c.hover.x - L) / pw * (x1 - x0);
+      const b = Math.min(Math.max(Math.floor((t + v.zero) / p.bin), 0), p.press.length - 1);
+      const x = Math.round(X(at(b))) + 0.5;
+      g.strokeStyle = css("--text-secondary");
+      g.beginPath(); g.moveTo(x, T); g.lineTo(x, T + total); g.stroke();
+      const mm = posOk && isNum(p.pos[b]) ? p.pos[b] - c0 : null;
+      head = `${(at(b) / 1000).toFixed(3)} s`;
+      if (mode === "mm" && mm !== null) head = `${mm.toFixed(3)} mm (${head})`;
+      if (isNum(p.press[b])) { dot(g, X(at(b)), Y(p.press[b]), css("--series-1")); row("--series-1", "Press", `${p.press[b].toFixed(1)} gf`); }
+      if (opts.release && isNum(p.release[b])) { dot(g, X(at(b)), Y(p.release[b]), css("--series-2")); row("--series-2", "Release", `${p.release[b].toFixed(1)} gf`); }
+      if (mm !== null) {
+        if (SY) dot(g, X(at(b)), SY(mm), css("--series-3"));
+        if (mode === "time") row("--series-3", "Position", `${mm.toFixed(3)} mm`);
+      }
+    } else {
+      const mm = x0 + (c.hover.x - L) / pw * (x1 - x0);
+      head = `${mm.toFixed(3)} mm`;
+      g.strokeStyle = css("--text-secondary");
+      g.beginPath(); g.moveTo(Math.round(c.hover.x) + 0.5, T); g.lineTo(Math.round(c.hover.x) + 0.5, T + ph); g.stroke();
+      const bf = Math.max(0, Math.floor(v.from / p.bin)), bt = Math.min(p.pos.length - 1, Math.ceil(v.to / p.bin));
+      for (const [vals, col, name, on] of [[p.press, "--series-1", "Press", true], [p.release, "--series-2", "Release", opts.release]]) {
+        if (!on) continue;
+        let best = -1, bd = Infinity; /* the sample nearest to that position on this way */
+        for (let b = bf; b <= bt; b++) {
+          if (!isNum(vals[b]) || !isNum(p.pos[b])) continue;
+          const d = Math.abs(p.pos[b] - c0 - mm);
+          if (d < bd) { bd = d; best = b; }
+        }
+        if (best >= 0 && bd < 0.05 * (x1 - x0)) {
+          dot(g, X(p.pos[best] - c0), Y(vals[best]), css(col));
+          row(col, name, `${vals[best].toFixed(1)} gf`);
+        }
+      }
+    }
+    c.tip.innerHTML = `<div>${head}</div>` + (rows.join("") || "<div>No sample</div>");
+    c.tip.style.display = "block";
+    const tw = c.tip.offsetWidth;
+    c.tip.style.left = (c.hover.x + 14 + tw > W ? c.hover.x - 14 - tw : c.hover.x + 14) + "px";
+    c.tip.style.top = Math.max(0, c.hover.y - 20) + "px";
+  }
+}
+
+function roundRect(g, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+
+function headUpdate(c) {
+  const p = c.point >= 0 ? src().pt[c.point] : null;
+  c.card.classList.toggle("hidden", c.point < 0);
+  c.refbox.style.display = opts.ref && p ? "flex" : "none";
+  if (!p) {
+    c.name.textContent = c.point >= 0 ? `${c.point + 1}` : "";
+    c.tag.textContent = "—"; c.tag.className = "tag";
+    c.sum.textContent = "";
+    c.info.textContent = "";
+    return;
+  }
+  c.name.textContent = `${c.point + 1}  ${p.name}`;
+  const cur = src().hb && src().hb.busy && src().hb.point === c.point;
+  const [tag, cls] = tagOf(p, cur);
+  c.tag.textContent = tag;
+  c.tag.className = "tag " + cls;
+  const [sum, scls] = sumOf(p);
+  c.sum.textContent = sum;
+  c.sum.className = "sum " + scls;
+  const ref = opts.ref ? refOf(c.point) : null;
+  c.reftime.textContent = ref ? `Reference of ${ref.at}` : "No reference";
+}
+
+/* Which points the charts show: three enabled ones, those around the point being worked on */
+function layout() {
+  const hb = src().hb;
+  const on = hb ? hb.on : [];
+  const cur = hb && hb.busy ? on.indexOf(hb.point) : -1;
+  if (hb && hb.busy && hb.point !== state.followed && cur >= 0) state.group = Math.floor(cur / N_CHARTS);
+  state.followed = hb && hb.busy ? hb.point : -1;
+  const groups = Math.max(1, Math.ceil(on.length / N_CHARTS));
+  state.group = ((state.group % groups) + groups) % groups;
+  for (let k = 0; k < N_CHARTS; k++) {
+    const i = state.group * N_CHARTS + k;
+    charts[k].point = i < on.length ? on[i] : -1;
+  }
+  document.getElementById("pager").style.display = groups > 1 ? "flex" : "none";
+  document.getElementById("page").textContent = `Page ${state.group + 1} of ${groups}`;
+  document.getElementById("model").textContent = hv.on && hv.run ?
+    `${hv.run.model}  ·  ${hv.run.start}${hv.run.test ? "  ·  Test" : ""}` : hb ? hb.model : "";
+  /* force scales: each its own, or the highest of the charts shown */
+  const tops = charts.map((c) => (c.point >= 0 ? topOf(c.point) : 0));
+  const all = Math.max(0, ...tops);
+  charts.forEach((c, k) => { c.ymax = niceMax((opts.same ? all : tops[k]) * 1.08); });
+  document.querySelector("h1").textContent =
+    { time: "Force over time", mm: "Force over position", pos: "Force against travel" }[opts.xaxis] || "Force over time";
+}
+
+function legendShow() {
+  const keys = [['<i style="background: var(--series-1)"></i>', "Press"]];
+  if (opts.release) keys.push(['<i style="background: var(--series-2)"></i>', "Release"]);
+  if (opts.zones) keys.push(["<b></b>", "Zone limits"]);
+  if (opts.strip && opts.xaxis !== "pos") keys.push(['<i style="background: var(--series-3)"></i>', "Position"]);
+  if (hv.on ? hv.ticked.size > 0 : opts.hist) {
+    keys.push(['<i class="thin" style="background: var(--series-1)"></i>', hv.on ? "Ticked runs" : "Earlier presses"]);
+  }
+  if (opts.ref) keys.push(['<i class="dash"></i>', "Reference"]);
+  document.getElementById("legend").innerHTML =
+    keys.map(([m, t]) => `<span class="key">${m}${t}</span>`).join("");
+}
+
+let pending = false;
+function redraw() {
+  if (pending) return;
+  pending = true;
+  requestAnimationFrame(() => {
+    pending = false;
+    layout();
+    legendShow();
+    for (const c of charts) { headUpdate(c); draw(c); }
+    linkShow();
+  });
+}
+
+/* ---- Display options ---- */
+
+function optsShow() {
+  document.querySelectorAll("#opts input[data-opt]").forEach((el) => { el.checked = !!opts[el.dataset.opt]; });
+  document.querySelectorAll("#opts input[name=xaxis]").forEach((el) => { el.checked = el.value === opts.xaxis; });
+  document.getElementById("hist-n").value = String(opts.histN);
+}
+
+function optsSet(k, v) {
+  opts[k] = v;
+  save(OPTS_KEY, opts);
+  redraw();
+}
+
+document.querySelectorAll("#opts input[data-opt]").forEach((el) => {
+  el.onchange = () => optsSet(el.dataset.opt, el.checked);
+});
+document.querySelectorAll("#opts input[name=xaxis]").forEach((el) => {
+  el.onchange = () => optsSet("xaxis", el.value);
+});
+document.getElementById("hist-n").onchange = (e) => optsSet("histN", Number(e.target.value));
+document.getElementById("hist-clear").onclick = () => {
+  for (const i in state.hist) {
+    const h = state.hist[i];
+    if (h.length) state.histCut[i] = h[h.length - 1].n;
+  }
+  redraw();
+};
+document.getElementById("opts-btn").onclick = (e) => {
+  e.stopPropagation();
+  document.getElementById("opts").classList.toggle("open");
+};
+document.getElementById("opts").onclick = (e) => e.stopPropagation();
+document.addEventListener("click", () => document.getElementById("opts").classList.remove("open"));
+
+/* ---- History: the runs chart_web.py keeps on this PC ---- */
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+
+async function getJson(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return r.json();
+}
+
+async function runOf(day, k) {
+  const key = `${day}/${k}`;
+  if (!hv.cache.has(key)) {
+    const run = await getJson(`/history/run?day=${day}&k=${k}`);
+    if (hv.cache.size >= RUN_CACHE) hv.cache.delete(hv.cache.keys().next().value);
+    hv.cache.set(key, run);
+  }
+  return hv.cache.get(key);
+}
+
+/* The charts show this run (null: none yet) */
+function histShow(run) {
+  hv.run = run;
+  const pt = {};
+  for (const q of run ? run.pts : []) pt[q.i] = q;
+  const live = state.hb || {};
+  hv.src = {
+    hb: {
+      model: run ? run.model : live.model || "", busy: 0, point: -1, test: run ? run.test : 0,
+      on: run ? run.pts.map((q) => q.i).sort((a, b) => a - b) : live.on || [],
+    },
+    pt,
+  };
+  redraw();
+}
+
+function histRows() {
+  const f = document.getElementById("h-filter").value;
+  return hv.rows.filter((r) => f === "all" || (f === "test" ? r.test : f === "notest" ? !r.test :
+    f === "other" ? r.res === "FAIL" || r.res === "PART" : r.res === f));
+}
+
+function histList() {
+  const rows = histRows().reverse(); /* newest first */
+  const ng = hv.rows.filter((r) => r.res === "NG").length;
+  document.getElementById("h-count").textContent = hv.rows.length ?
+    `${hv.rows.length} runs, ${ng} NG${rows.length !== hv.rows.length ? `, ${rows.length} shown` : ""}` :
+    hv.dir ? `No run kept yet (${hv.dir})` : "Not kept: chart_web.py was started with --no-history";
+  document.getElementById("h-list").innerHTML = rows.map((r) => {
+    const [tag, cls] = RUN_TAG[r.res] || ["?", ""];
+    const pts = r.pts.map((q) => {
+      const s = `${esc(q.name)} ${isNum(q.peak) ? Math.round(q.peak) : "—"}`;
+      return q.st === RES.DONE && q.verdict === V.NG ? `<b>${s}</b>` : s;
+    }).join("  ·  ");
+    return `<div class="hrow${r.k === hv.k ? " sel" : ""}" data-k="${r.k}">` +
+      `<input type="checkbox"${hv.ticked.has(r.k) ? " checked" : ""}>` +
+      `<span>${esc((r.start || "").slice(11))}</span><span class="tag ${cls}">${tag}</span>` +
+      (r.test ? '<span class="test">Test</span>' : "") + `<span class="hp">${pts}</span></div>`;
+  }).join("");
+}
+
+async function histSelect(k) {
+  hv.k = k;
+  document.querySelectorAll("#h-list .hrow").forEach((el) => {
+    el.classList.toggle("sel", Number(el.dataset.k) === k);
+    if (Number(el.dataset.k) === k) el.scrollIntoView({ block: "nearest" });
+  });
+  const day = hv.day, run = await runOf(day, k);
+  if (hv.k === k && hv.day === day) histShow(run);
+}
+
+/* The runs of a day; with keep, the run shown stays, or the newest is followed when it was shown */
+async function histDay(day, keep) {
+  const newest = hv.rows.length ? hv.rows[hv.rows.length - 1].k : -1;
+  const follow = keep && hv.day === day && hv.k === newest;
+  if (!keep || hv.day !== day) { hv.k = -1; hv.ticked.clear(); }
+  hv.day = day;
+  const d = await getJson(`/history/list?day=${day}`);
+  if (hv.day !== day) return;
+  hv.rows = d.rows;
+  histList();
+  const last = hv.rows.length ? hv.rows[hv.rows.length - 1].k : -1;
+  if ((hv.k < 0 || follow) && last >= 0) histSelect(last);
+  else if (hv.k < 0) histShow(null);
+}
+
+async function histOpen() {
+  const d = await getJson("/history/days");
+  hv.dir = d.dir;
+  const sel = document.getElementById("h-day");
+  sel.innerHTML = d.days.map((x) => `<option value="${x.day}">${x.day}  (${x.n})</option>`).join("") ||
+    '<option value="">No day yet</option>';
+  const day = d.days.some((x) => x.day === hv.day) ? hv.day : d.days.length ? d.days[0].day : "";
+  sel.value = day;
+  if (day) {
+    await histDay(day, true);
+  } else {
+    hv.day = ""; hv.rows = [];
+    histList();
+    histShow(null);
+  }
+}
+
+document.getElementById("hist-btn").onclick = () => {
+  hv.on = !hv.on;
+  document.body.classList.toggle("history", hv.on);
+  const b = document.getElementById("hist-btn");
+  b.textContent = hv.on ? "Back to live" : "History";
+  b.classList.toggle("on", hv.on);
+  if (hv.on) {
+    histShow(hv.run);
+    histOpen().catch(() => {
+      document.getElementById("h-count").textContent = "No history from chart_web.py: close it and start chart_web.bat again";
+    });
+  }
+  redraw();
+};
+document.getElementById("h-day").onchange = (e) => { if (e.target.value) histDay(e.target.value, false); };
+document.getElementById("h-filter").onchange = histList;
+document.getElementById("h-csv").onclick = () => { if (hv.day) location.href = `/history/csv?day=${hv.day}`; };
+document.getElementById("h-list").onclick = async (e) => {
+  const row = e.target.closest(".hrow");
+  if (!row) return;
+  const k = Number(row.dataset.k);
+  if (e.target.tagName === "INPUT") {
+    if (e.target.checked) hv.ticked.set(k, await runOf(hv.day, k)); else hv.ticked.delete(k);
+    redraw();
+  } else {
+    histSelect(k);
+  }
+};
+document.addEventListener("keydown", (e) => {
+  if (!hv.on || (e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.target.tagName === "SELECT") return;
+  const rows = [...document.querySelectorAll("#h-list .hrow")];
+  if (!rows.length) return;
+  const at = rows.findIndex((el) => Number(el.dataset.k) === hv.k);
+  const next = rows[Math.min(rows.length - 1, Math.max(0, at + (e.key === "ArrowDown" ? 1 : -1)))];
+  e.preventDefault();
+  if (Number(next.dataset.k) !== hv.k) histSelect(Number(next.dataset.k));
+});
+
+/* ---- The link: machine -> USB-UART adapter -> chart_web.py -> this page ---- */
+
+function linkShow() {
+  const l = state.link;
+  let text, col;
+  if (!state.sse) { text = "PC program not running (chart_web.py)"; col = "--critical"; }
+  else if (!l) { text = "Connecting…"; col = "--neutral"; }
+  else if (!l.open) { text = l.err || `${l.port || "Port"} not open`; col = "--critical"; }
+  else if (l.age_ms === null || l.age_ms > 2000) { text = `No data from the machine on ${l.port}`; col = "--critical"; }
+  else if (state.hb && !LINE_VERSIONS.includes(state.hb.v)) { text = `Machine sends version ${state.hb.v}: update this page`; col = "--critical"; }
+  else { text = `Machine connected (${l.port})`; col = "--good"; }
+  document.getElementById("link-text").textContent = text;
+  document.querySelector("#link .dot").style.background = css(col);
+}
+
+function onLine(o) {
+  if (o.t === "hb") state.hb = o;
+  else if (o.t === "pt") state.pt[o.i] = o;
+  else if (o.t === "link") state.link = o;
+  else if (o.t === "saved") { /* chart_web.py kept a run: the list grows, and follows it if the newest is shown */
+    if (hv.on) histOpen().catch(() => {});
+    return;
+  }
+  else if (o.t === "hist") {
+    const h = state.hist[o.i] || (state.hist[o.i] = []);
+    if (h.some((e) => e.n === o.n)) return;
+    h.push({ n: o.n, pt: o.pt });
+    h.sort((a, b) => a.n - b.n);
+    if (h.length > HIST_MAX) h.splice(0, h.length - HIST_MAX);
+  } else return;
+  redraw();
+}
+
+function connect() {
+  const es = new EventSource("/events");
+  es.onopen = () => { state.sse = true; redraw(); };
+  es.onmessage = (e) => {
+    try { onLine(JSON.parse(e.data)); } catch (err) { /* a broken line: skip it */ }
+  };
+  es.onerror = () => { state.sse = false; state.link = null; redraw(); };
+}
+
+for (let k = 0; k < N_CHARTS; k++) charts.push(makeChart());
+document.getElementById("prev").onclick = () => { state.group--; redraw(); };
+document.getElementById("next").onclick = () => { state.group++; redraw(); };
+window.addEventListener("resize", redraw);
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redraw);
+const query = new URLSearchParams(location.search);
+if (query.get("theme") === "light") document.documentElement.dataset.theme = "light"; /* ?theme=light: not dark */
+if (query.has("opt")) { /* ?opt=a,b,xmm: these options for this view only (screenshots), not kept */
+  const on = query.get("opt").split(",");
+  opts = Object.assign({}, DEFAULTS);
+  for (const k of on) if (k in opts && typeof opts[k] === "boolean") opts[k] = true;
+  if (on.includes("xmm")) opts.xaxis = "mm";
+  if (on.includes("xpos")) opts.xaxis = "pos";
+  if (on.includes("nostrip")) opts.strip = false;
+  if (on.includes("nozones")) opts.zones = false;
+}
+optsShow();
+if (query.has("static")) {
+  /* ?static: what the program has now, once (a screenshot); no live updates */
+  fetch("/state").then((r) => r.json()).then((lines) => {
+    state.sse = true;
+    lines.forEach(onLine);
+    const h = (query.get("hover") || "").split(",").map(Number); /* ?hover=x,y: the mouse on the first chart */
+    if (h.length === 2) setTimeout(() => { charts[0].hover = { x: h[0], y: h[1] }; draw(charts[0]); }, 100);
+  });
+} else {
+  connect();
+}
+if (query.has("history")) { /* ?history: open on the History; &tick=k,k: those runs of the day drawn too (screenshots) */
+  document.getElementById("hist-btn").click();
+  const ticks = (query.get("tick") || "").split(",").filter((x) => x !== "").map(Number);
+  if (ticks.length) {
+    setTimeout(async () => {
+      for (const k of ticks) hv.ticked.set(k, await runOf(hv.day, k));
+      histList();
+      redraw();
+    }, 500);
+  }
+}
+redraw();
+</script>
+</body>
+</html>
