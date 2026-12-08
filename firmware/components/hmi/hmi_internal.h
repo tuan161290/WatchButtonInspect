@@ -49,7 +49,7 @@
 /* ---- Geometry of the shell (v3 mockup, canvas page "v3") ---- */
 #define HMI_TITLE_H   44
 #define HMI_RAIL_W    76
-#define HMI_HEADER_H  44  /* page header row (title, caption, actions) */
+#define HMI_HEADER_H  40  /* page header row (title, caption, actions) */
 #define HMI_GAP       8   /* between the cards of a page */
 #define HMI_PAGE_PAD_H 14 /* content layer padding, left and right */
 #define HMI_PAGE_PAD_V 10 /* top and bottom */
@@ -76,6 +76,7 @@
 #define HMI_FS_STRONG  17 /* card titles, emphasised lines */
 #define HMI_FS_VALUE   20 /* counters */
 #define HMI_BTN_H      46 /* v3 buttons */
+#define HMI_HDR_BTN_H  36 /* v3 buttons in a page header or a card title row */
 #define HMI_TOUCH_H   64  /* buttons, fields, segmented controls: about 7 mm */
 #define HMI_ROW_H     60  /* list rows */
 #define HMI_ICON_BTN  26  /* icon inside a button */

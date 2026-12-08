@@ -208,8 +208,8 @@ void hmi_field_style(lv_obj_t *box, lv_obj_t *value, hmi_field_t state)
     lv_obj_set_style_border_width(box, 1, 0);
     lv_obj_set_style_bg_color(box, HMI_C(ch ? HMI_CAUTION_BG : HMI_CONTROL), 0);
     lv_obj_set_style_bg_opa(box, edit ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_color(box, ch ? HMI_C(HMI_CAUTION) : lv_color_black(), 0);
-    lv_obj_set_style_border_opa(box, ch ? LV_OPA_40 : edit ? 20 : HMI_STROKE_OPA, 0);
+    lv_obj_set_style_border_color(box, HMI_C(ch ? HMI_CAUTION : edit ? HMI_STROKE_CTRL : HMI_STROKE), 0);
+    lv_obj_set_style_border_opa(box, ch ? LV_OPA_40 : LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(value, HMI_C(ch ? HMI_CAUTION : edit ? HMI_TEXT : HMI_TEXT_2), 0);
     hmi_elevation(box, edit ? HMI_FIELD_OPA : 0);
 }

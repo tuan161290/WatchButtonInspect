@@ -332,13 +332,13 @@ lv_obj_t *hmi_page_header(lv_obj_t *page, const char *title, const char *caption
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     hmi_label(row, title, HMI_TITLE_PX, HMI_SEMIBOLD, HMI_TEXT);
     if (caption) {
-        lv_obj_t *c = hmi_label(row, caption, HMI_FS_SMALL, HMI_REGULAR, caption_color);
-        lv_obj_set_style_pad_top(c, 4, 0);
+        lv_obj_t *c = hmi_label(row, caption, HMI_FS_TEXT, HMI_REGULAR, caption_color);
+        lv_obj_set_style_pad_top(c, 5, 0);
         /* The caption takes what the actions leave and is cut with dots. */
         lv_obj_set_width(c, 0);
         lv_obj_set_flex_grow(c, 1);
         lv_label_set_long_mode(c, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_height(c, lv_font_get_line_height(hmi_font(HMI_FS_SMALL, HMI_REGULAR)));
+        lv_obj_set_height(c, lv_font_get_line_height(hmi_font(HMI_FS_TEXT, HMI_REGULAR)));
     }
     return row;
 }

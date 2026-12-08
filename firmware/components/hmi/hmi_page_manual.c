@@ -1,6 +1,8 @@
 /*
- * Jog (mockup Manual.dc.html, own rail item on the 4" layout): pick an axis, see its position and
+ * Manual (mockup Manual.dc.html, own rail item on the 4" layout): pick an axis, see its position and
  * drive state, switch the servo on/off, reset alarms, home, and jog it (continuous or by steps).
+ * v3 (user, 2026-12-08: the Windows 11 look): 46 px buttons, 15 px text, a caption left of each
+ * SelectorBar, jog buttons with a minus and a plus icon.
  * The header acts on every drive of the bus (user, 2026-12-05 .. 12-06, short names to save room):
  * All reset (as Reset on Main and the panel: leaves a stopped run's error, clears the alarm of every
  * drive), All on (resets a drive fault first, as homing does, and says which drive stayed off), All ORG
@@ -34,8 +36,10 @@
 /* Two columns in the 692 x 362 body of the 4" screen (user, 2026-11-26: bare hands, 64 px
  * controls): left the axis, its position and the drive buttons; right the jog settings and the
  * two jog buttons. Pulses, drive error and Move to are left out (Teaching has Go to). */
-#define LEFT_W                300
-#define SEG_H                 HMI_TOUCH_H
+#define LEFT_W                284
+#define SEG_H                 40
+#define SEG_CAPTION_W         52 /* Mode, Step, Speed left of their SelectorBar */
+#define JOG_ICON              36
 #define NOTICE_MS             4000
 #define ALL_ON_MS             5000 /* All servo on gives up on a drive still in fault after this */
 
@@ -502,8 +506,6 @@ static void update(void)
 
     set_text(s_m.servo_label, a->enabled ? "Servo off" : "Servo on");
 
-    set_text(s_m.plus_label, "+");
-    set_text(s_m.minus_label, "\xE2\x88\x92"); /* minus sign */
     const lv_opa_t opa = a->enabled ? LV_OPA_COVER : LV_OPA_40;
     lv_obj_set_style_opa(s_m.plus_btn, opa, 0);
     lv_obj_set_style_opa(s_m.minus_btn, opa, 0);
@@ -564,9 +566,9 @@ static lv_obj_t *button_row(lv_obj_t *col)
 
 static lv_obj_t *action_button(lv_obj_t *row, const char *text, lv_event_cb_t cb)
 {
-    lv_obj_t *b = hmi_control(row, 0, HMI_TOUCH_H);
+    lv_obj_t *b = hmi_control(row, 0, HMI_BTN_H);
     lv_obj_set_flex_grow(b, 1);
-    lv_obj_t *l = hmi_label(b, text, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_t *l = hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     return l;
 }
@@ -576,12 +578,27 @@ static lv_obj_t *jog_button(lv_obj_t *row, int dir, lv_obj_t **label)
     lv_obj_t *b = hmi_filled_button(row, LV_PCT(100), HMI_ACCENT, 8);
     lv_obj_set_width(b, 0);
     lv_obj_set_flex_grow(b, 1);
-    *label = hmi_label(b, "", HMI_FS_HUGE, HMI_SEMIBOLD, HMI_WHITE);
+    *label = hmi_icon(b, (hmi_icon_t)((dir < 0 ? HMI_ICON_MINUS : HMI_ICON_PLUS) | HMI_ICON_FILLED), JOG_ICON, HMI_WHITE);
     lv_obj_add_event_cb(b, jog_event_cb, LV_EVENT_PRESSED, (void *)(intptr_t)dir);
     lv_obj_add_event_cb(b, jog_event_cb, LV_EVENT_RELEASED, (void *)(intptr_t)dir);
     lv_obj_add_event_cb(b, jog_event_cb, LV_EVENT_PRESS_LOST, (void *)(intptr_t)dir);
     lv_obj_add_event_cb(b, jog_event_cb, LV_EVENT_CLICKED, (void *)(intptr_t)dir);
     return b;
+}
+
+/* A SelectorBar with its caption at the left */
+static lv_obj_t *seg_row(lv_obj_t *col, const char *caption, const char *const *labels, int n, int selected,
+                         hmi_seg_cb_t cb)
+{
+    lv_obj_t *row = hmi_box(col, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *l = hmi_label(row, caption, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_width(l, SEG_CAPTION_W);
+    lv_obj_t *seg = hmi_segmented(row, labels, n, 0, SEG_H, selected, cb, NULL);
+    lv_obj_set_width(seg, 0);
+    lv_obj_set_flex_grow(seg, 1);
+    return seg;
 }
 
 #if CONFIG_ECAT_PATH
@@ -593,7 +610,7 @@ static void pill_cb(lv_event_t *e)
 
 lv_obj_t *hmi_manual_header(lv_obj_t *root, hmi_manual_view_t view)
 {
-    lv_obj_t *row = hmi_page_header(root, view == HMI_MANUAL_TEACH ? "Teaching" : "Jog", NULL, HMI_TEXT_2);
+    lv_obj_t *row = hmi_page_header(root, view == HMI_MANUAL_TEACH ? "Teaching" : "Manual", NULL, HMI_TEXT_2);
 #if CONFIG_ECAT_PATH
     if (view != HMI_MANUAL_TEACH) {
         lv_obj_t *pills = hmi_box(row, LV_FLEX_FLOW_ROW, 8);
@@ -610,15 +627,16 @@ lv_obj_t *hmi_manual_header(lv_obj_t *root, hmi_manual_view_t view)
 
 static void header_button(lv_obj_t *row, const char *text, lv_event_cb_t cb)
 {
-    lv_obj_t *b = hmi_control(row, LV_SIZE_CONTENT, HMI_HEADER_H);
-    lv_obj_set_style_pad_hor(b, 16, 0);
-    hmi_label(b, text, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_t *b = hmi_control(row, LV_SIZE_CONTENT, HMI_HDR_BTN_H);
+    lv_obj_set_style_pad_hor(b, 12, 0);
+    hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
 }
 
 static void header(void)
 {
     lv_obj_t *row = hmi_manual_header(s_m.root, HMI_MANUAL_JOG);
+    lv_obj_set_style_pad_column(row, 6, 0);
     if (s_ax.in_op && s_ax.n_axes > 0) { /* every drive of the bus at once, in the order of use */
         header_button(row, "All reset", all_reset_cb);
         header_button(row, "All on", all_on_cb);
@@ -640,28 +658,29 @@ static void build_no_axes(void)
 
 static void build_jog(void)
 {
-    lv_obj_t *body = hmi_box(s_m.root, LV_FLEX_FLOW_ROW, HMI_GAP);
+    lv_obj_t *body = hmi_box(s_m.root, LV_FLEX_FLOW_ROW, 12);
     lv_obj_set_width(body, LV_PCT(100));
     lv_obj_set_flex_grow(body, 1);
 
     /* Left: axis, position and state, drive buttons */
     lv_obj_t *left = column(body, LEFT_W);
-    lv_obj_t *combo = hmi_control(left, LV_PCT(100), HMI_TOUCH_H);
+    lv_obj_t *combo = hmi_control(left, LV_PCT(100), HMI_BTN_H);
     lv_obj_set_flex_align(combo, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_hor(combo, 16, 0);
-    s_m.axis_name = hmi_label(combo, s_ax.axis[s_axis_sel].name, HMI_FS_HEAD, HMI_SEMIBOLD, HMI_TEXT);
-    hmi_icon(combo, HMI_ICON_CHEVRON_DOWN, HMI_ICON_BTN, HMI_TEXT_2);
+    lv_obj_set_style_pad_hor(combo, 14, 0);
+    s_m.axis_name = hmi_label(combo, s_ax.axis[s_axis_sel].name, HMI_FS_VALUE, HMI_SEMIBOLD, HMI_TEXT);
+    hmi_icon(combo, HMI_ICON_CHEVRON_DOWN, 16, HMI_TEXT_2);
     lv_obj_add_event_cb(combo, axis_combo_cb, LV_EVENT_CLICKED, NULL);
 
-    lv_obj_t *c = hmi_card(left, 8, 14, 6);
+    lv_obj_t *c = hmi_card(left, 14, 16, 10);
     lv_obj_set_width(c, LV_PCT(100));
     lv_obj_set_flex_grow(c, 1);
-    lv_obj_t *big = hmi_box(c, LV_FLEX_FLOW_ROW, 8);
+    hmi_label(c, "Position", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_t *big = hmi_box(c, LV_FLEX_FLOW_ROW, 6);
     lv_obj_set_flex_align(big, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    s_m.pos_value = hmi_label(big, "", HMI_FS_BIG, HMI_SEMIBOLD, HMI_TEXT);
-    s_m.pos_unit = hmi_label(big, "rev", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT_2);
-    lv_obj_set_style_pad_bottom(s_m.pos_unit, 6, 0);
-    lv_obj_t *lamps = hmi_box(c, LV_FLEX_FLOW_ROW, 14);
+    s_m.pos_value = hmi_label(big, "", 30, HMI_SEMIBOLD, HMI_TEXT);
+    s_m.pos_unit = hmi_label(big, "rev", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_style_pad_bottom(s_m.pos_unit, 5, 0);
+    lv_obj_t *lamps = hmi_box(c, LV_FLEX_FLOW_ROW, 16);
     lv_obj_set_flex_align(lamps, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     static const char *const lamp_names[] = {"Servo", "Homed", "Alarm"};
     lv_obj_t **lamp_obj[] = {&s_m.lamp_on, &s_m.lamp_homed, &s_m.lamp_alarm};
@@ -669,42 +688,44 @@ static void build_jog(void)
         lv_obj_t *l = hmi_box(lamps, LV_FLEX_FLOW_ROW, 6);
         lv_obj_set_flex_align(l, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         *lamp_obj[i] = hmi_lamp(l);
-        hmi_label(l, lamp_names[i], HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT);
+        hmi_label(l, lamp_names[i], HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT);
     }
-    s_m.message = hmi_label(c, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    hmi_spacer(c);
+    s_m.message = hmi_label(c, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(s_m.message, LV_PCT(100));
     lv_label_set_long_mode(s_m.message, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(s_m.message, lv_font_get_line_height(hmi_font(HMI_FS_SMALL, HMI_REGULAR)));
+    lv_obj_set_height(s_m.message, lv_font_get_line_height(hmi_font(HMI_FS_CAPTION, HMI_REGULAR)));
 
     lv_obj_t *row = button_row(left);
     s_m.servo_label = action_button(row, "Servo on", servo_cb);
     action_button(row, "Home", home_cb);
     row = button_row(left);
-    lv_obj_t *stop = hmi_filled_button(row, HMI_TOUCH_H, HMI_CRITICAL, 4);
+    lv_obj_t *stop = hmi_filled_button(row, HMI_BTN_H, HMI_CRITICAL, 6);
     lv_obj_set_width(stop, 0);
     lv_obj_set_flex_grow(stop, 1);
     lv_obj_set_style_pad_column(stop, 8, 0);
-    hmi_icon(stop, HMI_ICON_STOP, HMI_ICON_BTN, HMI_WHITE);
-    hmi_label(stop, "Stop", HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
+    hmi_icon(stop, (hmi_icon_t)(HMI_ICON_STOP | HMI_ICON_FILLED), 18, HMI_WHITE);
+    hmi_label(stop, "Stop", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     lv_obj_add_event_cb(stop, stop_cb, LV_EVENT_CLICKED, NULL);
     action_button(row, "Reset", reset_cb);
 
     /* Right: mode, step and speed, then the jog buttons and what a tap does */
     lv_obj_t *right = column(body, 0);
-    hmi_segmented(right, s_mode_labels, 2, 0, SEG_H, s_mode, mode_pick_cb, NULL);
-    s_m.step_seg = hmi_segmented(right, s_step_labels, 4, 0, SEG_H, s_step, step_pick_cb, NULL);
+    lv_obj_set_style_pad_row(right, 10, 0);
+    seg_row(right, "Mode", s_mode_labels, 2, s_mode, mode_pick_cb);
+    s_m.step_seg = seg_row(right, "Step", s_step_labels, 4, s_step, step_pick_cb);
     hmi_segmented_set_enabled(s_m.step_seg, s_mode == MODE_STEP);
-    s_m.speed_seg = hmi_segmented(right, s_speed_labels, 3, 0, SEG_H, s_speed, speed_pick_cb, NULL);
-    lv_obj_t *jog = hmi_box(right, LV_FLEX_FLOW_ROW, HMI_GAP);
+    s_m.speed_seg = seg_row(right, "Speed", s_speed_labels, 3, s_speed, speed_pick_cb);
+    lv_obj_t *jog = hmi_box(right, LV_FLEX_FLOW_ROW, 10);
     lv_obj_set_width(jog, LV_PCT(100));
     lv_obj_set_flex_grow(jog, 1);
     s_m.minus_btn = jog_button(jog, -1, &s_m.minus_label);
     s_m.plus_btn = jog_button(jog, +1, &s_m.plus_label);
-    s_m.hint = hmi_label(right, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    s_m.hint = hmi_label(right, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(s_m.hint, LV_PCT(100));
     lv_obj_set_style_text_align(s_m.hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(s_m.hint, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(s_m.hint, lv_font_get_line_height(hmi_font(HMI_FS_SMALL, HMI_REGULAR)));
+    lv_obj_set_height(s_m.hint, lv_font_get_line_height(hmi_font(HMI_FS_CAPTION, HMI_REGULAR)));
 }
 
 /* (Re)build the page for the current axes. Runs from the shell or the poll timer, never from an
