@@ -988,27 +988,44 @@ static void test_stop_force(void)
     g_btn[0] = keep_b;
 }
 
+static bool in_xa_settle(void) { return g_seq.st.state == INSPECT_ST_XA_SETTLE; }
+
 static void test_xa_exact(void)
 {
     sim_axis_t *a = &g_ax[INSPECT_AX_A];
     const int32_t want = g_r.pt[0].pos[INSPECT_AX_A];
-    printf("A stops 3 units short of the point\n");
-    a->miss = -3;
+    /* Machine, 2026-12-08: A stopped 2 and 3 units short; sent again, it jerked back to 7 and 8 short
+     * before it crept onto the point. The user does not want that jerk. */
+    printf("A stops 4 units short of the point and stays there\n");
+    a->miss = -4;
     a->miss_moves = 1;
     int moves = a->moves;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_xa_settle) && in_xa_settle(),
+          "X and A at the point: settling");
+    const uint32_t t_settle = g_now;
+    check(run(60000, in_approach) && in_approach() && g_now - t_settle >= (uint32_t)g_m.settle_ms + 700 &&
+              fabs(a->pos - (want - 4)) < 0.5 && a->moves == moves + 1,
+          "A gets the settle time and 700 ms to creep on, then stays 4 units short: within the drive's "
+          "window, so no move is sent again (A would jerk back first)");
+    check(run(60000, NULL) && g_seq.st.done && g_seq.st.res[0].status == INSPECT_RES_DONE, "the cycle ends");
+
+    printf("A stops 5 units short of the point\n");
+    a->miss = -5;
+    a->miss_moves = 1;
+    moves = a->moves;
     check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_approach) && in_approach() &&
               fabs(a->pos - want) <= 1 && a->moves == moves + 2,
-          "A is sent to the point once more; Impact leaves safe only when A is on it");
+          "outside the window: A is sent to the point once more; Impact leaves safe only when A is on it");
     check(run(60000, NULL) && g_seq.st.done && g_seq.st.res[0].status == INSPECT_RES_DONE, "the cycle ends");
 
     printf("A stays off\n");
-    a->miss = 3;
+    a->miss = 5;
     a->miss_moves = 3; /* the move to the point and both moves sent again (XA_EXACT_TRIES) */
     moves = a->moves;
     check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) &&
               g_seq.st.state == INSPECT_ST_ERROR && g_seq.st.error == INSPECT_ERR_XA_OFF &&
               g_seq.st.err_axis == INSPECT_AX_A && a->moves == moves + 3,
-          "still off after it was sent twice more: error 'not exactly on the point', about A");
+          "still 5 units off after it was sent twice more: error 'not exactly on the point', about A");
     check(g_impact_max <= g_m.safe_impact + 1 && impact_at(g_m.safe_impact), "Impact never left safe");
     reset();
 
@@ -1023,8 +1040,20 @@ static void test_xa_exact(void)
     moves = a->moves;
     int x_moves = x->moves;
     check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_approach) && in_approach() &&
-              x->moves == x_moves + 2 && a->moves == moves + 1,
-          "only X is sent to the point again; A, on it, is left alone");
+              x->moves == x_moves + 1 && a->moves == moves + 1,
+          "both within the window: neither is sent to the point again");
+    check(run(60000, NULL) && g_seq.st.done && g_seq.st.res[0].status == INSPECT_RES_DONE, "the cycle ends");
+
+    printf("X 6 units off, A 3 units off\n");
+    x->miss = -6;
+    x->miss_moves = 1;
+    a->miss = -3;
+    a->miss_moves = 1;
+    moves = a->moves;
+    x_moves = x->moves;
+    check(start(INSPECT_RUN_CYCLE, 0, false) == INSPECT_ERR_NONE && run(60000, in_approach) && in_approach() &&
+              x->moves == x_moves + 2 && a->moves == moves + 1 && fabs(a->pos - (want - 3)) < 0.5,
+          "only X is sent to the point again; A, within the window, is left alone");
     check(run(60000, NULL) && g_seq.st.done && g_seq.st.res[0].status == INSPECT_RES_DONE, "the cycle ends");
 
     printf("A ends 6 units short and creeps onto the point, 1 unit every 100 ms\n");

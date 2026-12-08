@@ -16,14 +16,17 @@
  *   End (stroke_mm past Start) -> dwell at End -> release to standby at measuring speed -> [next press
  *   of the same point from there]
  *
- * X and A exactly on the point (user, 2026-12-06: A once stood 3 units short of its angle through a
- * whole press although the drive said it had arrived): in a cycle, after the settle time both must be
- * within XA_EXACT_UNITS of the point before Impact leaves safe. The drives report the move done while
- * the axis still lags a few units (A: 5 to 10), and it creeps onto the point in the next few hundred
- * ms; so they get XA_EXACT_WAIT_MS more. Then only the axis that is still off is sent to the point
- * again (a move sent to an axis already on it can push it off: machine, 2026-12-06, A from -1 to -8,
- * back only to -3), with the settle time and the wait again, at most XA_EXACT_TRIES times (xa_tries);
- * still off: INSPECT_ERR_XA_OFF.
+ * X and A on the point (user, 2026-12-06: A once stood 3 units short of its angle through a whole press
+ * although the drive said it had arrived): in a cycle, after the settle time both should be within
+ * XA_EXACT_UNITS of the point before Impact leaves safe. The drives report the move done while the axis
+ * still lags (A: 4 to 11 units short), and they creep it on in the next few hundred ms; so the axes get
+ * XA_EXACT_WAIT_MS more. A drive may stop correcting a few units short (A: 2 to 4); an axis that is
+ * then within XA_NEAR_UNITS (the drives' position window 0x6067) is left there. A move sent to it again
+ * would make the drive drop its correction: the axis falls back first, then creeps on again (A from -1
+ * to -8, 2026-12-06; from -2 to -7 and from +3 to +8, 2026-12-08: the jerk back the user saw from Ready
+ * to P1, which they do not want). Only an axis farther off is sent to the point again, with the settle
+ * time and the wait again, at most XA_EXACT_TRIES times (xa_tries); still farther off:
+ * INSPECT_ERR_XA_OFF.
  *
  * Judgement (user, 2026-12-06, "a hill"): the force is judged at press.n_zones positions counted from
  * the taught Start (not from where the probe touched): (n+1)/2 on the way in, equally spaced, the last
@@ -216,7 +219,7 @@ typedef enum {
     INSPECT_ERR_EMERGENCY,    /*!< Emergency stop pressed */
     INSPECT_ERR_NO_CODE,      /*!< A QR code is required and none was scanned (inspect_run only) */
     INSPECT_ERR_NO_WATCH,     /*!< The sensor sees no watch in the fixture (inspect_run only) */
-    INSPECT_ERR_XA_OFF,       /*!< X or A did not stand exactly on the point, also after a second move */
+    INSPECT_ERR_XA_OFF,       /*!< X or A stood more than a few units from the point, also after moves sent again */
     INSPECT_ERR_COUNT,
 } inspect_err_t;
 

@@ -20,9 +20,11 @@
 #define STOP_TIMEOUT_MS    6000   /* above the axis layer's stop time-out (5 s) */
 #define MOVE_MARGIN_MS     3000
 #define TAKE_TIMEOUT_MS    500    /* a move not taken by the axis layer within this is lost */
-#define XA_EXACT_UNITS     1      /* cycle: X and A this close to the point before Impact leaves safe */
-#define XA_EXACT_WAIT_MS   700    /* after the settle time, for X and A to creep onto the point */
-#define XA_EXACT_TRIES     2      /* then an axis still off is sent to the point again, at most this often */
+#define XA_EXACT_UNITS     1      /* cycle: X and A this close to the point before Impact leaves safe, */
+#define XA_EXACT_WAIT_MS   700    /* given this long after the settle time to creep onto the point; */
+#define XA_NEAR_UNITS      4      /* then one still this close is left there (the drives' position window
+                                     0x6067): a move sent again makes it jerk back first (A, 2026-12-08) */
+#define XA_EXACT_TRIES     2      /* one farther off is sent to the point again, at most this often */
 
 #define AX_X INSPECT_AX_X
 #define AX_A INSPECT_AX_A
@@ -613,9 +615,11 @@ static bool move_xa(inspect_seq_t *s, const inspect_in_t *in, int32_t x, int32_t
     return mv_send(s, in, AX_X, x, s->sc.ax[AX_X].vel) && mv_send(s, in, AX_A, a, s->sc.ax[AX_A].vel);
 }
 
-/* Send X or A, whichever is not within XA_EXACT_UNITS, to the point again; one that is on it is left
- * alone: a move sent to A standing 1 unit short put it 8 units short, and it crept back only to 3
- * (machine, 2026-12-06). s->xa_sent tells which went, for the run log. */
+/* Send X or A, whichever is more than XA_NEAR_UNITS off, to the point again; one nearer is left alone:
+ * a move sent to an axis standing near its target makes the drive drop the correction it was making, so
+ * the axis first falls back and then creeps on again - A from 1 unit short to 8, back only to 3
+ * (2026-12-06), from 2 short to 7 and from 3 to 8 (2026-12-08, the jerk back the user saw from Ready
+ * to P1). s->xa_sent tells which went, for the run log. */
 static bool resend_xa(inspect_seq_t *s, const inspect_in_t *in)
 {
     if (in->ax[AX_I].busy || !at(s, in, AX_I, s->m.safe_impact)) {
@@ -625,7 +629,7 @@ static bool resend_xa(inspect_seq_t *s, const inspect_in_t *in)
     const inspect_point_t *p = cur_point(s);
     s->xa_sent = 0;
     for (int ax = AX_X; ax <= AX_A; ax++) {
-        if (dist(in->ax[ax].pos, p->pos[ax]) > XA_EXACT_UNITS) {
+        if (dist(in->ax[ax].pos, p->pos[ax]) > XA_NEAR_UNITS) {
             if (!mv_send(s, in, ax, p->pos[ax], s->sc.ax[ax].vel)) {
                 return false;
             }
@@ -919,19 +923,19 @@ static void st_move_xa(inspect_seq_t *s, const inspect_in_t *in, bool to_load, u
     }
 }
 
-/* X or A, whichever is not within XA_EXACT_UNITS of the point; -1: both are */
-static int xa_off(const inspect_seq_t *s, const inspect_in_t *in)
+/* X or A, whichever is more than `tol` units from the point; -1: neither */
+static int xa_off(const inspect_seq_t *s, const inspect_in_t *in, int64_t tol)
 {
     const inspect_point_t *p = cur_point(s);
     for (int ax = AX_X; ax <= AX_A; ax++) {
-        if (dist(in->ax[ax].pos, p->pos[ax]) > XA_EXACT_UNITS) {
+        if (dist(in->ax[ax].pos, p->pos[ax]) > tol) {
             return ax;
         }
     }
     return -1;
 }
 
-/* The settle time; in a cycle then X and A exactly on the point (see the top of inspect_seq.h). */
+/* The settle time; in a cycle then X and A on the point (see the top of inspect_seq.h). */
 static void st_xa_settle(inspect_seq_t *s, const inspect_in_t *in)
 {
     if (!s->entered) {
@@ -945,21 +949,24 @@ static void st_xa_settle(inspect_seq_t *s, const inspect_in_t *in)
         if (since(s, s->t_state) < s->m.settle_ms) {
             return;
         }
-        if (s->st.run == INSPECT_RUN_CYCLE && xa_off(s, in) >= 0) {
+        if (s->st.run == INSPECT_RUN_CYCLE && xa_off(s, in, XA_EXACT_UNITS) >= 0) {
             s->xa_phase = 1;
             s->t_state = s->now;
             return;
         }
         break;
     case 1: /* waiting for X and A to come within XA_EXACT_UNITS (they creep there after a move) */
-        if (xa_off(s, in) < 0) {
+        if (xa_off(s, in, XA_EXACT_UNITS) < 0) {
             break;
         }
         if (since(s, s->t_state) < XA_EXACT_WAIT_MS) {
             return;
         }
+        if (xa_off(s, in, XA_NEAR_UNITS) < 0) {
+            break; /* the drive stopped correcting a few units short: left there, see resend_xa() */
+        }
         if (s->xa_tries >= XA_EXACT_TRIES) {
-            fail(s, in, INSPECT_ERR_XA_OFF, xa_off(s, in));
+            fail(s, in, INSPECT_ERR_XA_OFF, xa_off(s, in, XA_NEAR_UNITS));
             return;
         }
         if (resend_xa(s, in)) {
