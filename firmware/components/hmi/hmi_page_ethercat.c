@@ -21,14 +21,14 @@
 #include "hmi_internal.h"
 
 /* 4" layout (user, 2026-11-26): no Product and Rev columns (console 'topo' shows them). */
-#define PANEL_W     260
-#define ROW_H       48
-#define COL_POS     40
-#define COL_NAME    80
-#define COL_STATUS  112
+#define PANEL_W     250
+#define ROW_H       40
+#define COL_POS     30
+#define COL_NAME    64
+#define COL_STATUS  104
 #define POLL_MS     300
 
-#define TIMING_KEY_W 120
+#define TIMING_KEY_W 100
 
 /* Values of the side panel: topology (key above value), then cycle timing (one line each,
  * timing_update()). The panel has no room to scroll: keep it short (photo of 2026-10-10). */
@@ -152,7 +152,7 @@ static void rack_lines(lv_obj_t *parent, const ecat_topo_slave_t *s, const ecat_
         } else {
             snprintf(text, sizeof(text), "Slot %u \xC2\xB7 0x%08lX", m, (unsigned long)rack->ident[m]);
         }
-        hmi_label(line, text, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+        hmi_label(line, text, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     }
 }
 
@@ -163,15 +163,14 @@ static lv_obj_t *slave_row(const ecat_topo_slave_t *s, const char *device, uint3
     lv_obj_set_width(wrap, LV_PCT(100));
     lv_obj_set_style_border_side(wrap, LV_BORDER_SIDE_TOP, 0);
     lv_obj_set_style_border_width(wrap, 1, 0);
-    lv_obj_set_style_border_color(wrap, lv_color_black(), 0);
-    lv_obj_set_style_border_opa(wrap, HMI_STROKE_OPA, 0);
+    lv_obj_set_style_border_color(wrap, HMI_C(HMI_SUBTLE), 0);
 
     lv_obj_t *row = table_line(wrap, ROW_H);
     char a[12];
     snprintf(a, sizeof(a), "%u", s->position);
-    cell(row, a, COL_POS, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT_2, true);
-    cell(row, s->name, COL_NAME, HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT, false);
-    cell(row, device, 0, HMI_FS_BODY, HMI_REGULAR, device_color, false);
+    cell(row, a, COL_POS, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2, true);
+    cell(row, s->name, COL_NAME, HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT, false);
+    cell(row, device, 0, HMI_FS_TEXT, HMI_REGULAR, device_color, false);
     lv_obj_t *slot = hmi_box(row, LV_FLEX_FLOW_ROW, 0);
     lv_obj_set_width(slot, COL_STATUS);
     uint32_t bg, fg;
@@ -270,8 +269,8 @@ static void build_scan_rows(void)
         /* Tapping a row (its "Add" chip looks like a button) opens the same Accept dialog. */
         if (s_view.issues.n_blocking == 0 && s_view.phase == ECAT_BUS_PHASE_HELD) {
             lv_obj_set_clickable(row, true);
-            lv_obj_set_style_bg_color(row, lv_color_black(), LV_STATE_PRESSED);
-            lv_obj_set_style_bg_opa(row, HMI_TINT_OPA, LV_STATE_PRESSED);
+            lv_obj_set_style_bg_color(row, HMI_C(HMI_SUBTLE), LV_STATE_PRESSED);
+            lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
             lv_obj_add_event_cb(row, row_accept_cb, LV_EVENT_CLICKED, NULL);
         }
     }
@@ -284,8 +283,8 @@ static void set_banner(chip_t kind, const char *title, const char *text)
     uint32_t bg, fg;
     chip_colors(kind, &bg, &fg);
     if (kind == CHIP_NEUTRAL) {
-        lv_obj_set_style_bg_color(s_ec.banner, lv_color_black(), 0);
-        lv_obj_set_style_bg_opa(s_ec.banner, HMI_TINT_OPA, 0);
+        lv_obj_set_style_bg_color(s_ec.banner, HMI_C(HMI_LAYER), 0);
+        lv_obj_set_style_bg_opa(s_ec.banner, LV_OPA_COVER, 0);
     } else {
         lv_obj_set_style_bg_color(s_ec.banner, HMI_C(bg), 0);
         lv_obj_set_style_bg_opa(s_ec.banner, LV_OPA_COVER, 0);
@@ -627,12 +626,12 @@ static lv_obj_t *panel_button(lv_obj_t *row, bool filled, lv_obj_t **label, lv_e
 {
     lv_obj_t *b;
     if (filled) {
-        b = hmi_filled_button(row, HMI_TOUCH_H, HMI_ACCENT, 4);
+        b = hmi_filled_button(row, HMI_BTN_H, HMI_ACCENT, 6);
         lv_obj_set_width(b, 0);
-        *label = hmi_label(b, "", HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
+        *label = hmi_label(b, "", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     } else {
-        b = hmi_control(row, 0, HMI_TOUCH_H);
-        *label = hmi_label(b, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+        b = hmi_control(row, 0, HMI_BTN_H);
+        *label = hmi_label(b, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     }
     lv_obj_set_flex_grow(b, 1);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
@@ -645,26 +644,26 @@ void hmi_ethercat_create(lv_obj_t *root, lv_obj_t *head)
     hmi_spacer(head);
     s_ec.phase_tag = hmi_tag(head, true);
 
-    s_ec.body = hmi_box(root, LV_FLEX_FLOW_ROW, HMI_GAP);
+    s_ec.body = hmi_box(root, LV_FLEX_FLOW_ROW, 12);
     lv_obj_set_width(s_ec.body, LV_PCT(100));
     lv_obj_set_flex_grow(s_ec.body, 1);
     lv_obj_add_event_cb(s_ec.body, deleted_cb, LV_EVENT_DELETE, NULL);
 
     /* Table */
-    lv_obj_t *table = hmi_card(s_ec.body, 6, 14, 0);
+    lv_obj_t *table = hmi_card(s_ec.body, 6, 16, 0);
     lv_obj_set_style_pad_bottom(table, 8, 0);
     lv_obj_set_height(table, LV_PCT(100));
     lv_obj_set_flex_grow(table, 1);
     lv_obj_t *title = table_line(table, 36);
     s_ec.table_title = hmi_card_title(title, "");
-    s_ec.table_note = cell(title, "", 0, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2, false);
+    s_ec.table_note = cell(title, "", 0, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2, false);
     lv_obj_set_style_text_align(s_ec.table_note, LV_TEXT_ALIGN_RIGHT, 0);
 
-    lv_obj_t *hdr = table_line(table, 28);
-    cell(hdr, "Pos", COL_POS, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2, true);
-    cell(hdr, "Name", COL_NAME, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2, false);
-    cell(hdr, "Device", 0, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2, false);
-    s_ec.status_head = cell(hdr, "", COL_STATUS, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2, false);
+    lv_obj_t *hdr = table_line(table, 24);
+    cell(hdr, "Pos", COL_POS, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2, true);
+    cell(hdr, "Name", COL_NAME, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2, false);
+    cell(hdr, "Device", 0, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2, false);
+    s_ec.status_head = cell(hdr, "", COL_STATUS, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2, false);
 
     s_ec.rows = hmi_box(table, LV_FLEX_FLOW_COLUMN, 0);
     lv_obj_set_width(s_ec.rows, LV_PCT(100));
@@ -672,27 +671,26 @@ void hmi_ethercat_create(lv_obj_t *root, lv_obj_t *head)
     hmi_scroll_area(s_ec.rows);
 
     /* Side panel: the text scrolls if it is too long, the buttons always stay at the bottom. */
-    lv_obj_t *panel = hmi_card(s_ec.body, 12, 14, 10);
+    lv_obj_t *panel = hmi_card(s_ec.body, 12, 14, 8);
     lv_obj_set_size(panel, PANEL_W, LV_PCT(100));
 
-    lv_obj_t *info = hmi_box(panel, LV_FLEX_FLOW_COLUMN, 8);
+    lv_obj_t *info = hmi_box(panel, LV_FLEX_FLOW_COLUMN, 6);
     lv_obj_set_width(info, LV_PCT(100));
     lv_obj_set_flex_grow(info, 1);
     hmi_scroll_area(info);
 
     s_ec.banner = hmi_box(info, LV_FLEX_FLOW_COLUMN, 4);
     lv_obj_set_width(s_ec.banner, LV_PCT(100));
-    lv_obj_set_style_radius(s_ec.banner, 8, 0);
-    lv_obj_set_style_pad_ver(s_ec.banner, 10, 0);
-    lv_obj_set_style_pad_hor(s_ec.banner, 12, 0);
+    lv_obj_set_style_radius(s_ec.banner, 6, 0);
+    lv_obj_set_style_pad_ver(s_ec.banner, 8, 0);
+    lv_obj_set_style_pad_hor(s_ec.banner, 10, 0);
     lv_obj_set_style_border_width(s_ec.banner, 1, 0);
-    lv_obj_set_style_border_color(s_ec.banner, lv_color_black(), 0);
-    lv_obj_set_style_border_opa(s_ec.banner, HMI_STROKE_OPA, 0);
-    s_ec.banner_title = hmi_label(s_ec.banner, "", HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT);
-    s_ec.banner_text = hmi_label(s_ec.banner, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_set_style_border_color(s_ec.banner, HMI_C(HMI_STROKE), 0);
+    s_ec.banner_title = hmi_label(s_ec.banner, "", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT);
+    s_ec.banner_text = hmi_label(s_ec.banner, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT);
     lv_obj_set_width(s_ec.banner_text, LV_PCT(100));
 
-    s_ec.message = hmi_label(info, "", HMI_FS_SMALL, HMI_SEMIBOLD, HMI_CAUTION);
+    s_ec.message = hmi_label(info, "", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_CAUTION);
     lv_obj_set_width(s_ec.message, LV_PCT(100));
     lv_obj_set_hidden(s_ec.message, true);
 
@@ -700,23 +698,23 @@ void hmi_ethercat_create(lv_obj_t *root, lv_obj_t *head)
     for (int i = INFO_EXPECTED; i <= INFO_BUS; i++) {
         lv_obj_t *kv = hmi_box(info, LV_FLEX_FLOW_COLUMN, 0);
         lv_obj_set_width(kv, LV_PCT(100));
-        hmi_label(kv, topo_keys[i], HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
-        s_ec.info[i] = cell(kv, "", LV_PCT(100), HMI_FS_BODY, HMI_REGULAR, HMI_TEXT, false);
+        hmi_label(kv, topo_keys[i], HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+        s_ec.info[i] = cell(kv, "", LV_PCT(100), HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT, false);
     }
 
     /* Cycle timing of the last second: one line per value */
     static const char *const timing_keys[] = {"Cycle", "Overruns", "Jitter", "RTT avg / max"};
-    lv_obj_t *timing = hmi_box(info, LV_FLEX_FLOW_COLUMN, 2);
+    lv_obj_t *timing = hmi_box(info, LV_FLEX_FLOW_COLUMN, 0);
     lv_obj_set_width(timing, LV_PCT(100));
-    lv_obj_set_style_pad_top(timing, 8, 0);
+    lv_obj_set_style_pad_top(timing, 6, 0);
     hmi_divider_top(timing);
-    hmi_label(timing, "Cycle timing (last second)", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    hmi_label(timing, "Cycle timing (last second)", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     for (int i = INFO_CYCLE; i < INFO_ROWS; i++) {
         lv_obj_t *r = hmi_box(timing, LV_FLEX_FLOW_ROW, 8);
         lv_obj_set_width(r, LV_PCT(100));
         lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_width(hmi_label(r, timing_keys[i - INFO_CYCLE], HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2), TIMING_KEY_W);
-        s_ec.info[i] = cell(r, "", 0, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT, false);
+        lv_obj_set_width(hmi_label(r, timing_keys[i - INFO_CYCLE], HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2), TIMING_KEY_W);
+        s_ec.info[i] = cell(r, "", 0, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT, false);
     }
 
 

@@ -39,10 +39,8 @@
 #define HMI_STROKE        0xE7E7E7 /* card and layer stroke (Windows #E5E5E5) */
 #define HMI_STROKE_CTRL   0xDCDCDC /* control stroke */
 #define HMI_STROKE_ELEV   0xCCCCCC /* darker bottom edge of a control */
-#define HMI_STROKE_OPA    15       /* black at 6 %: card and control strokes, dividers */
 #define HMI_ELEV_OPA      41       /* black at 16 %: darker bottom edge of a control */
 #define HMI_FIELD_OPA     115      /* black at 45 %: bottom edge of a text field */
-#define HMI_TINT_OPA      10       /* black at 4 %: segmented-control track, pressed fill */
 
 #define HMI_C(hex) lv_color_hex(hex)
 
@@ -57,29 +55,20 @@
 #define HMI_PAGE_W    (BOARD_LCD_H_RES - HMI_RAIL_W - 1 - 2 * HMI_PAGE_PAD_H)
 #define HMI_PAGE_H    (BOARD_LCD_V_RES - HMI_TITLE_H - 1 - 2 * HMI_PAGE_PAD_V)
 
-/* ---- Type ramp and touch sizes ----
- * The 4-DSI-TOUCH-A shows 800 px on 87 mm (about 9.2 px/mm, 233 ppi). Operators use it bare-handed
- * standing at the machine (user, 2026-11-26): controls at least 64 px (7 mm), body text 22 px,
- * main values 28-48 px. Each page therefore shows less than the 7" layout; engineering pages scroll.
- * Use these instead of literal sizes. */
-#define HMI_FS_TINY   16  /* badge counts, rail labels */
-#define HMI_FS_SMALL  18  /* captions, units, tags, table headers */
-#define HMI_FS_BODY   22  /* labels, values, buttons, list rows */
-#define HMI_FS_LARGE  24  /* emphasised values, card titles */
-#define HMI_FS_HEAD   26  /* dialog titles, large values */
-#define HMI_TITLE_PX  26  /* page titles */
-#define HMI_FS_BIG    40  /* KPI values */
-#define HMI_FS_HUGE   48  /* the clock on Settings > Time, the live force */
-/* v3 ramp (Windows type ramp x 1.1, canvas mockup "v3"): pages redone for v3 use these */
-#define HMI_FS_CAPTION 13 /* captions, units, card numbers */
-#define HMI_FS_TEXT    15 /* body, buttons, list rows */
+/* ---- Type ramp and touch sizes (v3, user 2026-12-08: the Windows 11 look) ----
+ * The 4-DSI-TOUCH-A shows 800 px on 87 mm (about 9.2 px/mm, 233 ppi). v3 is the Windows type ramp
+ * x 1.1 (canvas mockup "v3"): 15 px body text and 46 px buttons (5 mm); the 2026-11-26 layout had
+ * 22 px and 64 px. Use these instead of literal sizes. */
+#define HMI_FS_CAPTION 13 /* captions, units, table headers, tags */
+#define HMI_FS_TEXT    15 /* body, buttons, list rows, values in fields */
 #define HMI_FS_STRONG  17 /* card titles, emphasised lines */
-#define HMI_FS_VALUE   20 /* counters */
-#define HMI_BTN_H      46 /* v3 buttons */
-#define HMI_HDR_BTN_H  36 /* v3 buttons in a page header or a card title row */
-#define HMI_TOUCH_H   64  /* buttons, fields, segmented controls: about 7 mm */
-#define HMI_ROW_H     60  /* list rows */
-#define HMI_ICON_BTN  26  /* icon inside a button */
+#define HMI_FS_VALUE   20 /* dialog titles, counters, the selected item */
+#define HMI_TITLE_PX   26 /* page titles */
+#define HMI_FS_KPI     30 /* large values: an axis position */
+#define HMI_FS_HERO    36 /* the live force */
+#define HMI_BTN_H      46 /* buttons, fields, SelectorBars */
+#define HMI_HDR_BTN_H  36 /* buttons in a page header or a card title row */
+#define HMI_ICON_BTN   18 /* icon inside a button */
 
 /* Machine state chip of the title bar. */
 typedef enum {
@@ -406,10 +395,10 @@ void hmi_servo_create(lv_obj_t *root, lv_obj_t *head);
 
 /** Settings > Load cell: live reading and calibration (hmi_page_loadcell.c). */
 void hmi_loadcell_create(lv_obj_t *root, lv_obj_t *head);
-/** Settings > Results (hmi_page_result.c). */
+/** Settings > Results and USB (hmi_page_result.c). */
 void hmi_result_create(lv_obj_t *root, lv_obj_t *head);
 
-/** Settings > System info: memory, firmware, chip, uptime (hmi_page_info.c). */
+/** Settings > About: memory, firmware, chip, uptime (hmi_page_info.c). */
 void hmi_info_create(lv_obj_t *root, lv_obj_t *head);
 
 /** Topology request to the EtherCAT task (hmi_config_t.bus_request). @return false if refused */

@@ -43,13 +43,13 @@
 #include "machine_store.h"
 
 #define POLL_MS     200
-#define ROW_H       60
-#define GROUP_H     44 /* group title, below the line that separates it from the group above */
-#define VALUE_W     170
-#define VALUE_H     52
-#define UNIT_W      64
-#define OBJ_W       84
-#define AXIS_COMBO_W 150
+#define ROW_H       48
+#define GROUP_H     36 /* group title, below the line that separates it from the group above */
+#define VALUE_W     140
+#define VALUE_H     38
+#define UNIT_W      48
+#define OBJ_W       70
+#define AXIS_COMBO_W 130
 #define STORE_SAVE  0x65766173u /* "save" in ASCII, little-endian (CiA 301 0x1010) */
 #define UNITS_LIMIT 2147483000.0
 
@@ -851,22 +851,22 @@ static lv_obj_t *tool_button(lv_obj_t *row, const char *text, hmi_icon_t icon, i
 {
     lv_obj_t *b;
     if (style == 2) {
-        b = hmi_filled_button(row, HMI_TOUCH_H, HMI_ACCENT, 4);
+        b = hmi_filled_button(row, HMI_BTN_H, HMI_ACCENT, 6);
         lv_obj_set_width(b, LV_SIZE_CONTENT);
         hmi_icon(b, icon, HMI_ICON_BTN, HMI_WHITE);
-        hmi_label(b, text, HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
+        hmi_label(b, text, HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     } else {
-        b = hmi_control(row, LV_SIZE_CONTENT, HMI_TOUCH_H);
+        b = hmi_control(row, LV_SIZE_CONTENT, HMI_BTN_H);
         const uint32_t c = style == 1 ? HMI_ACCENT : HMI_TEXT;
         if (style == 1) {
             lv_obj_set_style_border_color(b, HMI_C(HMI_ACCENT), 0);
             lv_obj_set_style_border_opa(b, LV_OPA_COVER, 0);
         }
         hmi_icon(b, icon, HMI_ICON_BTN, c);
-        hmi_label(b, text, HMI_FS_BODY, style == 1 ? HMI_SEMIBOLD : HMI_REGULAR, c);
+        hmi_label(b, text, HMI_FS_TEXT, style == 1 ? HMI_SEMIBOLD : HMI_REGULAR, c);
     }
-    lv_obj_set_style_pad_hor(b, 18, 0);
-    lv_obj_set_style_pad_column(b, 8, 0);
+    lv_obj_set_style_pad_hor(b, 14, 0);
+    lv_obj_set_style_pad_column(b, 6, 0);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     return b;
 }
@@ -883,37 +883,37 @@ static void group_rows(lv_obj_t *list, int g)
         hmi_divider_top(h);
         lv_obj_set_style_margin_top(h, 8, 0);
     }
-    hmi_label(h, s_group_titles[g], HMI_FS_BODY, HMI_SEMIBOLD, HMI_ACCENT);
+    hmi_label(h, s_group_titles[g], HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT);
 
     for (int i = 0; i < N_ROWS && s_rows[g][i].name; i++) {
         const row_def_t *r = &s_rows[g][i];
         lv_obj_t *row = hmi_box(list, LV_FLEX_FLOW_ROW, 12);
         lv_obj_set_clickable(row, true);
         lv_obj_set_size(row, LV_PCT(100), ROW_H);
-        lv_obj_set_style_radius(row, 4, 0);
+        lv_obj_set_style_radius(row, 6, 0);
         lv_obj_set_style_bg_color(row, HMI_C(HMI_WHITE), 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
         lv_obj_add_style(row, &hmi_st_pressed, LV_STATE_PRESSED);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_add_event_cb(row, row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)(g * N_ROWS + i));
 
-        lv_obj_t *name = hmi_label(row, r->name, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+        lv_obj_t *name = hmi_label(row, r->name, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
         lv_obj_set_flex_grow(name, 1);
         lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_height(name, lv_font_get_line_height(hmi_font(HMI_FS_BODY, HMI_REGULAR)));
+        lv_obj_set_height(name, lv_font_get_line_height(hmi_font(HMI_FS_TEXT, HMI_REGULAR)));
 
-        lv_obj_t *obj = hmi_label(row, r->label, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+        lv_obj_t *obj = hmi_label(row, r->label, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
         lv_obj_set_width(obj, OBJ_W);
         lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_RIGHT, 0);
 
         lv_obj_t *b = hmi_box(row, LV_FLEX_FLOW_ROW, 0);
         lv_obj_set_size(b, VALUE_W, VALUE_H);
-        lv_obj_set_style_pad_hor(b, 10, 0);
+        lv_obj_set_style_pad_hor(b, 12, 0);
         lv_obj_set_flex_align(b, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         s_s.box[g][i] = b;
-        s_s.val[g][i] = hmi_label(b, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+        s_s.val[g][i] = hmi_label(b, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
 
-        s_s.unit[g][i] = hmi_label(row, r->unit ? r->unit : "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+        s_s.unit[g][i] = hmi_label(row, r->unit ? r->unit : "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
         lv_obj_set_width(s_s.unit[g][i], UNIT_W);
     }
 }
@@ -952,19 +952,19 @@ static void build(void)
     lv_obj_t *row = hmi_box(root, LV_FLEX_FLOW_ROW, 10);
     lv_obj_set_width(row, LV_PCT(100));
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    hmi_label(row, "Axis", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT_2);
-    lv_obj_t *combo = hmi_control(row, AXIS_COMBO_W, HMI_TOUCH_H);
+    hmi_label(row, "Axis", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_t *combo = hmi_control(row, AXIS_COMBO_W, HMI_BTN_H);
     lv_obj_set_flex_align(combo, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_hor(combo, 14, 0);
-    hmi_label(combo, d->name, HMI_FS_LARGE, HMI_SEMIBOLD, HMI_TEXT);
-    hmi_icon(combo, HMI_ICON_CHEVRON_DOWN, 20, HMI_TEXT_2);
+    hmi_label(combo, d->name, HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
+    hmi_icon(combo, HMI_ICON_CHEVRON_DOWN, 16, HMI_TEXT_2);
     lv_obj_add_event_cb(combo, axis_combo_cb, LV_EVENT_CLICKED, NULL);
     hmi_spacer(row);
     tool_button(row, "Read", HMI_ICON_DOWNLOAD, 0, read_cb);
     tool_button(row, "Write", HMI_ICON_UPLOAD, 1, write_cb);
     tool_button(row, "Save", HMI_ICON_SAVE, 2, save_cb);
 
-    lv_obj_t *card = hmi_card(root, 6, 16, 0);
+    lv_obj_t *card = hmi_card(root, 4, 16, 0);
     lv_obj_set_width(card, LV_PCT(100));
     lv_obj_set_flex_grow(card, 1);
     lv_obj_t *list = hmi_box(card, LV_FLEX_FLOW_COLUMN, 0);
@@ -974,14 +974,14 @@ static void build(void)
     lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO); /* thin bar: there is more below */
     lv_obj_set_style_width(list, 4, LV_PART_SCROLLBAR);
     lv_obj_set_style_radius(list, 2, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(list, lv_color_black(), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(list, LV_OPA_30, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(list, HMI_C(HMI_TEXT_3), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(list, LV_OPA_COVER, LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_right(list, 10, 0); /* the bar does not cover the units */
     lv_obj_set_style_pad_bottom(list, 6, 0);
     for (int g = 0; g < N_GROUPS; g++) {
         group_rows(list, g);
     }
-    s_s.message = hmi_label(root, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    s_s.message = hmi_label(root, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(s_s.message, LV_PCT(100));
 
     values_show();
@@ -1017,16 +1017,16 @@ void hmi_servo_create(lv_obj_t *root, lv_obj_t *head)
     lv_obj_set_style_pad_left(st, 8, 0);
     lv_obj_set_flex_align(st, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     s_s.status_dot = hmi_box(st, -1, 0);
-    lv_obj_set_size(s_s.status_dot, 10, 10);
+    lv_obj_set_size(s_s.status_dot, 8, 8);
     lv_obj_set_style_radius(s_s.status_dot, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(s_s.status_dot, LV_OPA_COVER, 0);
-    s_s.status_text = hmi_label(st, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    s_s.status_text = hmi_label(st, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(s_s.status_text, 0);
     lv_obj_set_flex_grow(s_s.status_text, 1);
     lv_label_set_long_mode(s_s.status_text, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(s_s.status_text, lv_font_get_line_height(hmi_font(HMI_FS_SMALL, HMI_REGULAR)));
+    lv_obj_set_height(s_s.status_text, lv_font_get_line_height(hmi_font(HMI_FS_CAPTION, HMI_REGULAR)));
 
-    s_s.root = hmi_box(root, LV_FLEX_FLOW_COLUMN, 12);
+    s_s.root = hmi_box(root, LV_FLEX_FLOW_COLUMN, 10);
     lv_obj_set_width(s_s.root, LV_PCT(100));
     lv_obj_set_flex_grow(s_s.root, 1);
     lv_obj_add_event_cb(s_s.root, deleted_cb, LV_EVENT_DELETE, NULL);

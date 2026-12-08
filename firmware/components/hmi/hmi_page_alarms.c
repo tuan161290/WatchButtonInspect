@@ -1,6 +1,7 @@
 /*
  * Alarms (mockup Alarm.dc.html): the current alarm list or the history on the left, the details
- * of the selected alarm (cause, remedy) on the right.
+ * of the selected alarm (cause, remedy) on the right. v3 (user, 2026-12-08: the Windows 11 look): a
+ * SelectorBar for Active / History, the list in one card with the accent line on the selected row.
  *
  * Alarms come from machine_alarm.h (raised by components/app_core/app_alarms.c). Reset sends a
  * fault reset to every axis that is in fault or was stopped by an error; the alarms then clear by
@@ -17,14 +18,13 @@
 
 #define POLL_MS       250
 /* 4" layout (user, 2026-11-26): rows of two lines (title; time and code), no status column (the
- * tab says it, the details show it), a 64 px tick button to acknowledge. */
-#define ROW_H         66
+ * tab says it, the details show it), a tick button to acknowledge. */
+#define ROW_H         54
 #define DETAIL_W      284
-#define GAP           8 /* between the columns of a row */
-#define TILE          40
-#define KEY_W         80  /* keys of the details panel */
-#define ACK_W         64  /* tick button */
-#define ACCENT_10_OPA 26
+#define GAP           10 /* between the columns of a row */
+#define TILE          36
+#define KEY_W         64 /* keys of the details panel */
+#define ACK_W         46 /* tick button */
 #define MAX_ROWS      (MACHINE_ALARM_ACTIVE_MAX + MACHINE_ALARM_HISTORY_MAX)
 #define MAX_SHOWN     60 /* rows built at once: each is about a dozen objects */
 
@@ -95,7 +95,8 @@ static lv_obj_t *sev_tile(lv_obj_t *parent, uint8_t sev, int32_t size)
     lv_obj_set_style_bg_color(tile, HMI_C(err ? HMI_CRITICAL_BG : HMI_CAUTION_BG), 0);
     lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
     lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    hmi_icon(tile, err ? HMI_ICON_ERROR : HMI_ICON_WARNING, size >= 40 ? 26 : 22, HMI_TEXT);
+    hmi_icon(tile, (hmi_icon_t)((err ? HMI_ICON_ERROR : HMI_ICON_WARNING) | HMI_ICON_FILLED), size * 5 / 9,
+             err ? HMI_CRITICAL : HMI_CAUTION);
     return tile;
 }
 
@@ -182,7 +183,10 @@ static void tab_async(void *arg)
 
 static void tab_cb(lv_event_t *e)
 {
-    lv_async_call(tab_async, lv_event_get_user_data(e));
+    const bool history = lv_obj_get_index(lv_event_get_current_target_obj(e)) == 1;
+    if (history != s_history) {
+        lv_async_call(tab_async, history ? (void *)1 : NULL);
+    }
 }
 
 /* ---- Layout ---- */
@@ -190,57 +194,51 @@ static void tab_cb(lv_event_t *e)
 static void header(int n_active)
 {
     lv_obj_t *row = hmi_page_header(s_a.root, "Alarms", NULL, HMI_TEXT_2);
-    lv_obj_t *pills = hmi_box(row, LV_FLEX_FLOW_ROW, 8);
-    lv_obj_set_style_pad_left(pills, 4, 0);
     char t[24];
     snprintf(t, sizeof(t), "Active (%d)", n_active);
-    lv_obj_t *p = hmi_pill(pills, t, !s_history, true);
-    lv_obj_add_event_cb(p, tab_cb, LV_EVENT_CLICKED, NULL);
-    p = hmi_pill(pills, "History", s_history, true);
-    lv_obj_add_event_cb(p, tab_cb, LV_EVENT_CLICKED, (void *)1);
+    const char *const tabs[2] = {t, "History"};
+    lv_obj_t *bar = hmi_selector_bar(row, tabs, 2, s_history ? 1 : 0, tab_cb, NULL);
+    lv_obj_set_style_pad_left(bar, 6, 0);
     hmi_spacer(row);
 
     /* No Export button on the 4" layout: there is no SD card driver, and no room. */
-    lv_obj_t *b = hmi_control(row, LV_SIZE_CONTENT, HMI_HEADER_H);
-    lv_obj_set_style_pad_hor(b, 14, 0);
-    hmi_icon(b, HMI_ICON_CHECK, HMI_ICON_BTN, HMI_TEXT);
-    hmi_label(b, "Ack all", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_t *b = hmi_control(row, LV_SIZE_CONTENT, HMI_HDR_BTN_H);
+    lv_obj_set_style_pad_hor(b, 12, 0);
+    lv_obj_set_style_pad_column(b, 6, 0);
+    hmi_icon(b, HMI_ICON_CHECK, 16, HMI_TEXT);
+    hmi_label(b, "Ack all", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(b, ack_all_cb, LV_EVENT_CLICKED, NULL);
 
-    b = hmi_filled_button(row, HMI_HEADER_H, HMI_ACCENT, 4);
+    b = hmi_filled_button(row, HMI_HDR_BTN_H, HMI_ACCENT, 6);
     lv_obj_set_width(b, LV_SIZE_CONTENT);
     lv_obj_set_style_pad_hor(b, 14, 0);
-    hmi_icon(b, HMI_ICON_RESET, HMI_ICON_BTN, HMI_WHITE);
-    hmi_label(b, "Reset", HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
+    lv_obj_set_style_pad_column(b, 6, 0);
+    hmi_icon(b, HMI_ICON_RESET, 16, HMI_WHITE);
+    hmi_label(b, "Reset", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     lv_obj_add_event_cb(b, reset_cb, LV_EVENT_CLICKED, NULL);
 }
 
 static void list_row(const machine_alarm_t *a, bool sel)
 {
     const bool hist = row_is_history(a);
+    const bool err = a->sev == MACHINE_ALARM_ERROR;
     lv_obj_t *row = hmi_box(s_a.list, LV_FLEX_FLOW_ROW, GAP);
     lv_obj_set_size(row, LV_PCT(100), ROW_H);
-    lv_obj_set_style_pad_left(row, 10, 0);
-    lv_obj_set_style_pad_right(row, 8, 0);
-    lv_obj_set_style_radius(row, 8, 0);
-    lv_obj_set_style_border_width(row, 1, 0);
-    lv_obj_set_style_border_color(row, lv_color_black(), 0);
-    lv_obj_set_style_border_opa(row, HMI_STROKE_OPA, 0);
-    /* Selected: accent at 10 % on white, opaque. Translucent, it showed the darkened background
-     * through and looked grey. */
-    lv_obj_set_style_bg_color(
-        row, sel ? lv_color_mix(HMI_C(HMI_ACCENT), HMI_C(HMI_WHITE), ACCENT_10_OPA) : HMI_C(HMI_WHITE), 0);
-    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_left(row, 12, 0);
+    lv_obj_set_style_pad_right(row, 6, 0);
+    lv_obj_set_style_radius(row, 6, 0);
+    lv_obj_set_style_bg_color(row, HMI_C(HMI_SUBTLE), 0);
+    lv_obj_set_style_bg_opa(row, sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-    if (sel) {
+    if (sel) { /* the accent line of the selected item, at its left edge */
         lv_obj_t *bar = hmi_box(row, -1, 0);
         lv_obj_set_ignore_layout(bar, true);
-        lv_obj_set_size(bar, 4, 24);
-        lv_obj_set_pos(bar, -11, (ROW_H - 24) / 2 - 1);
+        lv_obj_set_size(bar, 3, 16);
         lv_obj_set_style_radius(bar, 2, 0);
         lv_obj_set_style_bg_color(bar, HMI_C(HMI_ACCENT), 0);
         lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        lv_obj_align(bar, LV_ALIGN_LEFT_MID, -12, 0);
     }
 
     lv_obj_t *pick = hmi_box(row, LV_FLEX_FLOW_ROW, GAP);
@@ -249,22 +247,24 @@ static void list_row(const machine_alarm_t *a, bool sel)
     lv_obj_set_flex_grow(pick, 1);
     lv_obj_set_flex_align(pick, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_add_event_cb(pick, row_clicked_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)a->id);
-    sev_tile(pick, a->sev, TILE);
+    hmi_icon(pick, (hmi_icon_t)((err ? HMI_ICON_ERROR : HMI_ICON_WARNING) | HMI_ICON_FILLED), 20,
+             hist ? HMI_TEXT_3 : err ? HMI_CRITICAL : HMI_CAUTION);
 
-    lv_obj_t *text = hmi_box(pick, LV_FLEX_FLOW_COLUMN, 0);
+    lv_obj_t *text = hmi_box(pick, LV_FLEX_FLOW_COLUMN, 1);
+    lv_obj_set_width(text, 0);
     lv_obj_set_flex_grow(text, 1);
-    lv_obj_set_width(line_label(text, a->title, HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT), LV_PCT(100));
+    lv_obj_set_width(line_label(text, a->title, HMI_FS_TEXT, sel ? HMI_SEMIBOLD : HMI_REGULAR, HMI_TEXT), LV_PCT(100));
     char stamp[32], t[96];
     stamp_text(s_history ? (hist ? a->ended : a->raised) : a->raised, s_history, stamp, sizeof(stamp));
     snprintf(t, sizeof(t), "%s \xC2\xB7 %s", stamp, a->code);
-    lv_obj_set_width(line_label(text, t, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2), LV_PCT(100));
+    lv_obj_set_width(line_label(text, t, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2), LV_PCT(100));
 
     if (!ack_column()) {
         return;
     }
     if (!hist && !a->acked) {
-        lv_obj_t *ack = hmi_control(row, ACK_W, ROW_H - 14);
-        hmi_icon(ack, HMI_ICON_CHECK, 28, HMI_ACCENT);
+        lv_obj_t *ack = hmi_control(row, ACK_W, 38);
+        hmi_icon(ack, HMI_ICON_CHECK, 18, HMI_ACCENT);
         lv_obj_add_event_cb(ack, ack_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)a->id);
     } else {
         lv_obj_set_width(hmi_box(row, -1, 0), ACK_W); /* nothing to acknowledge: keeps the columns aligned */
@@ -275,19 +275,19 @@ static void kv(lv_obj_t *parent, const char *key, const char *value)
 {
     lv_obj_t *r = hmi_box(parent, LV_FLEX_FLOW_ROW, 8);
     lv_obj_set_width(r, LV_PCT(100));
-    lv_obj_t *k = hmi_label(r, key, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_t *k = hmi_label(r, key, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(k, KEY_W);
-    lv_obj_t *v = hmi_label(r, value, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_t *v = hmi_label(r, value, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_set_flex_grow(v, 1);
 }
 
 static void detail(const machine_alarm_t *a)
 {
-    lv_obj_t *c = hmi_card(s_a.detail, 12, 14, 10);
+    lv_obj_t *c = hmi_card(s_a.detail, 14, 16, 10);
     lv_obj_set_size(c, LV_PCT(100), LV_PCT(100));
     hmi_scroll_area(c); /* a long cause or remedy scrolls on the small screen */
     if (a == NULL) {
-        hmi_label(c, s_history ? "No alarms in the history since start-up." : "No active alarms.", HMI_FS_BODY, HMI_REGULAR,
+        hmi_label(c, s_history ? "No alarms in the history since start-up." : "No active alarms.", HMI_FS_TEXT, HMI_REGULAR,
                   HMI_TEXT_2);
         return;
     }
@@ -303,10 +303,10 @@ static void detail(const machine_alarm_t *a)
     lv_obj_t *code = hmi_box(col, LV_FLEX_FLOW_ROW, 0);
     char t[96];
     snprintf(t, sizeof(t), "%s \xC2\xB7", a->code);
-    hmi_label(code, t, HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT);
+    hmi_label(code, t, HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2);
     /* The space leads the second label: LVGL 9.6 leaves a label's trailing spaces out of its width */
-    hmi_label(code, err ? " Error" : " Warning", HMI_FS_BODY, HMI_SEMIBOLD, err ? HMI_CRITICAL : HMI_CAUTION);
-    lv_obj_t *title = hmi_label(col, a->title, HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT);
+    hmi_label(code, err ? " Error" : " Warning", HMI_FS_CAPTION, HMI_SEMIBOLD, err ? HMI_CRITICAL : HMI_CAUTION);
+    lv_obj_t *title = hmi_label(col, a->title, HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
     lv_obj_set_width(title, LV_PCT(100));
 
     lv_obj_t *info = hmi_box(c, LV_FLEX_FLOW_COLUMN, 4);
@@ -320,7 +320,7 @@ static void detail(const machine_alarm_t *a)
     kv(info, "Source", a->source);
     lv_obj_t *sr = hmi_box(info, LV_FLEX_FLOW_ROW, 8);
     lv_obj_set_flex_align(sr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_width(hmi_label(sr, "Status", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2), KEY_W);
+    lv_obj_set_width(hmi_label(sr, "Status", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2), KEY_W);
     const char *st;
     uint32_t bg, fg;
     status_style(a, hist, &st, &bg, &fg);
@@ -330,28 +330,28 @@ static void detail(const machine_alarm_t *a)
     lv_obj_set_width(cause, LV_PCT(100));
     lv_obj_set_style_pad_top(cause, 8, 0);
     hmi_divider_top(cause);
-    hmi_label(cause, "Cause", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
-    lv_obj_set_width(hmi_label(cause, a->cause, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT), LV_PCT(100));
+    hmi_label(cause, "Cause", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_width(hmi_label(cause, a->cause, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT), LV_PCT(100));
     lv_obj_t *rem = hmi_box(c, LV_FLEX_FLOW_COLUMN, 4);
     lv_obj_set_width(rem, LV_PCT(100));
-    hmi_label(rem, "Remedy", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
-    lv_obj_set_width(hmi_label(rem, a->remedy, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT), LV_PCT(100));
+    hmi_label(rem, "Remedy", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_width(hmi_label(rem, a->remedy, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT), LV_PCT(100));
 
     hmi_spacer(c);
     const bool can_ack = !hist && !a->acked;
     lv_obj_t *b;
     if (can_ack) {
-        b = hmi_filled_button(c, HMI_TOUCH_H, HMI_ACCENT, 4);
-        hmi_label(b, "Acknowledge", HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
+        b = hmi_filled_button(c, HMI_BTN_H, HMI_ACCENT, 6);
+        hmi_label(b, "Acknowledge", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
         lv_obj_add_event_cb(b, ack_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)a->id);
     } else {
         b = hmi_box(c, LV_FLEX_FLOW_ROW, 0);
-        lv_obj_set_size(b, LV_PCT(100), HMI_TOUCH_H);
-        lv_obj_set_style_radius(b, 4, 0);
-        lv_obj_set_style_bg_color(b, lv_color_black(), 0);
-        lv_obj_set_style_bg_opa(b, HMI_STROKE_OPA, 0);
+        lv_obj_set_size(b, LV_PCT(100), HMI_BTN_H);
+        lv_obj_set_style_radius(b, 6, 0);
+        lv_obj_set_style_bg_color(b, HMI_C(HMI_SUBTLE), 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
         lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        hmi_label(b, "Acknowledge", HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT_OFF);
+        hmi_label(b, "Acknowledge", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT_OFF);
     }
 }
 
@@ -378,15 +378,16 @@ static void build(void)
 
     header(n_active);
 
-    lv_obj_t *body = hmi_box(root, LV_FLEX_FLOW_ROW, HMI_GAP);
+    lv_obj_t *body = hmi_box(root, LV_FLEX_FLOW_ROW, 12);
     lv_obj_set_width(body, LV_PCT(100));
     lv_obj_set_flex_grow(body, 1);
 
-    lv_obj_t *left = hmi_box(body, LV_FLEX_FLOW_COLUMN, 6);
+    lv_obj_t *left = hmi_card(body, 4, 4, 0);
     lv_obj_set_height(left, LV_PCT(100));
+    lv_obj_set_width(left, 0);
     lv_obj_set_flex_grow(left, 1);
 
-    s_a.list = hmi_box(left, LV_FLEX_FLOW_COLUMN, 6);
+    s_a.list = hmi_box(left, LV_FLEX_FLOW_COLUMN, 2);
     hmi_scroll_area(s_a.list);
     lv_obj_set_width(s_a.list, LV_PCT(100));
     lv_obj_set_flex_grow(s_a.list, 1);
@@ -401,7 +402,7 @@ static void build(void)
     if (s_n > MAX_SHOWN) {
         char t[64];
         snprintf(t, sizeof(t), "%d older entries are not shown.", s_n - MAX_SHOWN);
-        hmi_label(s_a.list, t, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+        hmi_label(s_a.list, t, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     }
     if (s_n == 0) {
         hmi_info_card(s_a.list, s_history ? "No history" : "No active alarms",

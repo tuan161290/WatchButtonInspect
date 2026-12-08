@@ -31,7 +31,7 @@ static int cmd_topo(int argc, char **argv)
     return app_ecat_request(APP_CMD_SHOW) ? 0 : 1;
 }
 
-/* ---- Memory (also on Settings > System info) ---- */
+/* ---- Memory (also on Settings > About) ---- */
 
 static void mem_line(const char *name, uint32_t caps)
 {

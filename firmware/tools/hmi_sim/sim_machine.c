@@ -552,7 +552,7 @@ void sim_fake_init(void)
         "The drive reports error 0x821B.", "Remove the cause, then press Reset."};
     static const machine_alarm_spec_t w001 = {"W001", MACHINE_ALARM_WARNING, "Clock not set", "RTC RX8025T",
                                               "The RTC lost its time (backup cell empty or removed).",
-                                              "Set the date and time in Settings \xE2\x80\xBA Time."};
+                                              "Set the clock in Settings \xE2\x80\xBA Results and USB."};
     topo_build();
     machine_alarm_init();
     machine_timers_init();

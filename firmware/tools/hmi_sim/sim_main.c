@@ -132,7 +132,9 @@ static bool scene(const char *name)
                                             {"results_ng_detail", "results", "NG 7", "128"},
                                             {"jog_all_reset", "jog", "All reset", NULL},
                                             {"jog_all_org", "jog", "All ORG", NULL},
-                                            {"loadcell_weight", "loadcell", "Weight", NULL}};
+                                            {"loadcell_weight", "loadcell", "Weight", NULL},
+                                            {"alarms_history", "alarms", "History", NULL},
+                                            {"servo_edit", "servo", "Max speed", NULL}};
     for (size_t i = 0; i < sizeof(scenes) / sizeof(scenes[0]); i++) {
         if (strcmp(name, scenes[i][0]) == 0) {
             hmi_open_page(scenes[i][1]);

@@ -1,5 +1,5 @@
 /*
- * Settings > Results (components/result; user, 2026-12-04). Left: save the results to the USB flash
+ * Settings > Results and USB (components/result; user, 2026-12-04). Left: save the results to the USB flash
  * disk, QR code required, the scanner's baud rate and the code it sent last. Right: the disk (state,
  * free space, results waiting, Eject), the clock and the counter. Everything is stored at once.
  */
@@ -14,7 +14,8 @@
 
 #define POLL_MS 250
 #define NONE    "\xE2\x80\x94"
-#define BTN_W   110
+#define BTN_W   96
+#define ROW_H   62
 
 static EXT_RAM_BSS_ATTR result_status_t s_st;
 static result_cfg_t s_cfg;
@@ -115,7 +116,7 @@ static void reset_cb(lv_event_t *e)
 static lv_obj_t *row(lv_obj_t *card, bool divider)
 {
     lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, 10);
-    lv_obj_set_size(r, LV_PCT(100), HMI_TOUCH_H + 8);
+    lv_obj_set_size(r, LV_PCT(100), ROW_H);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     if (divider) {
         hmi_divider_top(r);
@@ -129,11 +130,11 @@ static lv_obj_t *two_lines(lv_obj_t *r, const char *name, const char *sub, lv_ob
     lv_obj_t *c = hmi_box(r, LV_FLEX_FLOW_COLUMN, 0);
     lv_obj_set_width(c, 0);
     lv_obj_set_flex_grow(c, 1);
-    lv_obj_t *n = hmi_label(c, name, HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT);
-    lv_obj_t *s = hmi_label(c, sub, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_t *n = hmi_label(c, name, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
+    lv_obj_t *s = hmi_label(c, sub, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(s, LV_PCT(100));
     lv_label_set_long_mode(s, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(s, lv_font_get_line_height(hmi_font(HMI_FS_SMALL, HMI_REGULAR)));
+    lv_obj_set_height(s, lv_font_get_line_height(hmi_font(HMI_FS_CAPTION, HMI_REGULAR)));
     if (big) {
         *big = n;
     }
@@ -142,8 +143,8 @@ static lv_obj_t *two_lines(lv_obj_t *r, const char *name, const char *sub, lv_ob
 
 static lv_obj_t *button(lv_obj_t *r, const char *text, lv_event_cb_t cb)
 {
-    lv_obj_t *b = hmi_control(r, BTN_W, HMI_TOUCH_H - 8);
-    lv_obj_t *l = hmi_label(b, text, HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    lv_obj_t *b = hmi_control(r, BTN_W, HMI_HDR_BTN_H + 2);
+    lv_obj_t *l = hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     return l;
 }
@@ -159,7 +160,7 @@ static lv_obj_t *switch_row(lv_obj_t *card, const char *name, const char *sub, b
 
 static lv_obj_t *half(lv_obj_t *body)
 {
-    lv_obj_t *c = hmi_card(body, 6, 14, 0);
+    lv_obj_t *c = hmi_card(body, 4, 16, 0);
     lv_obj_set_size(c, 0, LV_PCT(100));
     lv_obj_set_flex_grow(c, 1);
     return c;
@@ -185,9 +186,9 @@ static void update(void)
     } else if (s_st.disk == RESULT_DISK_BAD) {
         hmi_tag_set(s_p.tag, "Not FAT32", HMI_CRITICAL_BG, HMI_CRITICAL);
     } else if (s_st.disk == RESULT_DISK_EJECTED) {
-        hmi_tag_set(s_p.tag, "Ejected", 0xEFEFEF, HMI_TEXT_2);
+        hmi_tag_set(s_p.tag, "Ejected", HMI_SUBTLE, HMI_TEXT_2);
     } else {
-        hmi_tag_set(s_p.tag, "No disk", s_cfg.save_usb ? HMI_CAUTION_BG : 0xEFEFEF, s_cfg.save_usb ? HMI_CAUTION : HMI_TEXT_2);
+        hmi_tag_set(s_p.tag, "No disk", s_cfg.save_usb ? HMI_CAUTION_BG : HMI_SUBTLE, s_cfg.save_usb ? HMI_CAUTION : HMI_TEXT_2);
     }
     if (s_st.disk == RESULT_DISK_OK) {
         snprintf(t, sizeof(t), "%.1f of %.1f GB free", s_st.free_mb / 1024.0, s_st.total_mb / 1024.0);
@@ -236,7 +237,7 @@ static void deleted_cb(lv_event_t *e)
 void hmi_result_create(lv_obj_t *root, lv_obj_t *head)
 {
     (void)head;
-    lv_obj_t *body = hmi_box(root, LV_FLEX_FLOW_ROW, HMI_GAP);
+    lv_obj_t *body = hmi_box(root, LV_FLEX_FLOW_ROW, 12);
     lv_obj_set_width(body, LV_PCT(100));
     lv_obj_set_flex_grow(body, 1);
     lv_obj_add_event_cb(body, deleted_cb, LV_EVENT_DELETE, NULL);

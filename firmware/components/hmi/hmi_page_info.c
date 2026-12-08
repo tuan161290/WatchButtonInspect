@@ -1,5 +1,5 @@
 /*
- * Settings > System info (no mockup; built like Settings > Time). 4" layout: one column that
+ * Settings > About (no mockup). 4" layout: one column that
  * scrolls, the device first, then memory, refreshed every second. The console command 'mem' prints the same memory figures
  * plus the stack reserve of the tasks.
  *
@@ -23,8 +23,9 @@
 #include "machine_store.h"
 
 #define POLL_MS  1000
-#define KEY_W    150
-#define BAR_H    12
+#define KEY_W    130
+#define BAR_H    6
+#define DEV_ROW_H 38
 
 /* Every internal RAM block of the P4 is DMA-capable, so a DMA row would repeat internal RAM. */
 typedef enum {
@@ -174,7 +175,7 @@ static void poll_cb(lv_timer_t *t)
 
 static void mem_card(lv_obj_t *body)
 {
-    lv_obj_t *card = hmi_card(body, 12, 16, 6);
+    lv_obj_t *card = hmi_card(body, 14, 16, 6);
     lv_obj_set_width(card, LV_PCT(100));
     hmi_card_title(card, "Memory");
     for (int m = 0; m < MEM_COUNT; m++) {
@@ -184,8 +185,8 @@ static void mem_card(lv_obj_t *body)
         lv_obj_t *head = hmi_box(blk, LV_FLEX_FLOW_ROW, 8);
         lv_obj_set_width(head, LV_PCT(100));
         lv_obj_set_flex_align(head, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        hmi_label(head, s_mem[m].name, HMI_FS_BODY, HMI_SEMIBOLD, HMI_TEXT);
-        s_in.free[m] = hmi_label(head, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+        hmi_label(head, s_mem[m].name, HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT);
+        s_in.free[m] = hmi_label(head, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
         lv_obj_set_width(s_in.free[m], 0);
         lv_obj_set_flex_grow(s_in.free[m], 1);
         lv_obj_set_style_text_align(s_in.free[m], LV_TEXT_ALIGN_RIGHT, 0);
@@ -195,35 +196,35 @@ static void mem_card(lv_obj_t *body)
         lv_obj_set_size(bar, LV_PCT(100), BAR_H);
         lv_bar_set_range(bar, 0, 100);
         lv_obj_set_style_radius(bar, BAR_H / 2, 0);
-        lv_obj_set_style_bg_color(bar, lv_color_black(), 0);
-        lv_obj_set_style_bg_opa(bar, HMI_STROKE_OPA, 0);
+        lv_obj_set_style_bg_color(bar, HMI_C(HMI_SUBTLE), 0);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(bar, BAR_H / 2, LV_PART_INDICATOR);
         lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_INDICATOR);
         s_in.bar[m] = bar;
-        s_in.detail[m] = hmi_label(blk, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+        s_in.detail[m] = hmi_label(blk, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     }
     lv_obj_t *note = hmi_label(card,
                                "Lowest: the least that was ever free since start-up. A new block must fit in the "
                                "largest free block. Console: 'mem' adds the stack reserve of each task.",
-                               HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+                               HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(note, LV_PCT(100));
 }
 
 static void dev_card(lv_obj_t *body)
 {
-    lv_obj_t *card = hmi_card(body, 12, 16, 0);
+    lv_obj_t *card = hmi_card(body, 14, 16, 0);
     lv_obj_set_width(card, LV_PCT(100));
     lv_obj_t *title = hmi_card_title(card, "Device");
     lv_obj_set_style_pad_bottom(title, 6, 0);
     for (int i = 0; i < DEV_COUNT; i++) {
         lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, 10);
-        lv_obj_set_size(r, LV_PCT(100), 46);
+        lv_obj_set_size(r, LV_PCT(100), DEV_ROW_H);
         lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         hmi_divider_top(r);
-        lv_obj_set_width(hmi_label(r, s_dev_names[i], HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2), KEY_W);
-        lv_obj_t *v = hmi_label(r, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+        lv_obj_set_width(hmi_label(r, s_dev_names[i], HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2), KEY_W);
+        lv_obj_t *v = hmi_label(r, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
         lv_label_set_long_mode(v, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_height(v, lv_font_get_line_height(hmi_font(HMI_FS_BODY, HMI_REGULAR)));
+        lv_obj_set_height(v, lv_font_get_line_height(hmi_font(HMI_FS_TEXT, HMI_REGULAR)));
         lv_obj_set_width(v, 0);
         lv_obj_set_flex_grow(v, 1);
         s_in.dev[i] = v;

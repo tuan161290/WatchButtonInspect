@@ -741,11 +741,11 @@ static void axes_card(lv_obj_t *col)
         lv_obj_t *row = hmi_box(c, LV_FLEX_FLOW_ROW, 10);
         lv_obj_set_width(row, LV_PCT(100));
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_t *l = hmi_label(row, names[k], HMI_FS_LARGE, HMI_SEMIBOLD, HMI_TEXT);
+        lv_obj_t *l = hmi_label(row, names[k], HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
         lv_obj_set_width(l, 24);
         s_i.dd[k] = hmi_dropdown(row, 0, opts, s_axis[k], axis_pick_cb, (void *)(intptr_t)k);
         lv_obj_set_flex_grow(s_i.dd[k], 1);
-        s_i.ax_state[k] = hmi_label(c, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+        s_i.ax_state[k] = hmi_label(c, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
         lv_obj_set_width(s_i.ax_state[k], LV_PCT(100));
         lv_obj_set_style_pad_left(s_i.ax_state[k], 34, 0);
         lv_label_set_long_mode(s_i.ax_state[k], LV_LABEL_LONG_MODE_DOTS);
@@ -753,13 +753,13 @@ static void axes_card(lv_obj_t *col)
     lv_obj_t *row = hmi_box(c, LV_FLEX_FLOW_ROW, 8);
     lv_obj_set_width(row, LV_PCT(100));
     lv_obj_set_style_pad_top(row, 4, 0);
-    lv_obj_t *b = hmi_control(row, 0, HMI_TOUCH_H);
+    lv_obj_t *b = hmi_control(row, 0, HMI_BTN_H);
     lv_obj_set_flex_grow(b, 1);
-    s_i.servo_label = hmi_label(b, "Servo on", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    s_i.servo_label = hmi_label(b, "Servo on", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(b, servo_cb, LV_EVENT_CLICKED, NULL);
-    b = hmi_control(row, 0, HMI_TOUCH_H);
+    b = hmi_control(row, 0, HMI_BTN_H);
     lv_obj_set_flex_grow(b, 1);
-    hmi_label(b, "Reset", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    hmi_label(b, "Reset", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(b, reset_cb, LV_EVENT_CLICKED, NULL);
 }
 
@@ -772,8 +772,8 @@ static void result_card(lv_obj_t *col)
         lv_obj_t *row = hmi_box(c, LV_FLEX_FLOW_ROW, 8);
         lv_obj_set_size(row, LV_PCT(100), RESULT_ROW_H);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        hmi_label(row, names[r], HMI_FS_BODY, HMI_REGULAR, HMI_TEXT_2);
-        s_i.result[r] = hmi_label(row, "", HMI_FS_BODY, r == R_CONTOUR ? HMI_SEMIBOLD : HMI_REGULAR, HMI_TEXT);
+        hmi_label(row, names[r], HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2);
+        s_i.result[r] = hmi_label(row, "", HMI_FS_TEXT, r == R_CONTOUR ? HMI_SEMIBOLD : HMI_REGULAR, HMI_TEXT);
     }
 }
 
@@ -798,7 +798,7 @@ static void plot_card(lv_obj_t *col)
         lv_obj_set_style_radius(sw, 2, 0);
         lv_obj_set_style_bg_color(sw, HMI_C(legend[i].color), 0);
         lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
-        hmi_label(l, legend[i].name, HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+        hmi_label(l, legend[i].name, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     }
 
     lv_obj_t *frame = hmi_box(c, -1, 0);
@@ -808,7 +808,7 @@ static void plot_card(lv_obj_t *col)
     if (s_i.buf == NULL) {
         lv_obj_delete(s_i.canvas);
         s_i.canvas = NULL;
-        hmi_label(frame, "No memory for the plot", HMI_FS_SMALL, HMI_REGULAR, HMI_CRITICAL);
+        hmi_label(frame, "No memory for the plot", HMI_FS_CAPTION, HMI_REGULAR, HMI_CRITICAL);
     } else {
         lv_canvas_set_draw_buf(s_i.canvas, s_i.buf);
         lv_obj_add_event_cb(s_i.canvas, canvas_deleted_cb, LV_EVENT_DELETE, s_i.buf);
@@ -820,7 +820,7 @@ static void plot_card(lv_obj_t *col)
     lv_obj_set_style_bg_opa(s_i.marker, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(s_i.marker, HMI_C(HMI_WHITE), 0);
     lv_obj_set_style_border_width(s_i.marker, 2, 0);
-    s_i.plot_caption = hmi_label(c, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    s_i.plot_caption = hmi_label(c, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
 }
 
 static void field(lv_obj_t *row, int f, int32_t w)
@@ -828,7 +828,7 @@ static void field(lv_obj_t *row, int f, int32_t w)
     lv_obj_t *cell = hmi_box(row, LV_FLEX_FLOW_COLUMN, 4);
     lv_obj_set_width(cell, w);
     s_i.cell[f] = cell;
-    s_i.f_cap[f] = hmi_label(cell, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    s_i.f_cap[f] = hmi_label(cell, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_t *box = hmi_box(cell, LV_FLEX_FLOW_ROW, 0);
     lv_obj_set_size(box, LV_PCT(100), FIELD_H);
     lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -836,7 +836,7 @@ static void field(lv_obj_t *row, int f, int32_t w)
     lv_obj_set_clickable(box, true);
     lv_obj_add_style(box, &hmi_st_pressed, LV_STATE_PRESSED);
     s_i.f_box[f] = box;
-    s_i.f_val[f] = hmi_label(box, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT);
+    s_i.f_val[f] = hmi_label(box, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     hmi_field_style(box, s_i.f_val[f], HMI_FIELD_EDIT);
     lv_obj_add_event_cb(box, field_cb, LV_EVENT_CLICKED, (void *)(intptr_t)f);
 }
@@ -861,12 +861,12 @@ static void path_card(lv_obj_t *col)
     field(row, F_ANGLE, half);
     lv_obj_t *len_cell = hmi_box(row, LV_FLEX_FLOW_COLUMN, 4);
     lv_obj_set_width(len_cell, half);
-    hmi_label(len_cell, "Length", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    hmi_label(len_cell, "Length", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_t *len_box = hmi_box(len_cell, LV_FLEX_FLOW_ROW, 0);
     lv_obj_set_size(len_box, LV_PCT(100), FIELD_H);
     lv_obj_set_flex_align(len_box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_hor(len_box, 10, 0);
-    s_i.length = hmi_label(len_box, "", HMI_FS_BODY, HMI_REGULAR, HMI_TEXT_2);
+    s_i.length = hmi_label(len_box, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2);
     row = field_row(c);
     field(row, F_SPEED, half);
     field(row, F_RAMP, half);
@@ -874,26 +874,26 @@ static void path_card(lv_obj_t *col)
     set_text(s_i.f_cap[F_SPEED], "Speed");
     set_text(s_i.f_cap[F_RAMP], "Ramp");
 
-    s_i.note = hmi_label(c, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT_2);
+    s_i.note = hmi_label(c, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(s_i.note, LV_PCT(100));
     lv_label_set_long_mode(s_i.note, LV_LABEL_LONG_MODE_WRAP);
     hmi_spacer(c);
 
     row = hmi_box(c, LV_FLEX_FLOW_ROW, 8);
     lv_obj_set_width(row, LV_PCT(100));
-    s_i.start_btn = hmi_filled_button(row, HMI_TOUCH_H, HMI_ACCENT, 4);
+    s_i.start_btn = hmi_filled_button(row, HMI_BTN_H, HMI_ACCENT, 4);
     lv_obj_set_width(s_i.start_btn, 0);
     lv_obj_set_flex_grow(s_i.start_btn, 1);
     lv_obj_set_style_pad_column(s_i.start_btn, 8, 0);
     hmi_icon(s_i.start_btn, HMI_ICON_PLAY, HMI_ICON_BTN, HMI_WHITE);
-    hmi_label(s_i.start_btn, "Start", HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
+    hmi_label(s_i.start_btn, "Start", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     lv_obj_add_event_cb(s_i.start_btn, start_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *stop = hmi_filled_button(row, HMI_TOUCH_H, HMI_CRITICAL, 4);
+    lv_obj_t *stop = hmi_filled_button(row, HMI_BTN_H, HMI_CRITICAL, 4);
     lv_obj_set_width(stop, 0);
     lv_obj_set_flex_grow(stop, 1);
     lv_obj_set_style_pad_column(stop, 8, 0);
     hmi_icon(stop, HMI_ICON_STOP, HMI_ICON_BTN, HMI_WHITE);
-    hmi_label(stop, "Stop", HMI_FS_BODY, HMI_SEMIBOLD, HMI_WHITE);
+    hmi_label(stop, "Stop", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     lv_obj_add_event_cb(stop, stop_cb, LV_EVENT_CLICKED, NULL);
 }
 

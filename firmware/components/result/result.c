@@ -460,7 +460,7 @@ static void alarms(void)
     const machine_alarm_spec_t disk = {
         .code = "W301", .sev = MACHINE_ALARM_WARNING, .title = "Results are not saved to USB", .source = "USB flash disk",
         .cause = cause, .remedy = "Plug in a FAT32 flash disk: the waiting results are written at once. Or switch saving "
-                                  "off in Settings > Results.",
+                                  "off in Settings > Results and USB.",
     };
     machine_alarm_update(&disk, settled && result_disk_missing(&cfg, &st));
     const machine_alarm_spec_t lost = {
@@ -471,7 +471,8 @@ static void alarms(void)
     machine_alarm_update(&lost, st.lost > 0);
     const machine_alarm_spec_t clock = {
         .code = "W303", .sev = MACHINE_ALARM_WARNING, .title = "Clock not set", .source = "Results",
-        .cause = "The results are saved without date and time.", .remedy = "Set the clock in Settings > Results.",
+        .cause = "The results are saved without date and time.",
+        .remedy = "Set the clock in Settings > Results and USB.",
     };
     machine_alarm_update(&clock, cfg.save_usb && !machine_clock_valid());
 }
