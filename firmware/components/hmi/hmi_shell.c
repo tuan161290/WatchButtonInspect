@@ -1,12 +1,13 @@
 /*
- * Shell of every page, after the EthercatHMI mockup (its docs/HMI_THEME.md section 1), fitted to
- * the 4" 800x480 display used bare-handed (user, 2026-11-26):
- *   title bar 800x56: app tile, machine name, the current X, Y and A in small type (user, 2026-12-07:
- *   seen on every page; Y is the Impact axis, AX1), status chips (machine state, EtherCAT); no clock
- *   (user, 2026-11-26), no mode, user or CPU chip (the CPU load is on the console, 'cpu');
- *   navigation rail 96 px: Main, Teaching, Jog, Alarms, and Settings at the bottom (the IO monitor
- *   is a Settings sub-page);
- *   page area 704x424, all on one solid grey background.
+ * Shell of every page: v3, the Windows 11 look of the canvas mockup "v3" (user, 2026-12-07: "thanh
+ * thoát như Windows"; 2026-12-08: no PIN, so no user button and no locks):
+ *   title bar 800x44 on Mica: app tile, machine name, the current X, Y and A (user, 2026-12-07: seen
+ *   on every page; Y is the Impact axis, AX1), the machine state pill, EtherCAT and IO board icons
+ *   and the clock (once it is set);
+ *   navigation rail 76 px, as the Microsoft Store: icon over label, the selected item filled with an
+ *   accent pill and a filled accent icon; Home, Teaching, Manual, and Alarms and Settings at the
+ *   bottom (the IO monitor is a Settings sub-page);
+ *   the page on the content layer: lighter than Mica, a stroke and a rounded corner at its top left.
  */
 
 #include <stdio.h>
@@ -17,29 +18,26 @@
 #include "hmi_internal.h"
 #include "inspect.h"
 #include "machine_alarm.h"
+#include "machine_clock.h"
+#include "panel.h"
 
-#define CHIP_H        40
-#define NAV_ITEM_W    88
-#define NAV_ITEM_H    78
-#define NAV_ICON      30
-#define NAV_LABEL_PX  HMI_FS_TINY
-#define TILE          34 /* app tile of the title bar */
+#define PILL_H        28 /* machine state */
+#define NAV_ITEM_W    64
+#define NAV_ITEM_H    58
+#define NAV_ICON      24
+#define NAV_LABEL_PX  13
+#define TILE          22 /* app tile of the title bar */
+#define TRAY_ICON     18
 #define POS_PERIOD_MS 250 /* refresh of the X, Y, A positions */
-#define POS_PX        HMI_FS_TINY
-#define NAME_PX       20 /* machine name; was HMI_FS_LARGE before X, Y, A came into the title bar */
-
-typedef enum {
-    CHIP_NEUTRAL,
-    CHIP_SUCCESS,
-    CHIP_CAUTION,
-    CHIP_CRITICAL,
-} chip_kind_t;
+#define POS_PX        15
+#define NAME_PX       14
+#define LAYER_RADIUS  8
 
 typedef struct {
     lv_obj_t *obj;
-    lv_obj_t *icon;   /* icon or dot */
+    lv_obj_t *dot;
     lv_obj_t *label;
-} chip_t;
+} pill_t;
 
 typedef struct {
     lv_obj_t *obj;
@@ -52,9 +50,9 @@ static const struct {
     const char *name;
     hmi_icon_t icon;
 } s_pages[HMI_PAGE_COUNT] = {
-    [HMI_PAGE_MAIN] = {"Main", HMI_ICON_HOME},
-    [HMI_PAGE_TEACH] = {"Teaching", HMI_ICON_DOCUMENT},
-    [HMI_PAGE_JOG] = {"Jog", HMI_ICON_MOVE},
+    [HMI_PAGE_MAIN] = {"Home", HMI_ICON_PLAY_CIRCLE},
+    [HMI_PAGE_TEACH] = {"Teaching", HMI_ICON_TARGET},
+    [HMI_PAGE_JOG] = {"Manual", HMI_ICON_MOVE},
     [HMI_PAGE_ALARMS] = {"Alarms", HMI_ICON_BELL},
     [HMI_PAGE_SETTINGS] = {"Settings", HMI_ICON_GEAR},
 };
@@ -63,7 +61,8 @@ static nav_item_t s_nav[HMI_PAGE_COUNT];
 static lv_obj_t *s_badge, *s_badge_label; /* alarm count on the Alarms item */
 static lv_obj_t *s_page_area;
 static hmi_page_t s_page = HMI_PAGE_COUNT + 1; /* none yet */
-static chip_t s_state_chip, s_bus_chip;
+static pill_t s_state;
+static lv_obj_t *s_bus_icon, *s_io_icon, *s_clock;
 static bool s_auto, s_running;
 static char s_state_text[24] = "Stopped";
 static hmi_status_t s_state_kind = HMI_STATUS_NEUTRAL;
@@ -72,107 +71,77 @@ static hmi_status_t s_state_kind = HMI_STATUS_NEUTRAL;
 static const struct {
     int role;
     const char *letter;
-    int16_t width; /* minimum, so the values do not shift as digits change */
+    int16_t width; /* minimum of the value, so it does not shift as digits change */
 } s_pos_ax[] = {
-    {INSPECT_AX_X, "X", 64},      /* "X 12.345" rev */
-    {INSPECT_AX_IMPACT, "Y", 64}, /* "Y 46.695" mm */
-    {INSPECT_AX_A, "A", 76},      /* "A -158.15" deg */
+    {INSPECT_AX_X, "X", 54},      /* "120.500" mm */
+    {INSPECT_AX_IMPACT, "Y", 54}, /* "11.482" mm */
+    {INSPECT_AX_A, "A", 58},      /* "-158.15" deg */
 };
 #define POS_N (int)(sizeof(s_pos_ax) / sizeof(s_pos_ax[0]))
 static lv_obj_t *s_pos_label[POS_N];
 static EXT_RAM_BSS_ATTR inspect_view_t s_pos_v;
 
-/* ---- Chips ---- */
+/* ---- Title bar ---- */
 
-static void chip_style(chip_t *c, chip_kind_t kind)
+/* Machine state pill: tinted fill and text of its kind; a ring for neutral, else a dot. */
+static void update_state_pill(void)
 {
     static const struct {
         uint32_t bg, fg;
-        lv_opa_t stroke_opa;
     } k[] = {
-        [CHIP_NEUTRAL] = {HMI_WHITE, HMI_TEXT, HMI_STROKE_OPA},
-        [CHIP_SUCCESS] = {HMI_SUCCESS_BG, HMI_SUCCESS, LV_OPA_20},
-        [CHIP_CAUTION] = {HMI_CAUTION_BG, HMI_CAUTION, LV_OPA_20},
-        [CHIP_CRITICAL] = {HMI_CRITICAL_BG, HMI_CRITICAL, LV_OPA_20},
+        [HMI_STATUS_NEUTRAL] = {HMI_SUBTLE, HMI_TEXT},
+        [HMI_STATUS_SUCCESS] = {HMI_SUCCESS_BG, HMI_SUCCESS},
+        [HMI_STATUS_CAUTION] = {HMI_CAUTION_BG, HMI_CAUTION},
+        [HMI_STATUS_CRITICAL] = {HMI_CRITICAL_BG, HMI_CRITICAL},
     };
-    lv_obj_set_style_bg_color(c->obj, HMI_C(k[kind].bg), 0);
-    lv_obj_set_style_border_color(c->obj, kind == CHIP_NEUTRAL ? lv_color_black() : HMI_C(k[kind].fg), 0);
-    lv_obj_set_style_border_opa(c->obj, k[kind].stroke_opa, 0);
-    lv_obj_set_style_text_color(c->label, HMI_C(k[kind].fg), 0);
+    hmi_set_text(s_state.label, s_state_text);
+    lv_obj_set_style_bg_color(s_state.obj, HMI_C(k[s_state_kind].bg), 0);
+    lv_obj_set_style_text_color(s_state.label, HMI_C(k[s_state_kind].fg), 0);
+    const bool ring = s_state_kind == HMI_STATUS_NEUTRAL;
+    lv_obj_set_style_bg_opa(s_state.dot, ring ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_state.dot, ring ? 2 : 0, 0);
+    lv_obj_set_style_bg_color(s_state.dot, HMI_C(k[s_state_kind].fg), 0);
+    lv_obj_set_style_border_color(s_state.dot, HMI_C(k[s_state_kind].fg), 0);
 }
 
-static void dot_color(lv_obj_t *dot, uint32_t color)
-{
-    lv_obj_set_style_bg_color(dot, HMI_C(color), 0);
-}
-
-static void chip_create(chip_t *c, lv_obj_t *parent, bool with_icon)
-{
-    c->obj = hmi_box(parent, LV_FLEX_FLOW_ROW, 6);
-    lv_obj_set_height(c->obj, CHIP_H);
-    lv_obj_set_style_pad_hor(c->obj, 10, 0);
-    lv_obj_set_style_radius(c->obj, CHIP_H / 2, 0);
-    lv_obj_set_style_bg_opa(c->obj, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(c->obj, 1, 0);
-    lv_obj_set_flex_align(c->obj, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    if (with_icon) {
-        c->icon = hmi_icon(c->obj, HMI_ICON_SYNC, 22, HMI_TEXT);
-    } else {
-        c->icon = hmi_box(c->obj, -1, 0);
-        lv_obj_set_size(c->icon, 12, 12);
-        lv_obj_set_style_radius(c->icon, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_opa(c->icon, LV_OPA_COVER, 0);
-    }
-    c->label = hmi_label(c->obj, "", HMI_FS_SMALL, HMI_REGULAR, HMI_TEXT);
-    chip_style(c, CHIP_NEUTRAL);
-}
-
-static void update_machine_chips(void)
-{
-    static const uint32_t dot[] = {
-        [HMI_STATUS_NEUTRAL] = HMI_TEXT,
-        [HMI_STATUS_SUCCESS] = HMI_SUCCESS,
-        [HMI_STATUS_CAUTION] = HMI_CAUTION,
-        [HMI_STATUS_CRITICAL] = HMI_CRITICAL,
-    };
-    hmi_set_text(s_state_chip.label, s_state_text);
-    chip_style(&s_state_chip, (chip_kind_t)s_state_kind);
-    dot_color(s_state_chip.icon, dot[s_state_kind]);
-}
-
-static void update_bus_chip(void)
+/* EtherCAT and IO board icons: grey while fine, amber or red otherwise. */
+static void update_tray(void)
 {
     hmi_bus_status_t st = {.state = HMI_BUS_STARTING};
     (void)hmi_bus_status_read(&st);
-
-    char text[40];
-    uint32_t dot = HMI_RING;
+    uint32_t c = HMI_TEXT_OFF;
     switch (st.state) {
-    case HMI_BUS_NO_LINK:
-        snprintf(text, sizeof(text), "No link");
-        dot = HMI_CRITICAL;
-        break;
-    case HMI_BUS_HELD:
-        snprintf(text, sizeof(text), "EtherCAT PRE-OP");
-        dot = HMI_CRITICAL;
-        break;
     case HMI_BUS_OP:
+        c = HMI_TEXT_2;
+        break;
     case HMI_BUS_OP_FAULT:
-        snprintf(text, sizeof(text), "EtherCAT OP"); /* the cycle time is on Settings > EtherCAT */
-        dot = st.state == HMI_BUS_OP ? HMI_SUCCESS : HMI_CAUTION;
+        c = HMI_CAUTION;
+        break;
+    case HMI_BUS_NO_LINK:
+    case HMI_BUS_HELD:
+        c = HMI_CRITICAL;
         break;
     case HMI_BUS_STARTING:
     default:
-        snprintf(text, sizeof(text), "EtherCAT");
         break;
     }
-    if (strcmp(lv_label_get_text(s_bus_chip.label), text) != 0) {
-        lv_label_set_text(s_bus_chip.label, text);
+    hmi_icon_set_color(s_bus_icon, c);
+
+    panel_status_t ps;
+    panel_status(&ps);
+    hmi_icon_set_color(s_io_icon, ps.link_ok ? HMI_TEXT_2 : HMI_CRITICAL);
+
+    char t[8] = "";
+    if (machine_clock_valid()) {
+        const time_t now = time(NULL);
+        struct tm tm;
+        localtime_r(&now, &tm);
+        strftime(t, sizeof(t), "%H:%M", &tm);
     }
-    dot_color(s_bus_chip.icon, dot);
+    hmi_set_text(s_clock, t);
 }
 
-/* Number of alarms in the current list; red with errors, amber with warnings only. */
+/* Number of alarms in the current list: a red InfoBadge with errors, amber with warnings only. */
 static void update_badge(void)
 {
     int total, errors;
@@ -197,14 +166,14 @@ static void update_positions(void)
         char t[24];
         uint32_t color = HMI_TEXT;
         if (!s_pos_v.bus_ok || !a->present) {
-            snprintf(t, sizeof(t), "%s -", s_pos_ax[i].letter);
-            color = HMI_TEXT_2;
+            snprintf(t, sizeof(t), "-");
+            color = HMI_TEXT_3;
         } else {
             double upp;
             const char *unit;
             inspect_axis_scale(s_pos_ax[i].role, &upp, &unit);
             const int dec = strcmp(unit, "deg") == 0 ? 2 : 3;
-            snprintf(t, sizeof(t), "%s %.*f", s_pos_ax[i].letter, dec, upp != 0.0 ? (double)a->pos / upp : 0.0);
+            snprintf(t, sizeof(t), "%.*f", dec, upp != 0.0 ? (double)a->pos / upp : 0.0);
             color = a->fault ? HMI_CRITICAL : !a->homed ? HMI_CAUTION : HMI_TEXT;
         }
         hmi_set_text(s_pos_label[i], t);
@@ -220,47 +189,60 @@ static void pos_timer_cb(lv_timer_t *t)
 
 static void shell_timer_cb(lv_timer_t *t)
 {
-    update_bus_chip();
+    (void)t;
+    update_tray();
     update_badge();
     hmi_inspect_tick();
 }
 
-/* ---- Title bar ---- */
-
 static void title_bar_create(lv_obj_t *scr)
 {
-    lv_obj_t *bar = hmi_box(scr, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_t *bar = hmi_box(scr, LV_FLEX_FLOW_ROW, 12);
     lv_obj_set_size(bar, BOARD_LCD_H_RES, HMI_TITLE_H);
-    lv_obj_set_style_pad_left(bar, (HMI_RAIL_W - TILE) / 2, 0); /* the tile sits over the rail icons */
-    lv_obj_set_style_pad_right(bar, 12, 0);
+    lv_obj_set_style_pad_left(bar, 14, 0);
+    lv_obj_set_style_pad_right(bar, 14, 0);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     lv_obj_t *tile = hmi_box(bar, LV_FLEX_FLOW_ROW, 0);
     lv_obj_set_size(tile, TILE, TILE);
-    lv_obj_set_style_radius(tile, 8, 0);
+    lv_obj_set_style_radius(tile, 5, 0);
     lv_obj_set_style_bg_color(tile, HMI_C(HMI_ACCENT), 0);
     lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
     lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    hmi_icon(tile, HMI_ICON_APP, 20, HMI_WHITE);
-    /* The name takes what the positions and chips leave, cut with dots (a long state chip) */
-    lv_obj_t *name = hmi_label(bar, CONFIG_HMI_MACHINE_NAME, NAME_PX, HMI_SEMIBOLD, HMI_TEXT);
+    hmi_icon(tile, HMI_ICON_APP, 16, HMI_WHITE);
+    /* The name takes what the rest leaves, cut with dots (a long state text) */
+    lv_obj_t *name = hmi_label(bar, CONFIG_HMI_MACHINE_NAME, NAME_PX, HMI_REGULAR, HMI_TEXT);
     lv_obj_set_width(name, 0);
     lv_obj_set_flex_grow(name, 1);
     lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(name, lv_font_get_line_height(hmi_font(NAME_PX, HMI_SEMIBOLD)));
+    lv_obj_set_height(name, lv_font_get_line_height(hmi_font(NAME_PX, HMI_REGULAR)));
 
-    lv_obj_t *chips = hmi_box(bar, LV_FLEX_FLOW_ROW, 6);
-    lv_obj_set_flex_align(chips, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_t *pos = hmi_box(chips, LV_FLEX_FLOW_ROW, 8);
-    lv_obj_set_style_pad_right(pos, 4, 0);
-    lv_obj_set_flex_align(pos, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *pos = hmi_box(bar, LV_FLEX_FLOW_ROW, 14);
+    lv_obj_set_flex_align(pos, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
     for (int i = 0; i < POS_N; i++) {
-        s_pos_label[i] = hmi_label(pos, "", POS_PX, HMI_REGULAR, HMI_TEXT);
+        lv_obj_t *item = hmi_box(pos, LV_FLEX_FLOW_ROW, 5);
+        lv_obj_set_flex_align(item, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+        lv_obj_t *letter = hmi_label(item, s_pos_ax[i].letter, 13, HMI_SEMIBOLD, HMI_TEXT_3);
+        lv_obj_set_style_pad_bottom(letter, 1, 0); /* on the baseline of the larger value */
+        s_pos_label[i] = hmi_label(item, "", POS_PX, HMI_REGULAR, HMI_TEXT);
         lv_obj_set_style_min_width(s_pos_label[i], s_pos_ax[i].width, 0); /* a longer value widens it */
     }
-    chip_create(&s_state_chip, chips, false);
-    chip_create(&s_bus_chip, chips, false);
 
+    s_state.obj = hmi_box(bar, LV_FLEX_FLOW_ROW, 7);
+    lv_obj_set_height(s_state.obj, PILL_H);
+    lv_obj_set_style_pad_hor(s_state.obj, 11, 0);
+    lv_obj_set_style_radius(s_state.obj, PILL_H / 2, 0);
+    lv_obj_set_style_bg_opa(s_state.obj, LV_OPA_COVER, 0);
+    lv_obj_set_flex_align(s_state.obj, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    s_state.dot = hmi_box(s_state.obj, -1, 0);
+    lv_obj_set_size(s_state.dot, 8, 8);
+    lv_obj_set_style_radius(s_state.dot, LV_RADIUS_CIRCLE, 0);
+    s_state.label = hmi_label(s_state.obj, "", 14, HMI_SEMIBOLD, HMI_TEXT);
+
+    lv_obj_t *tray = hmi_box(bar, LV_FLEX_FLOW_ROW, 8);
+    s_bus_icon = hmi_icon(tray, HMI_ICON_NETWORK, TRAY_ICON, HMI_TEXT_OFF);
+    s_io_icon = hmi_icon(tray, HMI_ICON_CHIP, TRAY_ICON, HMI_TEXT_OFF);
+    s_clock = hmi_label(bar, "", 14, HMI_REGULAR, HMI_TEXT);
 }
 
 /* ---- Navigation rail ---- */
@@ -272,22 +254,21 @@ static void nav_clicked_cb(lv_event_t *e)
 
 static void nav_item_create(nav_item_t *it, lv_obj_t *rail, hmi_page_t page)
 {
-    it->obj = hmi_box(rail, LV_FLEX_FLOW_COLUMN, 2);
+    it->obj = hmi_box(rail, LV_FLEX_FLOW_COLUMN, 3);
     lv_obj_set_clickable(it->obj, true);
     lv_obj_set_size(it->obj, NAV_ITEM_W, NAV_ITEM_H);
-    lv_obj_set_style_radius(it->obj, 8, 0);
-    lv_obj_set_style_bg_color(it->obj, HMI_C(HMI_WHITE), 0);
+    lv_obj_set_style_radius(it->obj, 6, 0);
+    lv_obj_set_style_bg_color(it->obj, HMI_C(HMI_SUBTLE), 0);
     lv_obj_set_style_bg_opa(it->obj, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_color(it->obj, lv_color_black(), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(it->obj, HMI_TINT_OPA, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(it->obj, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_flex_align(it->obj, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_add_event_cb(it->obj, nav_clicked_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)page);
 
     it->indicator = hmi_box(it->obj, -1, 0);
     lv_obj_set_ignore_layout(it->indicator, true);
     lv_obj_set_hidden(it->indicator, true);
-    lv_obj_set_size(it->indicator, 4, 30);
-    lv_obj_set_pos(it->indicator, 0, (NAV_ITEM_H - 30) / 2);
+    lv_obj_set_size(it->indicator, 3, 16);
+    lv_obj_set_pos(it->indicator, 0, (NAV_ITEM_H - 16) / 2);
     lv_obj_set_style_radius(it->indicator, 2, 0);
     lv_obj_set_style_bg_color(it->indicator, HMI_C(HMI_ACCENT), 0);
     lv_obj_set_style_bg_opa(it->indicator, LV_OPA_COVER, 0);
@@ -295,19 +276,19 @@ static void nav_item_create(nav_item_t *it, lv_obj_t *rail, hmi_page_t page)
     it->icon = hmi_icon(it->obj, s_pages[page].icon, NAV_ICON, HMI_TEXT);
     it->label = hmi_label(it->obj, s_pages[page].name, NAV_LABEL_PX, HMI_REGULAR, HMI_TEXT_2);
 
-    if (page == HMI_PAGE_ALARMS) {
+    if (page == HMI_PAGE_ALARMS) { /* InfoBadge at the top right of the icon */
         s_badge = hmi_box(it->obj, LV_FLEX_FLOW_ROW, 0);
         lv_obj_set_ignore_layout(s_badge, true);
         lv_obj_set_hidden(s_badge, true);
-        lv_obj_set_pos(s_badge, NAV_ITEM_W / 2 + 6, 4);
-        lv_obj_set_height(s_badge, 24);
-        lv_obj_set_style_min_width(s_badge, 24, 0);
-        lv_obj_set_style_pad_hor(s_badge, 6, 0);
-        lv_obj_set_style_radius(s_badge, 12, 0);
+        lv_obj_set_pos(s_badge, NAV_ITEM_W / 2 + 2, 5);
+        lv_obj_set_height(s_badge, 17);
+        lv_obj_set_style_min_width(s_badge, 17, 0);
+        lv_obj_set_style_pad_hor(s_badge, 4, 0);
+        lv_obj_set_style_radius(s_badge, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(s_badge, HMI_C(HMI_CRITICAL), 0);
         lv_obj_set_style_bg_opa(s_badge, LV_OPA_COVER, 0);
         lv_obj_set_flex_align(s_badge, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        s_badge_label = hmi_label(s_badge, "", HMI_FS_TINY, HMI_SEMIBOLD, HMI_WHITE);
+        s_badge_label = hmi_label(s_badge, "", 12, HMI_SEMIBOLD, HMI_WHITE);
     }
 }
 
@@ -318,6 +299,7 @@ static void nav_select(hmi_page_t page)
         bool sel = i == (int)page;
         lv_obj_set_style_bg_opa(it->obj, sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         lv_obj_set_hidden(it->indicator, !sel);
+        hmi_icon_set(it->icon, sel ? (hmi_icon_t)(s_pages[i].icon | HMI_ICON_FILLED) : s_pages[i].icon);
         hmi_icon_set_color(it->icon, sel ? HMI_ACCENT : HMI_TEXT);
         lv_obj_set_style_text_font(it->label, hmi_font(NAV_LABEL_PX, sel ? HMI_SEMIBOLD : HMI_REGULAR), 0);
         lv_obj_set_style_text_color(it->label, HMI_C(sel ? HMI_TEXT : HMI_TEXT_2), 0);
@@ -326,16 +308,17 @@ static void nav_select(hmi_page_t page)
 
 static void rail_create(lv_obj_t *scr)
 {
-    lv_obj_t *rail = hmi_box(scr, LV_FLEX_FLOW_COLUMN, 4);
+    lv_obj_t *rail = hmi_box(scr, LV_FLEX_FLOW_COLUMN, 2);
     lv_obj_set_pos(rail, 0, HMI_TITLE_H);
     lv_obj_set_size(rail, HMI_RAIL_W, BOARD_LCD_V_RES - HMI_TITLE_H);
     lv_obj_set_style_pad_top(rail, 2, 0);
-    lv_obj_set_style_pad_bottom(rail, 6, 0);
+    lv_obj_set_style_pad_bottom(rail, 8, 0);
     lv_obj_set_flex_align(rail, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    for (int i = HMI_PAGE_MAIN; i < HMI_PAGE_SETTINGS; i++) {
+    for (int i = HMI_PAGE_MAIN; i < HMI_PAGE_ALARMS; i++) {
         nav_item_create(&s_nav[i], rail, (hmi_page_t)i);
     }
     hmi_spacer(rail);
+    nav_item_create(&s_nav[HMI_PAGE_ALARMS], rail, HMI_PAGE_ALARMS);
     nav_item_create(&s_nav[HMI_PAGE_SETTINGS], rail, HMI_PAGE_SETTINGS);
 }
 
@@ -364,8 +347,8 @@ void hmi_shell_set_status(const char *text, hmi_status_t kind)
     snprintf(s_state_text, sizeof(s_state_text), "%s", text);
     s_state_kind = kind <= HMI_STATUS_CRITICAL ? kind : HMI_STATUS_NEUTRAL;
     s_running = kind == HMI_STATUS_SUCCESS;
-    if (s_state_chip.obj) {
-        update_machine_chips();
+    if (s_state.obj) {
+        update_state_pill();
     }
 }
 
@@ -471,8 +454,7 @@ bool hmi_open_page(const char *name)
 
 void hmi_shell_create(void)
 {
-    /* Bottom layer: one solid grey under title bar, rail and page (user, 2026-10-10: no gradient,
-     * no dithering). Cards are white on it, controls sit on the cards. */
+    /* Mica under title bar and rail; the page lies on the content layer. */
     lv_obj_t *scr = lv_screen_active();
     lv_obj_remove_style_all(scr);
     lv_obj_set_scrollable(scr, false);
@@ -482,21 +464,29 @@ void hmi_shell_create(void)
     title_bar_create(scr);
     rail_create(scr);
 
-    /* Page area: only a padding box on the background. */
+    /* Content layer: it reaches past the right and bottom edges by its radius, so only its top-left
+     * corner is round; the padding makes up for that. */
     s_page_area = hmi_box(scr, LV_FLEX_FLOW_COLUMN, HMI_GAP);
     lv_obj_set_pos(s_page_area, HMI_RAIL_W, HMI_TITLE_H);
-    lv_obj_set_size(s_page_area, BOARD_LCD_H_RES - HMI_RAIL_W, BOARD_LCD_V_RES - HMI_TITLE_H);
-    lv_obj_set_style_pad_top(s_page_area, 2, 0);
-    lv_obj_set_style_pad_right(s_page_area, 8, 0);
-    lv_obj_set_style_pad_bottom(s_page_area, 8, 0);
-    lv_obj_set_style_pad_left(s_page_area, 4, 0);
+    lv_obj_set_size(s_page_area, BOARD_LCD_H_RES - HMI_RAIL_W + LAYER_RADIUS,
+                    BOARD_LCD_V_RES - HMI_TITLE_H + LAYER_RADIUS);
+    lv_obj_set_style_bg_color(s_page_area, HMI_C(HMI_LAYER), 0);
+    lv_obj_set_style_bg_opa(s_page_area, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_page_area, LAYER_RADIUS, 0);
+    lv_obj_set_style_border_width(s_page_area, 1, 0);
+    lv_obj_set_style_border_side(s_page_area, LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_LEFT, 0);
+    lv_obj_set_style_border_color(s_page_area, HMI_C(HMI_STROKE), 0);
+    lv_obj_set_style_pad_top(s_page_area, HMI_PAGE_PAD_V, 0);
+    lv_obj_set_style_pad_bottom(s_page_area, HMI_PAGE_PAD_V + LAYER_RADIUS, 0);
+    lv_obj_set_style_pad_left(s_page_area, HMI_PAGE_PAD_H, 0);
+    lv_obj_set_style_pad_right(s_page_area, HMI_PAGE_PAD_H + LAYER_RADIUS, 0);
 
 #if CONFIG_HMI_DEMO_DATA
     hmi_shell_set_machine(true, true);
 #else
     hmi_shell_set_machine(false, false);
 #endif
-    update_bus_chip();
+    update_tray();
     update_badge();
     lv_timer_create(shell_timer_cb, 500, NULL);
     update_positions();

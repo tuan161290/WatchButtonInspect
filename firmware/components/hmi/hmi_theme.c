@@ -10,19 +10,51 @@
 
 static const char *TAG = "hmi_theme";
 
-/* Open Sans 3.003 (OFL, fonts/OFL.txt), embedded by CMake EMBED_FILES. Chosen because Segoe UI is
- * proprietary and Open Sans has the same designer; its digits all have the same advance width. */
-extern const uint8_t open_sans_regular_start[] asm("_binary_OpenSans_Regular_ttf_start");
-extern const uint8_t open_sans_regular_end[] asm("_binary_OpenSans_Regular_ttf_end");
-extern const uint8_t open_sans_semibold_start[] asm("_binary_OpenSans_SemiBold_ttf_start");
-extern const uint8_t open_sans_semibold_end[] asm("_binary_OpenSans_SemiBold_ttf_end");
+/* Embedded by CMake EMBED_FILES (fonts/):
+ *   Selawik 1.01 Regular and Semibold (Microsoft, OFL with the reserved name Selawik, so used as
+ *     shipped: Selawik-LICENSE.txt). Microsoft's open stand-in for Segoe UI, which may not be
+ *     embedded; same metrics, digits of one width.
+ *   OpenSansExtra: the characters Selawik lacks (the minus sign), cut from Open Sans 3.003 (OFL,
+ *     OFL.txt) by tools/hmi_icons/make_fonts.py; the fallback of the Selawik fonts.
+ *   FluentIcons Regular and Filled: the icons (hmi_icon.c). */
+#define FONT_FILE(sym, file)                                                                                   \
+    extern const uint8_t sym##_start[] asm("_binary_" file "_start");                                         \
+    extern const uint8_t sym##_end[] asm("_binary_" file "_end");
+FONT_FILE(selawik_regular, "Selawik_Regular_ttf")
+FONT_FILE(selawik_semibold, "Selawik_Semibold_ttf")
+FONT_FILE(extra_regular, "OpenSansExtra_Regular_ttf")
+FONT_FILE(extra_semibold, "OpenSansExtra_SemiBold_ttf")
+FONT_FILE(fluent_regular, "FluentIcons_Regular_ttf")
+FONT_FILE(fluent_filled, "FluentIcons_Filled_ttf")
 
-#define FONT_SLOTS        24
-#define FONT_GLYPH_CACHE  128 /* ASCII plus a few symbols per size */
+typedef enum {
+    F_TEXT,       /* Selawik Regular */
+    F_TEXT_SEMI,  /* Selawik Semibold */
+    F_EXTRA,      /* fallbacks */
+    F_EXTRA_SEMI,
+    F_ICON,       /* Fluent Regular */
+    F_ICON_FILLED,
+    F_KINDS,
+} font_kind_t;
+
+static const struct {
+    const uint8_t *start, *end;
+    uint32_t cache; /* glyphs kept rendered per size */
+    const char *name;
+} s_files[F_KINDS] = {
+    [F_TEXT] = {selawik_regular_start, selawik_regular_end, 128, "Selawik"},
+    [F_TEXT_SEMI] = {selawik_semibold_start, selawik_semibold_end, 128, "Selawik Semibold"},
+    [F_EXTRA] = {extra_regular_start, extra_regular_end, 4, "Open Sans extra"},
+    [F_EXTRA_SEMI] = {extra_semibold_start, extra_semibold_end, 4, "Open Sans extra Semibold"},
+    [F_ICON] = {fluent_regular_start, fluent_regular_end, 16, "Fluent icons"},
+    [F_ICON_FILLED] = {fluent_filled_start, fluent_filled_end, 16, "Fluent icons filled"},
+};
+
+#define FONT_SLOTS 64
 
 static struct {
     int px;
-    hmi_weight_t weight;
+    font_kind_t kind;
     lv_font_t *font;
 } s_fonts[FONT_SLOTS];
 
@@ -31,30 +63,42 @@ lv_style_t hmi_st_control;
 lv_style_t hmi_st_pressed;
 lv_style_t hmi_st_pressed_dim;
 
-const lv_font_t *hmi_font(int px, hmi_weight_t weight)
+static const lv_font_t *font_get(int px, font_kind_t kind)
 {
     int free_slot = -1;
     for (int i = 0; i < FONT_SLOTS; i++) {
-        if (s_fonts[i].font && s_fonts[i].px == px && s_fonts[i].weight == weight) {
+        if (s_fonts[i].font && s_fonts[i].px == px && s_fonts[i].kind == kind) {
             return s_fonts[i].font;
         }
         if (!s_fonts[i].font && free_slot < 0) {
             free_slot = i;
         }
     }
-    const uint8_t *start = weight == HMI_SEMIBOLD ? open_sans_semibold_start : open_sans_regular_start;
-    const uint8_t *end = weight == HMI_SEMIBOLD ? open_sans_semibold_end : open_sans_regular_end;
     lv_font_t *font = free_slot < 0 ? NULL
-                      : lv_tiny_ttf_create_data_ex(start, (size_t)(end - start), px, LV_FONT_KERNING_NORMAL,
-                                                   FONT_GLYPH_CACHE);
+                      : lv_tiny_ttf_create_data_ex(s_files[kind].start,
+                                                   (size_t)(s_files[kind].end - s_files[kind].start), px,
+                                                   LV_FONT_KERNING_NORMAL, s_files[kind].cache);
     if (font == NULL) {
-        ESP_LOGE(TAG, "no font Open Sans %d px %s", px, weight == HMI_SEMIBOLD ? "SemiBold" : "Regular");
+        ESP_LOGE(TAG, "no font %s %d px", s_files[kind].name, px);
         return LV_FONT_DEFAULT;
     }
+    if (kind == F_TEXT || kind == F_TEXT_SEMI) {
+        font->fallback = font_get(px, kind == F_TEXT ? F_EXTRA : F_EXTRA_SEMI);
+    }
     s_fonts[free_slot].px = px;
-    s_fonts[free_slot].weight = weight;
+    s_fonts[free_slot].kind = kind;
     s_fonts[free_slot].font = font;
     return font;
+}
+
+const lv_font_t *hmi_font(int px, hmi_weight_t weight)
+{
+    return font_get(px, weight == HMI_SEMIBOLD ? F_TEXT_SEMI : F_TEXT);
+}
+
+const lv_font_t *hmi_icon_font(int px, bool filled)
+{
+    return font_get(px, filled ? F_ICON_FILLED : F_ICON);
 }
 
 void hmi_theme_init(void)
@@ -64,22 +108,22 @@ void hmi_theme_init(void)
     lv_style_set_bg_opa(&hmi_st_card, LV_OPA_COVER);
     lv_style_set_radius(&hmi_st_card, 8);
     lv_style_set_border_width(&hmi_st_card, 1);
-    lv_style_set_border_color(&hmi_st_card, lv_color_black());
-    lv_style_set_border_opa(&hmi_st_card, HMI_STROKE_OPA);
+    lv_style_set_border_color(&hmi_st_card, HMI_C(HMI_STROKE)); /* solid: a blended black goes pink */
+    lv_style_set_border_opa(&hmi_st_card, LV_OPA_COVER);
 
-    /* Control layer: one step off the white card, a stroke a touch darker than the card's; the
+    /* Control: white with a stroke a step darker than the card's (radius 6 as the v3 buttons); the
      * darker bottom edge is hmi_elevation(). */
     lv_style_init(&hmi_st_control);
     lv_style_set_bg_color(&hmi_st_control, HMI_C(HMI_CONTROL));
     lv_style_set_bg_opa(&hmi_st_control, LV_OPA_COVER);
-    lv_style_set_radius(&hmi_st_control, 4);
+    lv_style_set_radius(&hmi_st_control, 6);
     lv_style_set_border_width(&hmi_st_control, 1);
-    lv_style_set_border_color(&hmi_st_control, lv_color_black());
-    lv_style_set_border_opa(&hmi_st_control, 20);
+    lv_style_set_border_color(&hmi_st_control, HMI_C(HMI_STROKE_CTRL));
+    lv_style_set_border_opa(&hmi_st_control, LV_OPA_COVER);
     lv_style_set_text_color(&hmi_st_control, HMI_C(HMI_TEXT));
 
     lv_style_init(&hmi_st_pressed);
-    lv_style_set_bg_color(&hmi_st_pressed, HMI_C(0xF0F0F0));
+    lv_style_set_bg_color(&hmi_st_pressed, HMI_C(HMI_PRESSED));
 
     lv_style_init(&hmi_st_pressed_dim);
     lv_style_set_color_filter_dsc(&hmi_st_pressed_dim, &lv_color_filter_shade);

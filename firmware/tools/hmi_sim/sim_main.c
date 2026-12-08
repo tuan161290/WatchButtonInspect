@@ -74,12 +74,15 @@ static bool click_text(lv_obj_t *obj, const char *text)
     return l != NULL;
 }
 
-/* Report objects whose children reach past their bottom edge (content cut off or scrolling). */
+/* Report objects whose children reach past their bottom edge (content cut off or scrolling). The
+ * screen is left out: the content layer of the shell reaches past its edges on purpose, so that
+ * only its top-left corner is round. */
 static void report_overflow(lv_obj_t *obj, const char *page)
 {
     lv_obj_update_layout(obj);
     const int32_t over = lv_obj_get_scroll_bottom(obj);
-    if (over > 0 && lv_obj_get_child_count(obj) > 0 && !lv_obj_check_type(obj, &lv_label_class)) {
+    if (over > 0 && obj != lv_screen_active() && lv_obj_get_child_count(obj) > 0 &&
+        !lv_obj_check_type(obj, &lv_label_class)) {
         lv_area_t a;
         lv_obj_get_coords(obj, &a);
         fprintf(stderr, "%s: overflow %d px at (%d,%d %dx%d), %u children\n", page, (int)over, (int)a.x1, (int)a.y1,

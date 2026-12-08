@@ -11,11 +11,16 @@
 #include "machine_params.h"
 #include "sdkconfig.h"
 
-/* ---- Colour tokens: docs/HMI_THEME.md section 2 ---- */
+/* ---- Colour tokens: Windows 11 Fluent light (v3, user 2026-12-07: "thanh thoát như Windows") ----
+ * The panel shows RGB565, which widens green to 6 bits and red and blue to 5: most light greys then
+ * come out pink (#FBFBFB shows as 255/251/255). The greys below are the Windows ones moved to the
+ * nearest level that stays grey: near white only 255, 247, 239 and 231 do. */
 #define HMI_TEXT          0x1B1B1B
-#define HMI_TEXT_2        0x5D5D5D /* captions, units, secondary text */
-#define HMI_TEXT_OFF      0xA0A0A0 /* disabled */
-#define HMI_ACCENT        CONFIG_HMI_ACCENT_COLOR
+#define HMI_TEXT_2        0x5A5A5A /* captions, units, secondary text (Windows #5D5D5D) */
+#define HMI_TEXT_3        0x8A8A8A /* tertiary text, axis letters, hints */
+#define HMI_TEXT_OFF      0xA4A4A4 /* disabled */
+#define HMI_ACCENT        0x005FB8 /* Windows default blue: apart from the green of OK and Running */
+#define HMI_ACCENT_BG     0xDEECF9 /* light accent fill: running state, "Now", selection */
 #define HMI_SUCCESS       0x0F7B0F
 #define HMI_SUCCESS_BG    0xDFF6DD
 #define HMI_CAUTION       0x9D5D00
@@ -24,9 +29,16 @@
 #define HMI_CRITICAL_BG   0xFDE7E9
 #define HMI_RING          0x8A8A8A /* "off" lamps and dots */
 #define HMI_WHITE         0xFFFFFF
-/* Three layers, as in Windows 11: solid grey background, white cards, controls (docs/HMI_THEME.md 2). */
-#define HMI_BG            (0x010101u * ((CONFIG_HMI_BG_LEVEL * 255 + 50) / 100)) /* 80 %: #CCCCCC */
-#define HMI_CONTROL       0xFBFBFB /* control fill, one step off the white card */
+/* Layers, as in Windows 11: Mica behind title bar and rail, the content layer of the page (rounded
+ * top-left corner), white cards on it, white controls with a stroke on the cards. */
+#define HMI_BG            0xEFEFEF /* Mica (Windows #F3F3F3) */
+#define HMI_LAYER         0xF7F7F7 /* content layer (Windows #F9F9F9) */
+#define HMI_CONTROL       0xFFFFFF /* control fill (Windows #FBFBFB, which shows pink here) */
+#define HMI_PRESSED       0xEFEFEF /* pressed control */
+#define HMI_SUBTLE        0xE7E7E7 /* selected rail item, subtle fills (Windows #E9E9E9) */
+#define HMI_STROKE        0xE7E7E7 /* card and layer stroke (Windows #E5E5E5) */
+#define HMI_STROKE_CTRL   0xDCDCDC /* control stroke */
+#define HMI_STROKE_ELEV   0xCCCCCC /* darker bottom edge of a control */
 #define HMI_STROKE_OPA    15       /* black at 6 %: card and control strokes, dividers */
 #define HMI_ELEV_OPA      41       /* black at 16 %: darker bottom edge of a control */
 #define HMI_FIELD_OPA     115      /* black at 45 %: bottom edge of a text field */
@@ -34,14 +46,16 @@
 
 #define HMI_C(hex) lv_color_hex(hex)
 
-/* ---- Geometry of the shell (EthercatHMI docs/HMI_THEME.md section 1, fitted to the 4" 800x480) ---- */
-#define HMI_TITLE_H   56
-#define HMI_RAIL_W    96
+/* ---- Geometry of the shell (v3 mockup, canvas page "v3") ---- */
+#define HMI_TITLE_H   44
+#define HMI_RAIL_W    76
 #define HMI_HEADER_H  44  /* page header row (title, caption, actions) */
 #define HMI_GAP       8   /* between the cards of a page */
-/* Page area inside its padding: 692 x 414 */
-#define HMI_PAGE_W    (BOARD_LCD_H_RES - HMI_RAIL_W - 12)
-#define HMI_PAGE_H    (BOARD_LCD_V_RES - HMI_TITLE_H - 10)
+#define HMI_PAGE_PAD_H 14 /* content layer padding, left and right */
+#define HMI_PAGE_PAD_V 10 /* top and bottom */
+/* Page area inside the content layer (1 px stroke on its top and left) and its padding: 695 x 415 */
+#define HMI_PAGE_W    (BOARD_LCD_H_RES - HMI_RAIL_W - 1 - 2 * HMI_PAGE_PAD_H)
+#define HMI_PAGE_H    (BOARD_LCD_V_RES - HMI_TITLE_H - 1 - 2 * HMI_PAGE_PAD_V)
 
 /* ---- Type ramp and touch sizes ----
  * The 4-DSI-TOUCH-A shows 800 px on 87 mm (about 9.2 px/mm, 233 ppi). Operators use it bare-handed
@@ -68,14 +82,16 @@ typedef enum {
     HMI_STATUS_CRITICAL,
 } hmi_status_t;
 
-/* ---- Fonts: Open Sans 400/600 rendered by TinyTTF ---- */
+/* ---- Fonts: Selawik 400/600 (Microsoft's open stand-in for Segoe UI) rendered by TinyTTF ---- */
 typedef enum {
     HMI_REGULAR,
     HMI_SEMIBOLD,
 } hmi_weight_t;
 
-/** @return Open Sans at `px` (created on first use and kept) */
+/** @return Selawik at `px` (created on first use and kept); characters it lacks come from Open Sans */
 const lv_font_t *hmi_font(int px, hmi_weight_t weight);
+/** @return the Fluent UI System Icons font at `px`, regular or filled */
+const lv_font_t *hmi_icon_font(int px, bool filled);
 
 /* ---- Shared styles (hmi_theme.c) ---- */
 extern lv_style_t hmi_st_card;        /* white, 1 px stroke, radius 8 */
@@ -213,41 +229,67 @@ void hmi_set_text(lv_obj_t *label, const char *text);
 /** 1 px divider (black 6 %) on the top edge of `obj`. */
 void hmi_divider_top(lv_obj_t *obj);
 
-/* ---- Icons: outline glyphs drawn with the LVGL draw API (hmi_icon.c) ---- */
+/* ---- Icons: Fluent UI System Icons (Microsoft, MIT) from a font (hmi_icon.c) ---- */
 typedef enum {
-    HMI_ICON_APP,           /* four rounded squares (title-bar tile) */
-    HMI_ICON_HOME,
+    HMI_ICON_APP,           /* smartwatch: title-bar tile */
+    HMI_ICON_HOME,          /* ORG */
     HMI_ICON_MOVE,          /* four-way arrows: Manual */
-    HMI_ICON_CHIP,          /* IO monitor */
+    HMI_ICON_CHIP,          /* IO board */
     HMI_ICON_BELL,          /* Alarms */
     HMI_ICON_GEAR,          /* Settings */
-    HMI_ICON_SYNC,          /* Auto/Manual mode chip */
+    HMI_ICON_SYNC,
     HMI_ICON_CHEVRON_DOWN,
     HMI_ICON_CHEVRON_RIGHT,
     HMI_ICON_PLAY,          /* filled */
     HMI_ICON_STOP,          /* filled */
     HMI_ICON_RESET,
-    HMI_ICON_ERROR,         /* filled red disc with a white cross; colour ignored */
+    HMI_ICON_ERROR,         /* red disc with a white cross; colour ignored */
     HMI_ICON_INFO,          /* outline circle with "i" */
-    /* Settings list (mockup Setting.dc.html) */
-    HMI_ICON_CLOCK,         /* Time setting */
-    HMI_ICON_GAUGE,         /* Servo setting */
+    HMI_ICON_CLOCK,
+    HMI_ICON_GAUGE,         /* Servo */
     HMI_ICON_DOCUMENT,      /* Recipe */
-    HMI_ICON_USER,          /* User & password */
-    HMI_ICON_WRENCH,        /* Maintenance */
+    HMI_ICON_USER,
+    HMI_ICON_WRENCH,
     HMI_ICON_NETWORK,       /* EtherCAT */
     HMI_ICON_MONITOR,       /* System */
-    HMI_ICON_DOWNLOAD,      /* Backup / restore; Read from drive */
-    HMI_ICON_UPLOAD,        /* Write to drive */
+    HMI_ICON_DOWNLOAD,
+    HMI_ICON_UPLOAD,
     HMI_ICON_SAVE,
     HMI_ICON_PLUS,
-    HMI_ICON_WARNING,       /* filled caution triangle with a white "!"; colour ignored */
-    HMI_ICON_WIFI,          /* Network */
-    HMI_ICON_CHECK,         /* Acknowledge */
+    HMI_ICON_WARNING,       /* amber triangle with a white "!"; colour ignored */
+    HMI_ICON_WIFI,
+    HMI_ICON_CHECK,
+    /* v3 */
+    HMI_ICON_PLAY_CIRCLE,   /* Home */
+    HMI_ICON_HISTORY,       /* Results */
+    HMI_ICON_TARGET,        /* Teaching */
+    HMI_ICON_EYE_OFF,       /* Bypass sensor */
+    HMI_ICON_QR,
+    HMI_ICON_LOCK,
+    HMI_ICON_SCALES,        /* Load cell */
+    HMI_ICON_USB,
+    HMI_ICON_CALENDAR,
+    HMI_ICON_BRIGHTNESS,    /* Display */
+    HMI_ICON_PULSE,
+    HMI_ICON_ARROW_RIGHT,
+    HMI_ICON_CHEVRON_LEFT,
+    HMI_ICON_CHEVRON_UP,
+    HMI_ICON_EDIT,
+    HMI_ICON_MORE,
+    HMI_ICON_MINUS,
+    HMI_ICON_DISMISS,       /* plain cross: close */
+    HMI_ICON_DELETE,
+    HMI_ICON_OK_CIRCLE,     /* green disc with a white check; colour ignored */
+    HMI_ICON_COUNT,
+    /* Or-ed into an icon: the filled drawing (selected rail item) */
+    HMI_ICON_FILLED = 0x100,
 } hmi_icon_t;
 
+/** Icon `size` px square in `color`; `icon` may be or-ed with HMI_ICON_FILLED. */
 lv_obj_t *hmi_icon(lv_obj_t *parent, hmi_icon_t icon, int32_t size, uint32_t color);
 void hmi_icon_set_color(lv_obj_t *icon, uint32_t color);
+/** Switch an icon made by hmi_icon() to another glyph (or-ed with HMI_ICON_FILLED or not). */
+void hmi_icon_set(lv_obj_t *icon, hmi_icon_t glyph);
 
 
 /* ---- Shell (title bar, navigation rail, page area) and pages ---- */

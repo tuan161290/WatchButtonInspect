@@ -3,6 +3,8 @@
 #   - 800x480 landscape on the portrait 480x800 panel of the 4-DSI-TOUCH-A (hmi.c, hmi_screenshot.c);
 #   - shell, tokens and every page sized for bare-handed use on the 4" screen: 64 px controls,
 #     22 px body text (hmi_internal.h, hmi_shell.c, hmi_page_*.c, hmi_widgets.c dialogs);
+#   - v3 (2026-12-08): Windows 11 Fluent look, Selawik text and Fluent UI System Icons from fonts
+#     (hmi_theme.c, hmi_icon.c, tools/hmi_icons/make_fonts.py), shell as the canvas mockup "v3";
 #   - rail Main, Teaching, Jog, Alarms, Settings; the IO monitor is under Settings;
 #   - no clock and no Wi-Fi (user, 2026-11-26, to save memory): no time in the title bar, no
 #     Settings > Time and > Network (hmi_page_time.c, hmi_page_network.c left out), no Wi-Fi row
@@ -23,7 +25,9 @@ idf_component_register(
     INCLUDE_DIRS "include"
     REQUIRES board
     PRIV_REQUIRES esp_driver_ppa esp_timer nvs_flash ecat machine inspect loadcell panel result esp_lcd esp_mm esp_app_format esp_psram spi_flash
-    EMBED_FILES "fonts/OpenSans-Regular.ttf" "fonts/OpenSans-SemiBold.ttf"
+    EMBED_FILES "fonts/Selawik-Regular.ttf" "fonts/Selawik-Semibold.ttf"
+                "fonts/OpenSansExtra-Regular.ttf" "fonts/OpenSansExtra-SemiBold.ttf"
+                "fonts/FluentIcons-Regular.ttf" "fonts/FluentIcons-Filled.ttf"
 )
 
 # LVGL calls these allocator hooks (CONFIG_LV_USE_CUSTOM_MALLOC); nothing else references the
