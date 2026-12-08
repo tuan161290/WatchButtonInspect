@@ -108,6 +108,7 @@ static bool scene(const char *name)
                                             {"teach_hold", "teach", "Hold watch", NULL},
                                             {"teach_speed", "teach", "Ready", "Speed"},
                                             {"teach_step", "teach", "Step", NULL},
+                                            {"teach_timers", "teach", "Ready", "Timers"},
                                             {"jog_all_off", "jog", "All off", NULL},
                                             {"main_bypass", "main", "Bypass sensor", NULL},
                                             {"main_test", "main", "Test", NULL},

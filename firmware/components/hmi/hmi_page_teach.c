@@ -33,6 +33,10 @@
  * keeps each point's Press speed and the ramps stay those of Settings > Servo, so the measurement
  * does not change; only the tact time does.
  *
+ * Timers (user, 2026-12-08: "the waits of the machine on the HMI"): with Ready selected, Timers sets the
+ * fixed waits of a cycle in the machine setup (until then console 'insp machine'): Settle, Tare, Fix and
+ * Clamp, and shows how much of a cycle they make with the recipe. Dwell at End stays a point's own (Press).
+ *
  * Hold watch (user, 2026-12-06): a switch in the header holds the watch as a cycle does (fix; clamp
  * first if the machine setup uses it) so the points are taught on a held watch; it stays held on the other pages until switched off
  * here, by STOP on the panel, or at the end of a cycle. Holding it no longer needs Force on the IO page.
@@ -86,6 +90,7 @@ static EXT_RAM_BSS_ATTR struct {
     lv_obj_t *side_btn;     /* which way Impact presses: Ready only */
     lv_obj_t *side_label;
     lv_obj_t *speed_btn;    /* speed between points: Ready only */
+    lv_obj_t *timers_btn;   /* waits of the cycle: Ready only */
     lv_obj_t *to_start;     /* a point only */
     lv_obj_t *stroke;
     lv_obj_t *force_name, *force_val; /* live force, right of `stroke` */
@@ -122,6 +127,15 @@ static struct {
     lv_obj_t *val[INSPECT_AX_COUNT];
     lv_obj_t *real[INSPECT_AX_COUNT];
 } s_sp;
+
+/* Timers dialog (Ready): the waits of the cycle */
+enum { TM_SETTLE, TM_TARE, TM_FIX, TM_CLAMP, TM_COUNT };
+static struct {
+    lv_obj_t *ov;
+    lv_obj_t *val[TM_COUNT];
+    lv_obj_t *desc_clamp;
+    lv_obj_t *sum;
+} s_tm;
 
 /* Jog step dialog: step and speed of the jog buttons */
 static lv_obj_t *s_js_ov;
@@ -617,6 +631,140 @@ static void speed_cb(lv_event_t *e)
     lv_obj_set_width(note, LV_PCT(100));
     close_button(foot, speed_close_cb, NULL);
     speed_show();
+}
+
+/* ---- Timers (Ready): the fixed waits of the cycle in the machine setup ---- */
+
+#define TARE_MS_MIN 50 /* the load cell zeroes over 32 samples at 1000 per s */
+
+static const char *const s_tm_name[TM_COUNT] = {"Settle", "Tare", "Fix", "Clamp"};
+static const char *const s_tm_desc[TM_COUNT] = {
+    "X and A at a point; Impact at the standby",
+    "Load cell to zero: at the start, before each press",
+    "Fix solenoid on (hold) and off (release)",
+    "Clamp solenoid on and off, around Fix",
+};
+
+static uint16_t *tm_field(inspect_machine_t *m, int k)
+{
+    switch (k) {
+    case TM_SETTLE: return &m->settle_ms;
+    case TM_TARE: return &m->tare_ms;
+    case TM_FIX: return &m->fix_ms;
+    default: return &m->clamp_ms;
+    }
+}
+
+/* The fixed waits of one cycle with the recipe, ms: the fixture on and off, the first tare, then per
+ * enabled point the settle of X/A and per press the settle at the standby, the tare and the dwell. Not
+ * in it: X/A creeping onto a point (up to 0.7 s, only when they stop short). */
+static uint32_t cycle_waits_ms(const inspect_machine_t *m, int *points)
+{
+    uint32_t ms = 2u * m->fix_ms + (m->use_clamp ? 2u * m->clamp_ms : 0u) + m->tare_ms;
+    *points = 0;
+    for (int i = 0; i < s_r.n_points; i++) {
+        const inspect_point_t *p = &s_r.pt[i];
+        if (!p->enabled) {
+            continue;
+        }
+        const uint32_t presses = p->press.repeat ? p->press.repeat : 1u;
+        ms += m->settle_ms + presses * ((uint32_t)m->settle_ms + m->tare_ms + p->press.dwell_ms);
+        (*points)++;
+    }
+    return ms;
+}
+
+static void timers_show(void)
+{
+    if (s_tm.ov == NULL) {
+        return;
+    }
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    char t[200];
+    for (int k = 0; k < TM_COUNT; k++) {
+        snprintf(t, sizeof(t), "%u ms", (unsigned)*tm_field(&m, k));
+        hmi_set_text(s_tm.val[k], t);
+    }
+    hmi_set_text(s_tm.desc_clamp, m.use_clamp ? s_tm_desc[TM_CLAMP] : "Not used: the fix solenoid alone holds");
+    int points;
+    const uint32_t ms = cycle_waits_ms(&m, &points);
+    snprintf(t, sizeof(t),
+             "With this recipe (%d point%s) a cycle waits about %.1f s in all; the rest is moving and pressing. "
+             "Dwell at End is each point's own (Press). Taken at the next start.",
+             points, points == 1 ? "" : "s", ms / 1000.0);
+    hmi_set_text(s_tm.sum, t);
+}
+
+static void timers_done_cb(double value, void *user)
+{
+    const int k = (int)(intptr_t)user;
+    if (!editable()) {
+        return;
+    }
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    *tm_field(&m, k) = (uint16_t)lround(value);
+    if (inspect_machine_put(&m) != ESP_OK) {
+        message("Not saved: the settings store is full while EtherCAT is in OP.", true);
+    } else {
+        char t[64];
+        snprintf(t, sizeof(t), "%s %u ms, from the next start.", s_tm_name[k], (unsigned)*tm_field(&m, k));
+        message(t, false);
+    }
+    timers_show();
+}
+
+static void timers_cell_cb(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    inspect_machine_t m;
+    inspect_machine_get(&m);
+    char title[32];
+    snprintf(title, sizeof(title), "%s time", s_tm_name[k]);
+    hmi_keypad(title, "ms", *tm_field(&m, k), k == TM_TARE ? TARE_MS_MIN : 0, INSPECT_SETTLE_MS_MAX, 0,
+               timers_done_cb, (void *)(intptr_t)k);
+}
+
+static void timers_close_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_tm.ov) {
+        lv_obj_delete(s_tm.ov);
+        s_tm.ov = NULL;
+    }
+}
+
+static void timers_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_tm.ov) {
+        return;
+    }
+    lv_obj_t *card, *foot;
+    s_tm.ov = hmi_dialog(600, 0, &card, &foot);
+    hmi_label(card, "Timers of the cycle", HMI_FS_VALUE, HMI_SEMIBOLD, HMI_TEXT);
+    for (int k = 0; k < TM_COUNT; k++) {
+        lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, 12);
+        lv_obj_set_width(row, LV_PCT(100));
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_t *text = hmi_box(row, LV_FLEX_FLOW_COLUMN, 0);
+        lv_obj_set_width(text, 0);
+        lv_obj_set_flex_grow(text, 1);
+        hmi_label(text, s_tm_name[k], HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
+        lv_obj_t *d = hmi_label(text, s_tm_desc[k], HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+        lv_obj_set_width(d, LV_PCT(100));
+        lv_label_set_long_mode(d, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_height(d, lv_font_get_line_height(hmi_font(HMI_FS_CAPTION, HMI_REGULAR)));
+        if (k == TM_CLAMP) {
+            s_tm.desc_clamp = d;
+        }
+        field_box(row, 150, &s_tm.val[k], HMI_FIELD_EDIT, timers_cell_cb, (void *)(intptr_t)k);
+    }
+    s_tm.sum = hmi_label(card, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_width(s_tm.sum, LV_PCT(100));
+    close_button(foot, timers_close_cb, NULL);
+    timers_show();
 }
 
 static void teach_cb(lv_event_t *e)
@@ -1485,6 +1633,7 @@ static void build_right(lv_obj_t *col)
     }
     s_t.side_btn = head_button(head, "", side_cb, &s_t.side_label);
     s_t.speed_btn = head_button(head, "Speed", speed_cb, NULL);
+    s_t.timers_btn = head_button(head, "Timers", timers_cb, NULL);
 
     /* Press distance and zones, or what is wrong with the point; the live force on the right */
     lv_obj_t *sr = hmi_box(c, LV_FLEX_FLOW_ROW, 6);
@@ -1608,6 +1757,7 @@ static void update(void)
     }
     hmi_show(s_t.side_btn, ready);
     hmi_show(s_t.speed_btn, ready);
+    hmi_show(s_t.timers_btn, ready);
     hmi_set_text(s_t.side_label, m.impact_dir < 0 ? "Presses with I\xE2\x88\x92" : "Presses with I+");
     hmi_show(s_t.to_start, !ready);
     hmi_show(s_t.pos_row[POS_ROWS - 1], !ready); /* End: a point only */
