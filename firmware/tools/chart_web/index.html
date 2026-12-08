@@ -787,9 +787,11 @@ function draw(c) {
   }
   /* Click: A and B of the machine (its full-rate force, smoothed), on the curve */
   if (pmode === MODE.CLICK && p.st === RES.DONE && isNum(p.ca)) {
-    const xAt = (ms, mm) => {
-      if (mode === "pos") return posOk && isNum(mm) ? X(mm - c0) : null;
-      return isNum(ms) ? X(ms - v.zero) : null;
+    const xAt = (ms, mm) => { /* force against travel: at the position of the bin, on the line */
+      if (!isNum(ms)) return null;
+      if (mode !== "pos") return X(ms - v.zero);
+      const b = Math.floor(ms / p.bin);
+      return posOk && isNum(p.pos[b]) ? X(p.pos[b] - c0) : posOk && isNum(mm) ? X(mm - c0) : null;
     };
     const marks = [[p.cams, p.camm, p.ca, p.ck ? "A" : "Top", "bottom"]];
     if (p.ck && isNum(p.cb)) marks.push([p.cbms, p.cbmm, p.cb, "B", "top"]);
@@ -821,8 +823,11 @@ function draw(c) {
   }
   if (opts.peak) {
     const pk = peakOf(p);
+    /* a Click point has its top marked already (A, or Top without a click): no second dot there */
+    const marked = pmode === MODE.CLICK && p.st === RES.DONE && isNum(p.ca);
     if (pk) {
-      const x = xOf(pk.b);
+      const x = marked ? null : xOf(pk.b);
+      if (isNum(p.peak) && p.peak > 0) pk.f = p.peak; /* the machine's, from every sample */
       if (x !== null) {
         dot(g, x, Y(pk.f), css(pk.back ? "--series-2" : "--series-1"));
         label(g, `Peak ${pk.f.toFixed(1)}`, x + 8, Y(pk.f) - 6, css("--text-primary"), "left");

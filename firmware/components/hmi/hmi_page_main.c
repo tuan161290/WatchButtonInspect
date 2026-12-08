@@ -912,7 +912,9 @@ static void marks_draw(chart_t *c, const inspect_press_t *q, const inspect_resul
     const bool click = on && q->mode == INSPECT_MODE_CLICK;
     const uint32_t color = !judged ? HMI_TEXT_2 : r->verdict == INSPECT_V_OK ? HMI_SUCCESS : HMI_CRITICAL;
     for (int i = 0; i < 2; i++) {
-        const float ms = s_curve.click_ms[i];
+        /* on the vertex of its bin: the chart puts bin b at b x bin_ms */
+        const float bin = s_curve.bin_ms;
+        const float ms = bin > 0.0f ? floorf(s_curve.click_ms[i] / bin) * bin : s_curve.click_ms[i];
         const float gf = i ? r->click_b_gf : r->click_a_gf;
         const bool show = click && judged && !isnan(ms) && !isnan(gf) && ms >= p->t0_ms && ms <= p->t0_ms + p->span_ms;
         lv_obj_set_hidden(c->mark[i], !show);

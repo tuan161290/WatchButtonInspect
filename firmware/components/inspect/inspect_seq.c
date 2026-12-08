@@ -111,11 +111,12 @@ static int32_t end_pos(const inspect_seq_t *s, const inspect_point_t *p)
     return forward(s, p->pos[AX_I], mm_to_units(s, INSPECT_SEARCH_MM + p->press.stroke_mm));
 }
 
-/* Where the press is expected to end, for the size of the curve's bins: 2 x stroke_mm past Start (a
- * contact near Start) */
+/* Where the press is expected to end, for the size of the curve's bins, with a contact near Start: Click
+ * stroke_mm past Start (it stops at the click), Linear 2 x stroke_mm */
 static int32_t expect_pos(const inspect_seq_t *s, const inspect_point_t *p)
 {
-    return forward(s, p->pos[AX_I], mm_to_units(s, 2.0f * p->press.stroke_mm));
+    const float k = p->press.mode == INSPECT_MODE_CLICK ? 1.0f : 2.0f;
+    return forward(s, p->pos[AX_I], mm_to_units(s, k * p->press.stroke_mm));
 }
 
 /* `pos` lies deeper than `ref` (further towards the button). */
@@ -175,8 +176,10 @@ static void curve_begin(inspect_seq_t *s, const inspect_in_t *in, const inspect_
     memset(s->curve_back, 0, sizeof(s->curve_back));
     memset(s->curve_pn, 0, sizeof(s->curve_pn));
     const float t_end = press_ms(p, gap_mm(s, sb, end));
-    c->bin_ms = 1.25f * (2.0f * t_end + (float)q->dwell_ms) / (float)INSPECT_CURVE_BINS;
-    c->end_ms = 2.0f * t_end + (float)q->dwell_ms;
+    /* Click backs off fast, without a dwell: a fifth of the way in is plenty for it */
+    const float t_all = q->mode == INSPECT_MODE_CLICK ? 1.2f * t_end : 2.0f * t_end + (float)q->dwell_ms;
+    c->bin_ms = 1.25f * t_all / (float)INSPECT_CURVE_BINS;
+    c->end_ms = t_all;
 }
 
 /* Mean of two bin values (NAN: none), weighted by their samples */
@@ -360,6 +363,24 @@ static float past_start_mm(const inspect_seq_t *s, const inspect_point_t *p, int
     return (float)((double)((int64_t)pos - p->pos[AX_I]) * s->m.impact_dir / s->sc.impact_units_per_mm);
 }
 
+/* A (i 0) or B (i 1) of the click into the curve: a bin holds the average of its samples, which cuts off
+ * the top and the bottom of a click; their bins take A and B (the smoothed force of the trace), and their
+ * times the middle of the bin, so the marks sit on the line (user, 2026-12-08: the dots were beside it). */
+static void curve_mark(inspect_curve_t *c, int i, bool on, float ms, float gf)
+{
+    c->click_ms[i] = NAN;
+    if (!on || isnan(ms) || !(c->bin_ms > 0.0f)) {
+        return;
+    }
+    const int b = (int)(ms / c->bin_ms);
+    if (b < 0 || b >= INSPECT_CURVE_BINS || isnan(c->press[b])) {
+        c->click_ms[i] = ms;
+        return;
+    }
+    c->press[b] = gf;
+    c->click_ms[i] = ((float)b + 0.5f) * c->bin_ms;
+}
+
 /* The result of a Click press: OK with a click whose ratio is below click_max_pct */
 static void judge_click(inspect_seq_t *s, const inspect_point_t *p, inspect_result_t *res)
 {
@@ -372,8 +393,8 @@ static void judge_click(inspect_seq_t *s, const inspect_point_t *p, inspect_resu
     res->click_b_mm = res->click ? past_start_mm(s, p, s->ck_b_pos) : NAN;
     res->click_pct = res->click && s->ck_a > 0.0f ? 100.0f * (s->ck_a - s->ck_b) / s->ck_a : NAN;
     inspect_curve_t *c = &s->curve[s->st.point];
-    c->click_ms[0] = top ? s->ck_a_ms : NAN;
-    c->click_ms[1] = res->click ? s->ck_b_ms : NAN;
+    curve_mark(c, 0, top, s->ck_a_ms, s->ck_a);
+    curve_mark(c, 1, res->click, s->ck_b_ms, s->ck_b);
     c->seq++;
     res->verdict = res->click && res->click_pct < q->click_max_pct ? INSPECT_V_OK : INSPECT_V_NG;
 }

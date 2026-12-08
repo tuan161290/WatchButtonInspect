@@ -762,6 +762,9 @@ static void test_click_linear(void)
         check(!isnan(c->click_ms[0]) && !isnan(c->click_ms[1]) && c->click_ms[1] > c->click_ms[0] &&
                   c->end_ms - c->back_ms < 100,
               "the curve marks A and B; backed off fast (not 0.5 mm/s)");
+        check(curve_at_ms(c->click_ms[0], false) == res[0].click_a_gf &&
+                  curve_at_ms(c->click_ms[1], false) == res[0].click_b_gf && c->bin_ms < 16.0f,
+              "the line goes through A and B (their bins hold them); bins under 16 ms for Click");
     }
     g_noise_gf = 0;
 
