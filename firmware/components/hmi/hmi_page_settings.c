@@ -4,7 +4,8 @@
  * it, chevron) in two columns so that every page is one tap away without scrolling. Built: Servo
  * (hmi_page_servo.c), EtherCAT (hmi_page_ethercat.c), Display (brightness, colour balance and screen
  * timeouts, here), About (hmi_page_info.c), Load cell (hmi_page_loadcell.c), Results and USB
- * (hmi_page_result.c, also the clock) and the IO monitor (hmi_page_io.c, off the rail). No Network on
+ * (hmi_page_result.c, also the clock), Impact press (standby and contact search, hmi_page_press.c) and
+ * the IO monitor (hmi_page_io.c, off the rail). No Network on
  * this machine (user, 2026-11-26: no Wi-Fi). Recipe, User & password, Maintenance and Backup /
  * restore have no page yet and get no card. Sub-pages keep Settings selected on the rail and show
  * the breadcrumb "Settings > Page" (docs/HMI_THEME.md section 1).
@@ -38,6 +39,7 @@ typedef enum {
     SUB_IO = HMI_SET_IO,
     SUB_LOADCELL = HMI_SET_LOADCELL,
     SUB_RESULT = HMI_SET_RESULT,
+    SUB_PRESS = HMI_SET_PRESS,
     SUB_COUNT = HMI_SET_COUNT,
 } sub_t;
 
@@ -53,6 +55,7 @@ static const struct {
     [SUB_IO] = {"IO monitor", "Buttons, lamps, clamp, buzzer", HMI_ICON_CHIP},
     [SUB_LOADCELL] = {"Load cell", "Live force, calibration, filter", HMI_ICON_SCALES},
     [SUB_RESULT] = {"Results and USB", "USB disk, QR code, clock, counter", HMI_ICON_USB},
+    [SUB_PRESS] = {"Impact press", "Standby and contact search", HMI_ICON_WRENCH},
 };
 
 /* The list: two columns of sections, SUB_LIST ends a section (no page yet: no card) */
@@ -60,8 +63,7 @@ static const struct {
     const char *title;
     sub_t subs[4];
 } s_sections[] = {
-    {"Machine", {SUB_IO, SUB_LOADCELL, SUB_LIST}},
-    {"Production", {SUB_RESULT, SUB_LIST}},
+    {"Machine", {SUB_PRESS, SUB_IO, SUB_LOADCELL, SUB_RESULT}}, /* four to a column, as System: no scrolling */
     {"System", {SUB_ETHERCAT, SUB_SERVO, SUB_SYSTEM, SUB_INFO}},
 };
 #define N_SECTIONS ((int)(sizeof(s_sections) / sizeof(s_sections[0])))
@@ -282,7 +284,7 @@ static void list_create(lv_obj_t *root)
     }
     for (int i = 0; i < N_SECTIONS; i++) {
         lv_obj_t *c = col[i == N_SECTIONS - 1]; /* System on the right, the rest on the left */
-        if (i == 1) {
+        if (i > 0 && i < N_SECTIONS - 1) { /* between two sections of the left column */
             lv_obj_t *gap = hmi_box(c, -1, 0);
             lv_obj_set_size(gap, 1, 8);
         }
@@ -622,6 +624,8 @@ static void show(sub_t sub)
         hmi_loadcell_create(s_root, crumb_create(s_root, sub));
     } else if (sub == SUB_RESULT) {
         hmi_result_create(s_root, crumb_create(s_root, sub));
+    } else if (sub == SUB_PRESS) {
+        hmi_press_create(s_root, crumb_create(s_root, sub));
     } else {
         list_create(s_root); /* SUB_IO is a page of its own (go_cb) */
     }

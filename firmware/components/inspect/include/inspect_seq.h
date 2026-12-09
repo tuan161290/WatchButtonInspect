@@ -31,7 +31,7 @@
  *
  * Judgement (press.mode, inspect_recipe.h; the customer's method, user 2026-12-08): both modes count
  * from the contact the step saw (the filtered force reaching contact_gf): the press is sent
- * INSPECT_SEARCH_MM + stroke_mm past Start and stopped stroke_mm past the contact, or INSPECT_SEARCH_MM
+ * search_mm (machine) + stroke_mm past Start and stopped stroke_mm past the contact, or search_mm
  * past Start if nothing was touched by then (NG, not touched; user 2026-12-08: it goes on until it
  * touches, until then it stopped stroke_mm past Start). Click follows the filtered force from the contact on: its top A,
  * then, once it fell click_drop_gf below A (the click), its bottom B; when it rises click_rise_gf above B

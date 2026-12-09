@@ -801,12 +801,19 @@ static void test_click_linear(void)
               fabs((g_impact_max - start) / UPM - (0.8 + 5.0 / 600 + 0.5)) < 0.004 && fabs(res[0].click_a_gf - 305) < 4,
           "touched 0.808 mm past Start, then on 0.5 mm past the contact (a plain spring, no click: NG)");
 
-    printf("Not touched within %.1f mm past Start\n", (double)INSPECT_SEARCH_MM);
-    g_btn[0].surface = start + (INSPECT_SEARCH_MM + 0.3) * UPM;
+    printf("Not touched within the machine's search, %.1f mm past Start (user, 2026-12-09)\n", (double)g_m.search_mm);
+    check(g_m.search_mm == 1.0f, "the search is 1 mm unless set");
+    g_btn[0].surface = start + 1.2 * UPM;
     check(cycle(0) && res[0].no_contact && res[0].verdict == INSPECT_V_NG &&
-              (g_impact_max - start) / UPM < INSPECT_SEARCH_MM + 0.005 &&
-              (g_impact_max - start) / UPM > INSPECT_SEARCH_MM - 0.005,
-          "not touched: NG, Impact stopped 2 mm past Start");
+              fabs((g_impact_max - start) / UPM - 1.0) < 0.005,
+          "the button 1.2 mm past Start: not touched, NG, Impact stopped 1 mm past Start");
+    g_m.search_mm = 1.5f;
+    check(cycle(0) && !res[0].no_contact && fabs(res[0].contact_mm - (1.2 + 5.0 / 600)) < 0.004,
+          "search set to 1.5 mm: the same button is touched 1.208 mm past Start");
+    g_btn[0].surface = start + 1.8 * UPM;
+    check(cycle(0) && res[0].no_contact && fabs((g_impact_max - start) / UPM - 1.5) < 0.005,
+          "1.8 mm past Start: not touched, Impact stopped 1.5 mm past Start");
+    g_m.search_mm = 1.0f;
     g_btn[0].surface = start;
 
     printf("Linear: 1 mm past the contact and back at the measuring speed, a plain spring\n");
@@ -822,7 +829,9 @@ static void test_click_linear(void)
     printf("Linear, the button 1.9 mm past Start: a longer press than the bins were made for\n");
     const float bin0 = c->bin_ms;
     g_btn[0].surface = start + 1.9 * UPM;
+    g_m.search_mm = 2.0f;
     const bool late = cycle(0);
+    g_m.search_mm = 1.0f;
     printf("    bin %.2f -> %.2f ms, End at %.0f ms, back at %.0f ms, end %.0f ms\n", (double)bin0, (double)c->bin_ms,
            (double)c->at_end_ms, (double)c->back_ms, (double)c->end_ms);
     check(late && !res[0].no_contact && fabs(res[0].contact_mm - (1.9 + 5.0 / 600)) < 0.004 &&

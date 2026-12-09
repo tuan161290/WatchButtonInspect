@@ -10,6 +10,7 @@
  */
 
 #include <inttypes.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "ecat_axis.h"
@@ -49,16 +50,24 @@ static const char *TAG = "inspect";
  * Machine 3 (2026-11-26): vacuum_ms added at the end; versions 1 and 2 load into the front.
  * Machine 4 (2026-12-05): vacuum_ms is clamp_ms, and fix_ms took the reserved place behind it.
  * Machine 5 (2026-12-06): use_clamp and 3 reserved bytes added at the end; versions 3 and 4 load into
- * the front and get the default (the clamp not used: the user's fixture holds the watch with fix only). */
+ * the front and get the default (the clamp not used: the user's fixture holds the watch with fix only).
+ * search_mm (2026-12-09, until then fixed 2 mm) is kept under a key of its own, KEY_SEARCH, so that the
+ * machine setup stays version 5 and earlier firmware, flashed back, still reads it (the axis roles, Ready,
+ * the speeds); without the key the search is the default, 1 mm (user). */
 #define MACHINE_VERSION  5
 #define RECIPE_VERSION   6
 #define KEY_MACHINE      "insp_m"
+#define KEY_SEARCH       "insp_search"
+#define SEARCH_VERSION   1
+#define MACHINE_V5_LEN   offsetof(inspect_machine_t, search_mm) /* the fields stored under KEY_MACHINE */
+_Static_assert(offsetof(inspect_machine_t, search_mm) == offsetof(inspect_machine_t, reserved) + 3,
+               "search_mm right behind the fields of machine version 5");
 
 typedef struct {
     uint16_t version;
     uint8_t slot;
     uint8_t reserved;
-    inspect_machine_t m;
+    uint8_t m[MACHINE_V5_LEN];
 } machine_blob_t;
 
 /* Machine versions 3 and 4: the same fields without the last 4 bytes (use_clamp, reserved). */
@@ -66,7 +75,7 @@ typedef struct {
     uint16_t version;
     uint8_t slot;
     uint8_t reserved;
-    uint8_t m[sizeof(inspect_machine_t) - 4];
+    uint8_t m[MACHINE_V5_LEN - 4];
 } machine_blob_v4_t;
 
 /* Machine versions 1 and 2: without the last 8 bytes (also clamp_ms, fix_ms). */
@@ -74,8 +83,14 @@ typedef struct {
     uint16_t version;
     uint8_t slot;
     uint8_t reserved;
-    uint8_t m[sizeof(inspect_machine_t) - 8];
+    uint8_t m[MACHINE_V5_LEN - 8];
 } machine_blob_v2_t;
+
+typedef struct {
+    uint16_t version;
+    uint16_t reserved;
+    float search_mm;
+} search_blob_t;
 
 typedef struct {
     uint16_t version;
@@ -788,8 +803,12 @@ static void recipe_load_locked(uint8_t slot)
 
 static esp_err_t machine_save_locked(void)
 {
-    machine_blob_t b = {.version = MACHINE_VERSION, .slot = s_slot, .m = s_machine};
-    return machine_store_save(KEY_MACHINE, &b, sizeof(b));
+    machine_blob_t b = {.version = MACHINE_VERSION, .slot = s_slot};
+    memcpy(b.m, &s_machine, sizeof(b.m));
+    const search_blob_t sb = {.version = SEARCH_VERSION, .search_mm = s_machine.search_mm};
+    const esp_err_t err = machine_store_save(KEY_MACHINE, &b, sizeof(b));
+    const esp_err_t err2 = machine_store_save(KEY_SEARCH, &sb, sizeof(sb));
+    return err != ESP_OK ? err : err2;
 }
 
 void inspect_recipe_get(inspect_recipe_t *out)
@@ -869,7 +888,8 @@ esp_err_t inspect_start(void)
     inspect_machine_defaults(&d);
     if (machine_store_load(KEY_MACHINE, &b, sizeof(b)) == ESP_OK && b.version == MACHINE_VERSION &&
         b.slot < INSPECT_RECIPE_SLOTS) {
-        s_machine = b.m;
+        s_machine = d;
+        memcpy(&s_machine, b.m, sizeof(b.m));
         s_slot = b.slot;
         inspect_machine_sanitize(&s_machine);
     } else if (machine_store_load(KEY_MACHINE, &o4, sizeof(o4)) == ESP_OK && (o4.version == 3 || o4.version == 4) &&
@@ -896,6 +916,11 @@ esp_err_t inspect_start(void)
     } else {
         inspect_machine_defaults(&s_machine);
         s_slot = 0;
+    }
+    search_blob_t sb;
+    if (machine_store_load(KEY_SEARCH, &sb, sizeof(sb)) == ESP_OK && sb.version == SEARCH_VERSION) {
+        s_machine.search_mm = sb.search_mm;
+        inspect_machine_sanitize(&s_machine);
     }
     recipe_load_locked(s_slot);
     inspect_seq_init(&s_seq, &port);

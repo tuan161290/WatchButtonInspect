@@ -1086,17 +1086,17 @@ static void press_cb(lv_event_t *e)
     char note_t[448];
     if (mode == INSPECT_MODE_CLICK) {
         snprintf(note_t, sizeof(note_t),
-                 "From %.2f mm before Start slowly until the contact force (up to %.1f mm past Start, else NG), on "
+                 "From %.2f mm before Start slowly until the contact force (up to %.2f mm past Start, else NG), on "
                  "through the click: the top A, then the bottom B once the force falls by Click drop. It stops when "
                  "the force rises Rise after B over B and backs off fast. OK while (A - B) / A is below Click OK "
                  "below; no click within Max travel, or the limit force first: NG.",
-                 (double)m.approach_mm, (double)INSPECT_SEARCH_MM);
+                 (double)m.approach_mm, (double)m.search_mm);
     } else {
         snprintf(note_t, sizeof(note_t),
-                 "From %.2f mm before Start slowly until the contact force (up to %.1f mm past Start, else NG), on "
+                 "From %.2f mm before Start slowly until the contact force (up to %.2f mm past Start, else NG), on "
                  "Travel past contact, the dwell, then back at the press speed. Measured, not judged: the customer "
                  "judges the curve.",
-                 (double)m.approach_mm, (double)INSPECT_SEARCH_MM);
+                 (double)m.approach_mm, (double)m.search_mm);
     }
     lv_obj_t *note = hmi_label(card, note_t, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(note, LV_PCT(100));

@@ -15,7 +15,8 @@
  *     back to the standby at the measuring speed. Measured only: the customer judges the curve.
  * Both count from the contact of each watch, not from Start: the buttons of two watches stick out by up
  * to 0.37 mm more or less (2026-12-07). The press goes on from Start until the button is touched (user,
- * 2026-12-08: "go until it touches"), at most INSPECT_SEARCH_MM past Start; not touched by then: NG.
+ * 2026-12-08: "go until it touches"), at most the machine's search_mm past Start (1 mm, set in Settings >
+ * Impact press, user 2026-12-09); not touched by then: NG.
  * (Until 2026-12-08 the force was judged at zones along the way in and back, each against a range of
  * its own, with a stop force and "from the contact" as options; the user dropped them for the
  * customer's method.)
@@ -65,16 +66,13 @@ typedef enum {
 #define INSPECT_CLICK_DROP_GF    10.0f   /*!< First guess until the logs of the customer's watches */
 #define INSPECT_CLICK_RISE_GF    20.0f   /*!< Same */
 #define INSPECT_LINEAR_STROKE_MM 1.0f
-/** The contact is looked for up to this far past Start (from the standby approach_mm before it); not
- * touched by then: NG, not touched. The probe stops at the limit force on anything harder. */
-#define INSPECT_SEARCH_MM 2.0f
 
 /** How one button is pressed (from standby to End and back) and judged. */
 typedef struct {
     float press_mm_s;    /*!< Measuring speed, pressing (and releasing, Linear) */
     float contact_gf;    /*!< Force that counts as touching: the measured contact (travel 0) is there */
     float limit_gf;      /*!< Reaching this force ends the press: NG */
-    float stroke_mm;     /*!< Farthest past the contact (End); the contact is looked for up to INSPECT_SEARCH_MM past Start */
+    float stroke_mm;     /*!< Farthest past the contact (End); the contact is looked for up to search_mm past Start */
     uint16_t dwell_ms;   /*!< Linear: hold at End (Click backs off at once) */
     uint8_t repeat;      /*!< Presses per cycle, 1..INSPECT_REPEAT_MAX */
     uint8_t mode;        /*!< inspect_mode_t */
@@ -125,10 +123,16 @@ typedef struct {
     uint8_t use_clamp;     /*!< 1: the clamp solenoid holds the watch too; 0 (default, user 2026-12-06):
                                 only the fix solenoid does, the clamp output stays off (version 5) */
     uint8_t reserved[3];
+    float search_mm;       /*!< The contact is looked for up to this far past Start (from the standby approach_mm
+                                before it); not touched by then: NG, not touched. The probe stops at the limit
+                                force on anything harder (user 2026-12-09: 1 mm, was fixed 2 mm; stored under
+                                a key of its own, inspect.c) */
 } inspect_machine_t;
 
 #define INSPECT_SETTLE_MS_MAX   5000
 #define INSPECT_APPROACH_MM_MAX 5.0f
+#define INSPECT_SEARCH_MM_MAX   5.0f
+#define INSPECT_SEARCH_MM_DEF   1.0f
 
 /** A Click press with the customer's values. */
 void inspect_press_defaults(inspect_press_t *p);

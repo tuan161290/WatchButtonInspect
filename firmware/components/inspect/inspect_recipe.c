@@ -72,6 +72,7 @@ void inspect_machine_defaults(inspect_machine_t *m)
     m->tare_ms = 100;
     m->collision_gf = 100.0f;
     m->approach_mm = 0.5f;
+    m->search_mm = INSPECT_SEARCH_MM_DEF;
     m->clamp_ms = 300;
     m->fix_ms = 300;
     m->use_clamp = 0; /* only the fix solenoid (user, 2026-12-06) */
@@ -190,6 +191,7 @@ void inspect_machine_sanitize(inspect_machine_t *m)
     }
     m->collision_gf = clampf(m->collision_gf, 1.0f, INSPECT_FORCE_GF_MAX);
     m->approach_mm = clampf(m->approach_mm, 0.0f, INSPECT_APPROACH_MM_MAX);
+    m->search_mm = clampf(m->search_mm, 0.0f, INSPECT_SEARCH_MM_MAX);
     if (m->clamp_ms > INSPECT_SETTLE_MS_MAX) {
         m->clamp_ms = INSPECT_SETTLE_MS_MAX;
     }

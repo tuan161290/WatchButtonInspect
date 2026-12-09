@@ -385,6 +385,7 @@ typedef enum {
     HMI_SET_IO, /* IO monitor (hmi_page_io.c), off the rail on the 4" layout */
     HMI_SET_LOADCELL, /* Load cell: live reading and calibration (hmi_page_loadcell.c) */
     HMI_SET_RESULT, /* Results: USB flash disk, QR scanner, clock, counter (hmi_page_result.c) */
+    HMI_SET_PRESS,  /* Impact press: standby and contact search of every point (hmi_page_press.c) */
     HMI_SET_COUNT,
 } hmi_settings_sub_t;
 
@@ -404,6 +405,8 @@ void hmi_servo_create(lv_obj_t *root, lv_obj_t *head);
 void hmi_loadcell_create(lv_obj_t *root, lv_obj_t *head);
 /** Settings > Results and USB (hmi_page_result.c). */
 void hmi_result_create(lv_obj_t *root, lv_obj_t *head);
+/** Settings > Impact press: standby and contact search (hmi_page_press.c). */
+void hmi_press_create(lv_obj_t *root, lv_obj_t *head);
 
 /** Settings > About: memory, firmware, chip, uptime (hmi_page_info.c). */
 void hmi_info_create(lv_obj_t *root, lv_obj_t *head);

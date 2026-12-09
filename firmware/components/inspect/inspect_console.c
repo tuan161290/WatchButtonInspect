@@ -52,7 +52,7 @@ static void usage(void)
            "insp machine ready                teach Ready (HMI Teaching): Impact safe and X-A load position at once\n"
            "insp machine safe | load          teach only Impact safe / only the X-A load position\n"
            "insp machine dir <+|->            sign of the Impact position towards the button\n"
-           "insp machine <rapid_x|rapid_a|rapid_i (%%)|settle|tare (ms)|collision (gf)|approach (mm)|clamp|fix (ms)> <value>\n"
+           "insp machine <rapid_x|rapid_a|rapid_i (%%)|settle|tare (ms)|collision (gf)|approach|search (mm)|clamp|fix (ms)> <value>\n"
            "insp machine clamp <on|off>       the clamp solenoid holds the watch too / only fix does (default)\n"
            "insp recipe [1..%d]               show or select the recipe slot\n"
            "insp recipe name <text>\n",
@@ -369,8 +369,9 @@ static void print_machine(void)
     printf(" (safe) | towards the button: %s", s_m.impact_dir > 0 ? "+" : "-");
     printf("\nSpeed between points: X %u %%, A %u %%, Impact %u %% of Max speed (Settings > Servo)\n",
            s_m.rapid_pct[INSPECT_AX_X], s_m.rapid_pct[INSPECT_AX_A], s_m.rapid_pct[INSPECT_AX_IMPACT]);
-    printf("Settle %u ms, tare %u ms, collision %.0f gf, standby %.3f mm before Start\n", s_m.settle_ms, s_m.tare_ms,
-           (double)s_m.collision_gf, (double)s_m.approach_mm);
+    printf("Settle %u ms, tare %u ms, collision %.0f gf, standby %.3f mm before Start, contact searched up to "
+           "%.3f mm past Start\n",
+           s_m.settle_ms, s_m.tare_ms, (double)s_m.collision_gf, (double)s_m.approach_mm, (double)s_m.search_mm);
     if (s_m.use_clamp) {
         printf("Fixture: clamp %u ms, then fix %u ms\n", s_m.clamp_ms, s_m.fix_ms);
     } else {
@@ -441,6 +442,8 @@ static int cmd_machine(int argc, char **argv)
             s_m.collision_gf = (float)v;
         } else if (strcmp(op, "approach") == 0) {
             s_m.approach_mm = (float)v;
+        } else if (strcmp(op, "search") == 0) {
+            s_m.search_mm = (float)v;
         } else if (strcmp(op, "clamp") == 0) {
             s_m.clamp_ms = v > INSPECT_SETTLE_MS_MAX ? INSPECT_SETTLE_MS_MAX : (uint16_t)v;
         } else if (strcmp(op, "fix") == 0) {

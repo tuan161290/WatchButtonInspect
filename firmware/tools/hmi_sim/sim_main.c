@@ -120,6 +120,7 @@ static bool scene(const char *name)
                                             {"jog_all_reset", "jog", "All reset", NULL},
                                             {"jog_all_org", "jog", "All ORG", NULL},
                                             {"loadcell_weight", "loadcell", "Weight", NULL},
+                                            {"press_edit", "press", "1.00 mm", NULL},
                                             {"alarms_history", "alarms", "History", NULL},
                                             {"servo_edit", "servo", "Max speed", NULL}};
     for (size_t i = 0; i < sizeof(scenes) / sizeof(scenes[0]); i++) {
@@ -207,7 +208,7 @@ int main(int argc, char **argv)
 {
     static const char *const all[] = {"main",     "results",  "jog",      "teach",
                                       "io",       "alarms",   "settings", "servo",   "ethercat",
-                                      "system",   "info",     "loadcell", "keyboard",
+                                      "system",   "info",     "loadcell", "press",    "keyboard",
     };
     if (argc < 2) {
         fprintf(stderr, "use: hmi_sim <out dir> [page ...]\n");

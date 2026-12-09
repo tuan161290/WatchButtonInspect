@@ -104,11 +104,11 @@ static int32_t standby_pos(const inspect_seq_t *s, const inspect_point_t *p)
     return ((int64_t)sb - s->m.safe_impact) * s->m.impact_dir < 0 ? s->m.safe_impact : sb;
 }
 
-/* Where the press move is sent: far enough for a contact INSPECT_SEARCH_MM past Start and stroke_mm past
- * it; it is stopped stroke_mm past the contact, or INSPECT_SEARCH_MM past Start untouched (press_short). */
+/* Where the press move is sent: far enough for a contact search_mm (machine) past Start and stroke_mm past
+ * it; it is stopped stroke_mm past the contact, or search_mm past Start untouched (press_short). */
 static int32_t end_pos(const inspect_seq_t *s, const inspect_point_t *p)
 {
-    return forward(s, p->pos[AX_I], mm_to_units(s, INSPECT_SEARCH_MM + p->press.stroke_mm));
+    return forward(s, p->pos[AX_I], mm_to_units(s, s->m.search_mm + p->press.stroke_mm));
 }
 
 /* Where the press is expected to end, for the size of the curve's bins, with a contact near Start: Click
@@ -1082,7 +1082,7 @@ static void st_tare(inspect_seq_t *s, const inspect_in_t *in)
 }
 
 /* The press ends before the target of its move: Click past the click; also stroke_mm past the contact,
- * or INSPECT_SEARCH_MM past Start with nothing touched. */
+ * or search_mm past Start with nothing touched. */
 static bool press_short(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p)
 {
     const inspect_press_t *q = &p->press;
@@ -1090,7 +1090,7 @@ static bool press_short(inspect_seq_t *s, const inspect_in_t *in, const inspect_
         return true;
     }
     const int32_t lim = s->contact ? forward(s, s->contact_pos, mm_to_units(s, q->stroke_mm))
-                                   : forward(s, p->pos[AX_I], mm_to_units(s, INSPECT_SEARCH_MM));
+                                   : forward(s, p->pos[AX_I], mm_to_units(s, s->m.search_mm));
     return !deeper(s, lim, in->ax[AX_I].pos);
 }
 

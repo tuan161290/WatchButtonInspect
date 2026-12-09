@@ -285,9 +285,11 @@ static void run_begin(const inspect_seq_t *s, const inspect_in_t *in, const ecat
     } else {
         snprintf(fixture, sizeof(fixture), "fix only, %u ms", s->m.fix_ms);
     }
-    lprintf("  Machine: settle %u ms, tare %u ms, standby %.3f mm before Start, collision %.0f gf, %s; speed X %u%%, "
-            "A %u%%, Impact %u%%; Impact %+d towards the button, safe %.4f",
-            s->m.settle_ms, s->m.tare_ms, (double)s->m.approach_mm, (double)s->m.collision_gf, fixture,
+    lprintf("  Machine: settle %u ms, tare %u ms, standby %.3f mm before Start, contact searched up to %.3f mm past "
+            "Start, collision %.0f gf, %s; speed X %u%%, A %u%%, Impact %u%%; Impact %+d towards the button, "
+            "safe %.4f",
+            s->m.settle_ms, s->m.tare_ms, (double)s->m.approach_mm, (double)s->m.search_mm, (double)s->m.collision_gf,
+            fixture,
             s->m.rapid_pct[AX_X], s->m.rapid_pct[AX_A], s->m.rapid_pct[AX_I], s->m.impact_dir,
             P(AX_I, s->m.safe_impact));
     if (in->force_ok) {
