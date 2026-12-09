@@ -28,7 +28,7 @@
  *
  * Click and Linear (user, 2026-12-08, the customer's method; inspect_recipe.h; until then the force
  * was judged in zones): a Click point shows a dot at A (the top) and B (the bottom of the click) with
- * their force, and under the chart (A - B) / A, green below the point's limit, red otherwise; a long
+ * their force, and under the chart the Click Rate (A - B) / A, green below the limit, red otherwise; a long
  * press opens the details: the curve large with A and B, and Max A, Min B and the percent. A Linear
  * point is measured, not judged: "Measured" and its peak; its details give the peak, the travel past
  * the contact and the contact.
@@ -121,7 +121,7 @@ static EXT_RAM_BSS_ATTR struct {
 } s_m;
 
 /* Details of one point (long press on its chart): the curve large, and three values under it (Click:
- * Max A, Min B, (A - B) / A; Linear: peak, travel, contact). */
+ * Max A, Min B, Click Rate = (A - B) / A; Linear: peak, travel, contact). */
 #define DT_CELLS 3
 
 static EXT_RAM_BSS_ATTR struct {
@@ -1158,7 +1158,7 @@ static void details_cell(int i, const char *head, const char *val, const char *u
     lv_obj_set_style_bg_color(s_dt.cell[i], HMI_C(bg), 0);
 }
 
-/* Click: Max A, Min B and (A - B) / A against the limit (user, 2026-12-08). Linear: the peak, the travel
+/* Click: Max A, Min B and the Click Rate, (A - B) / A, against the limit (user, 2026-12-08). Linear: the peak, the travel
  * past the contact and the contact, not judged (the customer judges). */
 static void details_modes(int p, const inspect_press_t *q, const inspect_result_t *r, bool judged)
 {
@@ -1178,7 +1178,7 @@ static void details_modes(int p, const inspect_press_t *q, const inspect_result_
         details_cell(1, "Min B", ck ? v : NONE, ck ? u : touched ? "No click" : "gf", ck ? HMI_TEXT : HMI_TEXT_2, HMI_BG);
         snprintf(v, sizeof(v), "%.1f %%", (double)r->click_pct);
         snprintf(u, sizeof(u), "OK below %.0f %%", (double)q->click_max_pct);
-        details_cell(2, "(A \xE2\x88\x92 B) / A", ck ? v : NONE, u, !judged ? HMI_TEXT_2 : ok ? HMI_SUCCESS : HMI_CRITICAL,
+        details_cell(2, "Click Rate", ck ? v : NONE, u, !judged ? HMI_TEXT_2 : ok ? HMI_SUCCESS : HMI_CRITICAL,
                      !judged ? HMI_BG : ok ? HMI_SUCCESS_BG : HMI_CRITICAL_BG);
         n = (size_t)snprintf(t, sizeof(t), "Click: at most %.3f mm past the contact, then back fast",
                              (double)q->stroke_mm);

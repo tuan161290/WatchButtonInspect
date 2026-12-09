@@ -935,7 +935,7 @@ function sideUpdate(c, p) {
     const ok = done && p.ck && p.verdict === V.OK;
     rows.push(["Max A", val(p.ca, "gf"), ""]);
     rows.push(["Min B", p.ck ? val(p.cb, "gf") : "&#8212;", ""]);
-    rows.push(["(A &#8722; B) / A", !done ? "&#8212;" : p.ck ? val(p.cpct, "%") : p.nc ? "Not touched" : "No click",
+    rows.push(["Click Rate", !done ? "&#8212;" : p.ck ? val(p.cpct, "%") : p.nc ? "Not touched" : "No click",
                done ? (ok ? "good" : "bad") : ""]);
     note = `OK below ${fmtNum(p.cmax)} %`;
   } else {
