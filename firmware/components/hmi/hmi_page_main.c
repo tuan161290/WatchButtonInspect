@@ -15,8 +15,12 @@
  *     2026-12-06: counts while a cycle runs, then stays at the last cycle over all points that ended,
  *     inspect_status_t.tact_ms) or the step; the third what the last button did, the scanned QR
  *     code or the missing USB disk. On the right the live force;
- *   - three point cards with their chart, force (gf) against time (user, 2026-12-07; until then
- *     against the Impact position) from shortly before the force reaches the point's Contact force to
+ *   - three point cards with their chart, force (gf) in the order it was measured (user, 2026-12-07;
+ *     until then against the Impact position, which folded the release back over the press), its
+ *     horizontal axis read in mm (user, 2026-12-09, as "mm" on the chart web page): labels where Impact
+ *     passes each step of the position scale, from the contact, deeper on the way in, back on the way
+ *     out, the turn with its value; the line runs on and does not turn back with Impact. It goes
+ *     from shortly before the force reaches the point's Contact force to
  *     shortly after it falls below it again (view_of), drawn while the cycle presses (inspect_curve():
  *     pressing and standing at End in the accent colour, releasing in grey), each with its point and
  *     OK, NG or Now; the card of an NG point has a red stroke, the point being pressed an accent one;
@@ -71,14 +75,15 @@
 #define BAR_ICON    48
 #define MESSAGE_MS  6000 /* then the line shows the QR code or the missing disk again */
 #define NONE        "\xE2\x80\x94"
-#define CHART_PAD_B 15 /* under the plot: the time labels */
+#define CHART_PAD_B 15 /* under the plot: the position labels */
+#define N_TICKS     14 /* position labels under a chart, at most */
 #define SMALL_BTN_H 30 /* Test, Set Start on a card */
 
 typedef struct {
     lv_obj_t *card, *num; /* small charts only: the card (its stroke) and "P1" */
     int8_t look;          /* card_look() drawn: 0 plain, 1 pressed now, 2 NG; -1 none yet */
     lv_obj_t *name, *tag, *chart, *empty, *ymax;
-    lv_obj_t *x0, *x1, *x2;            /* under the plot: the time at the left, the middle, the right */
+    lv_obj_t *tick[N_TICKS], *grid[N_TICKS]; /* position labels under the plot, their vertical lines */
     lv_obj_t *mark[2], *mark_label[2]; /* Click: a dot at A (the top) and B (the bottom of the click) */
     lv_obj_t *sum;                     /* small chart: the click ratio, the peak, or why NG */
     lv_obj_t *test_btn, *set_btn;      /* Test this point; Set Start to the contact of a test */
@@ -580,19 +585,25 @@ static lv_obj_t *corner_label(lv_obj_t *parent, lv_align_t align)
     return l;
 }
 
-/* The chart of a point, growing to fill its card: force against time from the start of the press,
- * through End to the end of the release (a hill); the scale in the corners: top-left the force range,
- * along the bottom the time. A Click point gets a dot at A and B. */
+/* The chart of a point, growing to fill its card: the force from the start of the press, through End
+ * to the end of the release (a hill), in the order it was measured; top-left the force range, along
+ * the bottom the Impact position, mm from the contact (ticks_draw). A Click point gets a dot at A and B. */
 static void chart_body(lv_obj_t *card, chart_t *c, bool big)
 {
     lv_obj_t *area = hmi_box(card, -1, 0);
     lv_obj_set_width(area, LV_PCT(100));
     lv_obj_set_flex_grow(area, 1);
     c->big = big;
+    for (int i = 0; i < N_TICKS; i++) { /* first: behind the curve */
+        c->grid[i] = hmi_box(area, -1, 0);
+        lv_obj_set_style_bg_color(c->grid[i], HMI_C(HMI_SUBTLE), 0);
+        lv_obj_set_style_bg_opa(c->grid[i], LV_OPA_COVER, 0);
+        lv_obj_set_hidden(c->grid[i], true);
+    }
     c->chart = lv_chart_create(area);
     lv_obj_set_size(c->chart, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_pad_all(c->chart, 0, 0);
-    lv_obj_set_style_pad_bottom(c->chart, CHART_PAD_B, 0); /* room for the time labels */
+    lv_obj_set_style_pad_bottom(c->chart, CHART_PAD_B, 0); /* room for the position labels */
     lv_obj_set_style_radius(c->chart, 0, 0);
     lv_obj_set_style_bg_opa(c->chart, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(c->chart, 0, 0);
@@ -604,7 +615,7 @@ static void chart_body(lv_obj_t *card, chart_t *c, bool big)
     lv_obj_set_clickable(c->chart, false);
     lv_chart_set_type(c->chart, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(c->chart, INSPECT_CURVE_BINS);
-    lv_chart_set_div_line_count(c->chart, 5, 0); /* force lines only: the labels give the time */
+    lv_chart_set_div_line_count(c->chart, 5, 0); /* force lines only: the position has its own (grid) */
     c->release = lv_chart_add_series(c->chart, HMI_C(HMI_RING), LV_CHART_AXIS_PRIMARY_Y);
     c->press = lv_chart_add_series(c->chart, HMI_C(HMI_ACCENT), LV_CHART_AXIS_PRIMARY_Y);
     lv_chart_set_all_values(c->chart, c->release, LV_CHART_POINT_NONE);
@@ -622,9 +633,10 @@ static void chart_body(lv_obj_t *card, chart_t *c, bool big)
         lv_obj_set_hidden(c->mark_label[i], true);
     }
     c->ymax = corner_label(area, LV_ALIGN_TOP_LEFT);
-    c->x0 = corner_label(area, LV_ALIGN_BOTTOM_LEFT);
-    c->x1 = corner_label(area, LV_ALIGN_BOTTOM_MID);
-    c->x2 = corner_label(area, LV_ALIGN_BOTTOM_RIGHT);
+    for (int i = 0; i < N_TICKS; i++) {
+        c->tick[i] = hmi_label(area, "", 13, HMI_REGULAR, HMI_TEXT_3);
+        lv_obj_set_hidden(c->tick[i], true);
+    }
     c->empty = hmi_label(area, "", big ? HMI_FS_TEXT : HMI_FS_TEXT - 1, HMI_REGULAR, HMI_TEXT_3);
     lv_obj_align(c->empty, LV_ALIGN_CENTER, 0, -CHART_PAD_B / 2);
     c->point = -2; /* set on the first update */
@@ -834,6 +846,7 @@ static int32_t plot_x(const plot_t *p, float ms)
 typedef struct {
     float from, to; /* ms from the start of the press */
     float zero;     /* time 0 of the axis labels */
+    int first;      /* bin of the contact, -1: none */
 } view_t;
 
 static bool view_of(const inspect_press_t *q, view_t *v)
@@ -855,6 +868,7 @@ static bool view_of(const inspect_press_t *q, view_t *v)
         }
     }
     const bool backing = !isnan(c->back_ms);
+    v->first = first;
     if (first < 0) { /* not reached yet; or never: the whole press */
         v->from = 0.0f;
         v->to = c->end_ms;
@@ -874,13 +888,6 @@ static bool view_of(const inspect_press_t *q, view_t *v)
     v->from = fmaxf(v->from, 0.0f);
     v->to = fminf(v->to, fmaxf(c->end_ms, v->from + 2.0f * bin));
     return true;
-}
-
-/* A time on the axis, s, with no "-0.00" */
-static void time_text(char *t, size_t n, float ms, bool unit)
-{
-    const float s = fabsf(ms) < 5.0f ? 0.0f : ms / 1000.0f;
-    snprintf(t, n, fabsf(s) < 9.995f ? (unit ? "%.2f s" : "%.2f") : (unit ? "%.1f s" : "%.1f"), (double)s);
 }
 
 static int32_t plot_y(const plot_t *p, float gf)
@@ -943,10 +950,153 @@ static void marks_draw(chart_t *c, const inspect_press_t *q, const inspect_resul
     }
 }
 
+static void ticks_hide(chart_t *c)
+{
+    for (int i = 0; i < N_TICKS; i++) {
+        lv_obj_set_hidden(c->tick[i], true);
+        lv_obj_set_hidden(c->grid[i], true);
+    }
+}
+
+/* A step of the position scale for about raw mm: 1, 2, 2.5 or 5 x 10^k */
+static float nice_step(float raw)
+{
+    const float k = powf(10.0f, floorf(log10f(raw)));
+    static const float m[] = {1.0f, 2.0f, 2.5f, 5.0f};
+    for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); i++) {
+        if (m[i] * k >= raw * 0.9999f) {
+            return m[i] * k;
+        }
+    }
+    return 10.0f * k;
+}
+
+/* Decimals a step needs: 0.25 -> 2 */
+static int step_decimals(float step)
+{
+    int d = 0;
+    for (float f = step; d < 3 && fabsf(f - roundf(f)) > 1e-3f * f; f *= 10.0f) {
+        d++;
+    }
+    return d;
+}
+
+typedef struct {
+    chart_t *c;
+    const plot_t *p;
+    int used;
+    int32_t taken[N_TICKS][2]; /* labels placed: left, right, px */
+    int n_taken;
+} ticks_t;
+
+/* A label under the plot at x (px), centred, with its vertical line; left out when it would run into
+ * one placed before */
+static bool tick_put(ticks_t *k, int32_t x, const char *text, uint32_t color)
+{
+    if (k->used >= N_TICKS || x < 0 || x > k->p->w) {
+        return false;
+    }
+    lv_obj_t *l = k->c->tick[k->used];
+    hmi_set_text(l, text);
+    lv_obj_update_layout(l);
+    const int32_t w = lv_obj_get_width(l), gap = 5;
+    int32_t a = x - w / 2;
+    a = a < 0 ? 0 : a + w > k->p->w ? k->p->w - w : a;
+    for (int i = 0; i < k->n_taken; i++) {
+        if (a + w + gap > k->taken[i][0] && a < k->taken[i][1] + gap) {
+            return false;
+        }
+    }
+    lv_obj_set_style_text_color(l, HMI_C(color), 0);
+    lv_obj_set_pos(l, a, k->p->h + CHART_PAD_B - lv_obj_get_height(l));
+    lv_obj_set_hidden(l, false);
+    lv_obj_t *g = k->c->grid[k->used];
+    lv_obj_set_pos(g, x, 0);
+    lv_obj_set_size(g, 1, k->p->h);
+    lv_obj_set_hidden(g, false);
+    k->taken[k->n_taken][0] = a;
+    k->taken[k->n_taken][1] = a + w;
+    k->n_taken++;
+    k->used++;
+    return true;
+}
+
+/* The horizontal axis read in mm (user, 2026-12-09; "mm" on the chart web page): the curve stays in the
+ * order it was measured, so it runs on and does not fold back with Impact; under it a label where Impact
+ * passes each step of the position scale, mm from the contact: deeper on the way in (in the colour of
+ * the press), back on the way out (the colour of the release); the turn, the deepest point, with its
+ * value and the unit first. Nothing below 0 (before the contact). The step follows the way in: the way
+ * back of a Click is fast and gets what room is left. Point j of the series is bin s0 + j (chart_draw). */
+static void ticks_draw(chart_t *c, const view_t *v, const plot_t *p, int s0, int n)
+{
+    const float *pos = s_curve.pos;
+    ticks_t k = {.c = c, .p = p};
+    /* the contact: the position of the nearest bin that has one */
+    float c0 = 0.0f;
+    bool c0_ok = v->first < 0;
+    for (int d = 0; d < 6 && !c0_ok; d++) {
+        const int b1 = v->first + d, b2 = v->first - d;
+        if (b1 < INSPECT_CURVE_BINS && !isnan(pos[b1])) {
+            c0 = pos[b1];
+            c0_ok = true;
+        } else if (b2 >= 0 && !isnan(pos[b2])) {
+            c0 = pos[b2];
+            c0_ok = true;
+        }
+    }
+    int deep = -1, in0 = -1; /* the deepest point; where the way in passes the contact */
+    for (int j = 0; j < n; j++) {
+        const float x = pos[s0 + j];
+        if (isnan(x)) {
+            continue;
+        }
+        deep = deep < 0 || x > pos[s0 + deep] ? j : deep;
+        in0 = in0 < 0 && x >= c0 ? j : in0;
+    }
+    const float px_per_j = (float)p->w / (float)(n - 1);
+    const float depth = deep >= 0 ? pos[s0 + deep] - c0 : 0.0f;
+    /* about one label per 50 px (70 on the details) of the way in */
+    const float in_px = deep >= 0 && in0 >= 0 ? (float)(deep - in0) * px_per_j : 0.0f;
+    const float slots = fmaxf(in_px / (c->big ? 70.0f : 50.0f), 2.0f);
+    const float step = nice_step(fmaxf(depth, 0.001f) / slots);
+    const int dec = step_decimals(step);
+    char t[20];
+    if (c0_ok && depth > 0.0f) {
+        snprintf(t, sizeof(t), "%.*f mm", dec > 3 ? dec : 3, (double)depth);
+        tick_put(&k, (int32_t)lroundf((float)deep * px_per_j), t, HMI_TEXT);
+    }
+    int pj = -1;
+    for (int j = 0; j < n && c0_ok; j++) {
+        if (isnan(pos[s0 + j])) {
+            continue;
+        }
+        if (pj >= 0) {
+            const float a = pos[s0 + pj] - c0, e = pos[s0 + j] - c0;
+            const bool in = a < e;
+            const int k0 = in ? (int)ceilf(a / step - 1e-4f) : (int)floorf(a / step + 1e-4f);
+            const int k1 = in ? (int)floorf(e / step + 1e-4f) : (int)ceilf(e / step - 1e-4f);
+            for (int m = k0; in ? m <= k1 : m >= k1; m += in ? 1 : -1) {
+                const float val = (float)m * step;
+                if (m < 0 || !(in ? a < val && e >= val : a > val && e <= val)) { /* passed, not only touched */
+                    continue;
+                }
+                const float fj = (float)pj + (val - a) / (e - a) * (float)(j - pj);
+                snprintf(t, sizeof(t), m == 0 ? "0" : "%.*f", dec, (double)val);
+                tick_put(&k, (int32_t)lroundf(fj * px_per_j), t, in ? HMI_ACCENT : HMI_TEXT_3);
+            }
+        }
+        pj = j;
+    }
+    for (int i = k.used; i < N_TICKS; i++) {
+        lv_obj_set_hidden(c->tick[i], true);
+        lv_obj_set_hidden(c->grid[i], true);
+    }
+}
+
 static void chart_draw(chart_t *c, const inspect_press_t *q, const inspect_result_t *r)
 {
     float top = 0.0f;
-    view_t v = {0.0f, 0.0f, 0.0f};
+    view_t v = {0.0f, 0.0f, 0.0f, -1};
     const bool any = view_of(q, &v);
     for (int b = 0; b < INSPECT_CURVE_BINS; b++) {
         if (!isnan(s_curve.press[b])) {
@@ -984,12 +1134,6 @@ static void chart_draw(chart_t *c, const inspect_press_t *q, const inspect_resul
         lv_chart_set_series_values(c->chart, k ? c->release : c->press, s_ys, (size_t)n);
     }
     char t[24];
-    time_text(t, sizeof(t), t0_ms - v.zero, false);
-    hmi_set_text(c->x0, any ? t : "");
-    time_text(t, sizeof(t), t0_ms + span_ms / 2.0f - v.zero, false);
-    hmi_set_text(c->x1, any ? t : "");
-    time_text(t, sizeof(t), t0_ms + span_ms - v.zero, true);
-    hmi_set_text(c->x2, any ? t : "");
     snprintf(t, sizeof(t), "%.0f gf", (double)ymax);
     hmi_set_text(c->ymax, t);
     const bool pressing = !any && bin > 0.0f && s_v.seq.busy && s_v.seq.point == c->point; /* not yet touched */
@@ -997,6 +1141,11 @@ static void chart_draw(chart_t *c, const inspect_press_t *q, const inspect_resul
     lv_obj_update_layout(c->chart);
     const plot_t p = {lv_obj_get_width(c->chart), lv_obj_get_height(c->chart) - CHART_PAD_B, t0_ms, span_ms, ymax};
     marks_draw(c, q, r, &p, any && span_ms > 0.0f && p.w > 0 && p.h > 0);
+    if (any && span_ms > 0.0f && p.w > 0 && p.h > 0) {
+        ticks_draw(c, &v, &p, s0, n);
+    } else {
+        ticks_hide(c);
+    }
 }
 
 /* Under a small chart: the click ratio (Click), the peak (Linear), or why NG */
@@ -1068,9 +1217,7 @@ static void chart_update(chart_t *c, int point)
         lv_chart_set_all_values(c->chart, c->press, LV_CHART_POINT_NONE);
         hmi_set_text(c->empty, "No point");
         hmi_set_text(c->ymax, "");
-        hmi_set_text(c->x0, "");
-        hmi_set_text(c->x1, "");
-        hmi_set_text(c->x2, "");
+        ticks_hide(c);
         if (c->sum) {
             hmi_set_text(c->sum, "");
         }

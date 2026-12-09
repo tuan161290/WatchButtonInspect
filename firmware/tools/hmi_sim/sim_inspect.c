@@ -173,10 +173,12 @@ bool inspect_curve(int point, inspect_curve_t *out)
         const double x = back ? end - (t - t_back) * vb : sb + t * v;
         out->press[b] = NAN;
         out->release[b] = NAN;
+        out->pos[b] = NAN;
         if (t > out->end_ms || (point == 1 && (back || x > 0.27)) || point >= 2) {
             continue;
         }
         const float f = tactile_gf(point == 1 ? x + 0.03 : x) * (point == 1 ? 0.95f : 1.0f);
+        out->pos[b] = (float)x;
         if (back) {
             out->release[b] = f > 25.0f ? f - 25.0f : 0.0f;
         } else {
