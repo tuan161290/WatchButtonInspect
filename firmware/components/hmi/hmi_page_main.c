@@ -809,16 +809,17 @@ static void build_bottom(lv_obj_t *row)
 
 /* ---- Update ---- */
 
-/* Top of the force scale: the first step at or above v. */
+static float nice_step(float raw);
+
+/* Top of the force scale: the first whole step of about a quarter of v at or above v, so the curve fills
+ * the chart (user, 2026-12-09: 487 gf on a 750 scale left a third of it empty; as on the chart web page) */
 static float nice_max(float v)
 {
-    static const float steps[] = {50, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000};
-    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
-        if (steps[i] >= v) {
-            return steps[i];
-        }
+    if (v <= 50.0f) {
+        return 50.0f; /* the noise of a free probe */
     }
-    return 10000.0f;
+    const float s = nice_step(v / 4.0f);
+    return ceilf(v / s - 1e-4f) * s;
 }
 
 /* Where a time (ms from the start of the press) and a force fall on the plot of a chart. The time
