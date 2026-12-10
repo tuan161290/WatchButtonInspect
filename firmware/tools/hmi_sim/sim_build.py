@@ -1,5 +1,5 @@
 """Build and run the HMI simulator of the watch button machine: this project's components/hmi (the
-800 x 480 copy) and LVGL 9.6, compiled for the PC with MSVC (cl) from Visual Studio, rendering pages
+1024 x 600 copy) and LVGL 9.6, compiled for the PC with MSVC (cl) from Visual Studio, rendering pages
 to PNG files (no board needed). Copied from EthercatHMI firmware/tools/hmi_sim (commit 85de0ae).
 
     python sim_build.py                       build only
@@ -10,7 +10,7 @@ Pages: main jog teach io alarms settings time servo ethercat system network info
 keyboard and keypad (drawn over the page opened before them).
 
 LVGL and the HMI get exactly the configuration of the firmware build: its sdkconfig.h is copied in
-from FW_BUILD (default <drive>:/esp/build/ehmi_watchbtn), and LVGL comes from firmware/managed_components.
+from FW_BUILD (default <drive>:/esp/build/ehmi_watchbtn_7in), and LVGL comes from firmware/managed_components.
 The machine and EtherCAT sources the simulator runs for real are this project's components/ecat
 and components/machine. Objects are
 cached in SIM_BUILD (default
@@ -30,10 +30,10 @@ FW = os.path.normpath(os.path.join(HERE, "..", ".."))
 LVGL = os.path.join(FW, "managed_components", "lvgl__lvgl")
 HMI = os.path.join(FW, "components", "hmi")
 DRIVE = "D:" if os.path.isdir("D:/esp") else "C:"
-FW_BUILD = os.environ.get("FW_BUILD", DRIVE + "/esp/build/ehmi_watchbtn")
+FW_BUILD = os.environ.get("FW_BUILD", DRIVE + "/esp/build/ehmi_watchbtn_7in")
 BUILD = os.environ.get("SIM_BUILD", DRIVE + "/esp/build/watchbtn_sim")
 EXE = os.path.join(BUILD, "hmi_sim.exe")
-W, H = 800, 480
+W, H = 1024, 600  # components/board/include/board_display.h (7" JC1060P470C)
 
 # Firmware HMI files that need the real board (display start, frame buffer, touch log, PSRAM heap):
 # sim_main.c and sim_fake.c stand in for what the pages use from them.

@@ -156,7 +156,7 @@ static void lost_alarm(bool active, const char *why)
         .title = "IO board not answering",
         .source = src,
         .cause = cause,
-        .remedy = "Check the IO board power and its TX, RX and GND wires to header P6 (pins 25 and 30, TX to RX). "
+        .remedy = "Check the IO board power and its TX, RX and GND wires to " BOARD_IOB_WIRING ". "
                   "Then Reset and ORG. Console: 'mio'.",
     };
     machine_alarm_update(&spec, active);

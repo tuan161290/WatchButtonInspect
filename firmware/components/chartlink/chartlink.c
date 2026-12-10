@@ -100,7 +100,7 @@ esp_err_t chartlink_start(void)
                                      UART_PIN_NO_CHANGE), TAG, "UART pins");
     ESP_RETURN_ON_FALSE(xTaskCreatePinnedToCore(chartlink_task, "chartlink", TASK_STACK, NULL, TASK_PRIO, NULL, 0) ==
                             pdPASS, ESP_ERR_NO_MEM, TAG, "task");
-    ESP_LOGI(TAG, "curves on UART%d TX GPIO%d (P6 pin %d), %d baud", BOARD_CHART_UART_PORT, BOARD_CHART_TX_GPIO,
-             BOARD_CHART_TX_PIN, CHARTLINK_BAUD);
+    ESP_LOGI(TAG, "curves on UART%d TX GPIO%d (" BOARD_CHART_WIRING "), %d baud", BOARD_CHART_UART_PORT,
+             BOARD_CHART_TX_GPIO, CHARTLINK_BAUD);
     return ESP_OK;
 }

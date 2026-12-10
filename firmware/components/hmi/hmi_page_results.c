@@ -24,23 +24,23 @@
 
 #define NONE    "\xE2\x80\x94"
 #define ROWS    8
-#define ROW_H   40
-#define HEAD_H  32
+#define ROW_H   HMI_PX(40)
+#define HEAD_H  HMI_PX(32)
 #define POLL_MS 500
 
 /* Columns of the list, px; the QR code takes the rest */
-#define COL_RES  70
-#define COL_TIME 88
-#define COL_NG   150
-#define COL_TACT 60
-#define COL_NO   70
-#define COL_GAP  12
+#define COL_RES  HMI_PX(70)
+#define COL_TIME HMI_PX(112) /* wide enough for "12-08 11:23" (88 cut it short on the 7") */
+#define COL_NG   HMI_PX(150)
+#define COL_TACT HMI_PX(60)
+#define COL_NO   HMI_PX(70)
+#define COL_GAP  HMI_PX(12)
 
 /* Columns of the dialog */
-#define DT_NAME  128
-#define DT_RES   104 /* "Measured" fits */
-#define DT_MODE  60
-#define DT_ROW_H 36
+#define DT_NAME  HMI_PX(128)
+#define DT_RES   HMI_PX(104) /* "Measured" fits */
+#define DT_MODE  HMI_PX(60)
+#define DT_ROW_H HMI_PX(36)
 
 enum { F_ALL, F_OK, F_NG, F_COUNT };
 
@@ -262,8 +262,8 @@ static void page_cb(lv_event_t *e)
 
 static lv_obj_t *pager_button(lv_obj_t *parent, hmi_icon_t icon, int dir)
 {
-    lv_obj_t *b = hmi_control(parent, 46, 40);
-    hmi_icon(b, icon, 16, HMI_TEXT);
+    lv_obj_t *b = hmi_control(parent, HMI_PX(46), HMI_PX(40));
+    hmi_icon(b, icon, HMI_PX(16), HMI_TEXT);
     lv_obj_add_event_cb(b, page_cb, LV_EVENT_CLICKED, (void *)(intptr_t)dir);
     return b;
 }
@@ -289,7 +289,7 @@ static lv_obj_t *list_row(lv_obj_t *card, int32_t h)
 {
     lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, COL_GAP);
     lv_obj_set_size(r, LV_PCT(100), h);
-    lv_obj_set_style_pad_hor(r, 16, 0);
+    lv_obj_set_style_pad_hor(r, HMI_PX(16), 0);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_set_style_border_width(r, 1, 0);
@@ -344,12 +344,12 @@ static void dt_cell(lv_obj_t *r, const char *text, bool bad, bool good)
     lv_obj_t *c = cell(r, 0, text, HMI_FS_TEXT, bad || good ? HMI_SEMIBOLD : HMI_REGULAR,
                        bad ? HMI_CRITICAL : good ? HMI_SUCCESS : none ? HMI_TEXT_3 : HMI_TEXT, false);
     lv_obj_set_style_text_align(c, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_height(c, 26);
-    lv_obj_set_style_pad_top(c, 3, 0);
+    lv_obj_set_height(c, HMI_PX(26));
+    lv_obj_set_style_pad_top(c, HMI_PX(3), 0);
     if (bad) {
         lv_obj_set_style_bg_color(c, HMI_C(HMI_CRITICAL_BG), 0);
         lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(c, 4, 0);
+        lv_obj_set_style_radius(c, HMI_PX(4), 0);
     }
 }
 
@@ -373,9 +373,9 @@ static void dt_fill(void)
     /* The table: a header, then a row per point with its method; Click gives A, B and (A - B) / A, both
      * the peak and the travel past the contact */
     lv_obj_clean(s_h.dt_table);
-    lv_obj_t *h = list_row(s_h.dt_table, 28);
-    lv_obj_set_style_pad_hor(h, 4, 0);
-    lv_obj_set_style_pad_column(h, 4, 0);
+    lv_obj_t *h = list_row(s_h.dt_table, HMI_PX(28));
+    lv_obj_set_style_pad_hor(h, HMI_PX(4), 0);
+    lv_obj_set_style_pad_column(h, HMI_PX(4), 0);
     lv_obj_set_style_border_color(h, HMI_C(HMI_STROKE), 0);
     cell(h, DT_NAME, "Point", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
     cell(h, DT_RES, "Result", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
@@ -389,8 +389,8 @@ static void dt_fill(void)
     for (int i = 0; i < s_rec.n; i++) {
         const result_pt_t *p = &s_rec.pt[i];
         lv_obj_t *r = list_row(s_h.dt_table, DT_ROW_H);
-        lv_obj_set_style_pad_hor(r, 4, 0);
-        lv_obj_set_style_pad_column(r, 4, 0);
+        lv_obj_set_style_pad_hor(r, HMI_PX(4), 0);
+        lv_obj_set_style_pad_column(r, HMI_PX(4), 0);
         snprintf(t, sizeof(t), "P%u %s", p->no, point_name(&s_rec, p->no));
         cell(r, DT_NAME, t, HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT, false);
         lv_obj_t *bc = hmi_box(r, LV_FLEX_FLOW_ROW, 0);
@@ -445,8 +445,8 @@ static void dt_step_cb(lv_event_t *e)
 
 static lv_obj_t *dt_button(lv_obj_t *row, const char *text, hmi_icon_t icon, int dir)
 {
-    lv_obj_t *b = hmi_control(row, 150, HMI_BTN_H);
-    hmi_icon(b, icon, 16, HMI_TEXT);
+    lv_obj_t *b = hmi_control(row, HMI_PX(150), HMI_BTN_H);
+    hmi_icon(b, icon, HMI_PX(16), HMI_TEXT);
     hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(b, dt_step_cb, LV_EVENT_CLICKED, (void *)(intptr_t)dir);
     return b;
@@ -460,14 +460,14 @@ static void dt_open(uint32_t seq)
     inspect_recipe_get(&s_rcp); /* names of the points */
     s_h.dt_seq = seq;
     lv_obj_t *top, *row;
-    s_h.ov = hmi_dialog(780, 466, &top, &row);
-    lv_obj_set_style_pad_row(top, 6, 0);
-    lv_obj_set_style_pad_hor(top, 20, 0);
-    lv_obj_set_style_pad_ver(top, 16, 0);
-    lv_obj_set_style_pad_hor(row, 20, 0);
-    lv_obj_set_style_pad_ver(row, 12, 0);
+    s_h.ov = hmi_dialog(BOARD_LCD_H_RES - HMI_PX(20), BOARD_LCD_V_RES - HMI_PX(14), &top, &row);
+    lv_obj_set_style_pad_row(top, HMI_PX(6), 0);
+    lv_obj_set_style_pad_hor(top, HMI_PX(20), 0);
+    lv_obj_set_style_pad_ver(top, HMI_PX(16), 0);
+    lv_obj_set_style_pad_hor(row, HMI_PX(20), 0);
+    lv_obj_set_style_pad_ver(row, HMI_PX(12), 0);
 
-    lv_obj_t *t = hmi_box(top, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_t *t = hmi_box(top, LV_FLEX_FLOW_ROW, HMI_PX(10));
     lv_obj_set_width(t, LV_PCT(100));
     lv_obj_set_flex_align(t, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     s_h.dt_title = hmi_label(t, "", HMI_FS_VALUE, HMI_SEMIBOLD, HMI_TEXT);
@@ -480,13 +480,13 @@ static void dt_open(uint32_t seq)
     s_h.dt_table = hmi_box(top, LV_FLEX_FLOW_COLUMN, 0);
     lv_obj_set_width(s_h.dt_table, LV_PCT(100));
     lv_obj_set_flex_grow(s_h.dt_table, 1);
-    lv_obj_set_style_pad_top(s_h.dt_table, 8, 0);
+    lv_obj_set_style_pad_top(s_h.dt_table, HMI_PX(8), 0);
     hmi_scroll_area(s_h.dt_table); /* up to 16 points */
 
     s_h.dt_newer = dt_button(row, "Newer", HMI_ICON_CHEVRON_LEFT, -1);
     s_h.dt_older = dt_button(row, "Older", HMI_ICON_CHEVRON_RIGHT, 1);
-    lv_obj_t *b = hmi_filled_button(row, HMI_BTN_H, HMI_ACCENT, 6);
-    lv_obj_set_width(b, 150);
+    lv_obj_t *b = hmi_filled_button(row, HMI_BTN_H, HMI_ACCENT, HMI_PX(6));
+    lv_obj_set_width(b, HMI_PX(150));
     hmi_label(b, "Close", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     lv_obj_add_event_cb(b, dt_close_cb, LV_EVENT_CLICKED, NULL);
     dt_fill();
@@ -519,19 +519,19 @@ static void deleted_cb(lv_event_t *e)
 void hmi_page_results_create(lv_obj_t *page)
 {
     memset(&s_h, 0, sizeof(s_h));
-    s_h.root = hmi_box(page, LV_FLEX_FLOW_COLUMN, 10);
+    s_h.root = hmi_box(page, LV_FLEX_FLOW_COLUMN, HMI_PX(10));
     lv_obj_set_size(s_h.root, LV_PCT(100), LV_PCT(100));
     lv_obj_add_event_cb(s_h.root, deleted_cb, LV_EVENT_DELETE, NULL);
 
     /* Toolbar: filter, range, page up / down */
-    lv_obj_t *bar = hmi_box(s_h.root, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_t *bar = hmi_box(s_h.root, LV_FLEX_FLOW_ROW, HMI_PX(8));
     lv_obj_set_width(bar, LV_PCT(100));
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     static const char *const names[F_COUNT] = {"All", "OK", "NG"};
     s_h.bar = hmi_selector_bar(bar, names, F_COUNT, F_ALL, filter_cb, NULL);
     hmi_spacer(bar);
     s_h.range = hmi_label(bar, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
-    lv_obj_set_style_pad_right(s_h.range, 4, 0);
+    lv_obj_set_style_pad_right(s_h.range, HMI_PX(4), 0);
     s_h.up = pager_button(bar, HMI_ICON_CHEVRON_UP, -1);
     s_h.down = pager_button(bar, HMI_ICON_CHEVRON_DOWN, 1);
 
@@ -566,12 +566,12 @@ void hmi_page_results_create(lv_obj_t *page)
     }
 
     /* Nothing to list: said in the middle of the card */
-    s_h.empty = hmi_box(s_h.card, LV_FLEX_FLOW_COLUMN, 6);
+    s_h.empty = hmi_box(s_h.card, LV_FLEX_FLOW_COLUMN, HMI_PX(6));
     lv_obj_set_ignore_layout(s_h.empty, true);
-    lv_obj_set_width(s_h.empty, 420);
+    lv_obj_set_width(s_h.empty, HMI_PX(420));
     lv_obj_align(s_h.empty, LV_ALIGN_CENTER, 0, HEAD_H / 2);
     lv_obj_set_flex_align(s_h.empty, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    hmi_icon(s_h.empty, HMI_ICON_HISTORY, 48, HMI_TEXT_3);
+    hmi_icon(s_h.empty, HMI_ICON_HISTORY, HMI_PX(48), HMI_TEXT_3);
     s_h.empty_title = hmi_label(s_h.empty, "", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT_2);
     char t[128];
     snprintf(t, sizeof(t), "The last %d watches are listed here until the power is switched off; the USB disk "

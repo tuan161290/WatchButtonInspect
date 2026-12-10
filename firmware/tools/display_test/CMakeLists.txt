@@ -1,5 +1,5 @@
-# Display bring-up test for the Waveshare ESP32-P4-Module-DEV-KIT with the 4-DSI-TOUCH-A (or 4.3"):
-# the project's board component (firmware/components/board) and LVGL only, no EtherCAT.
+# Display bring-up test for the Guition JC1060P470C (7" 1024 x 600, JD9165, GT911): the project's
+# board component (firmware/components/board) and LVGL only, no EtherCAT.
 # Same partition table as the machine firmware, so flashing one or the other keeps NVS and mstore.
 #
 # Build and flash from this folder:

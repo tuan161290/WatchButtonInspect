@@ -23,9 +23,9 @@
 #include "machine_store.h"
 
 #define POLL_MS  1000
-#define KEY_W    130
-#define BAR_H    6
-#define DEV_ROW_H 38
+#define KEY_W    HMI_PX(130)
+#define BAR_H    HMI_PX(6)
+#define DEV_ROW_H HMI_PX(38)
 
 /* Every internal RAM block of the P4 is DMA-capable, so a DMA row would repeat internal RAM. */
 typedef enum {
@@ -175,14 +175,14 @@ static void poll_cb(lv_timer_t *t)
 
 static void mem_card(lv_obj_t *body)
 {
-    lv_obj_t *card = hmi_card(body, 14, 16, 6);
+    lv_obj_t *card = hmi_card(body, HMI_PX(14), HMI_PX(16), HMI_PX(6));
     lv_obj_set_width(card, LV_PCT(100));
     hmi_card_title(card, "Memory");
     for (int m = 0; m < MEM_COUNT; m++) {
-        lv_obj_t *blk = hmi_box(card, LV_FLEX_FLOW_COLUMN, 6);
+        lv_obj_t *blk = hmi_box(card, LV_FLEX_FLOW_COLUMN, HMI_PX(6));
         lv_obj_set_width(blk, LV_PCT(100));
-        lv_obj_set_style_pad_top(blk, 8, 0);
-        lv_obj_t *head = hmi_box(blk, LV_FLEX_FLOW_ROW, 8);
+        lv_obj_set_style_pad_top(blk, HMI_PX(8), 0);
+        lv_obj_t *head = hmi_box(blk, LV_FLEX_FLOW_ROW, HMI_PX(8));
         lv_obj_set_width(head, LV_PCT(100));
         lv_obj_set_flex_align(head, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         hmi_label(head, s_mem[m].name, HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT);
@@ -213,18 +213,18 @@ static void mem_card(lv_obj_t *body)
 static void dev_card(lv_obj_t *body)
 {
     /* The rows on the left, the company logo on the right (user, 2026-12-08) */
-    lv_obj_t *card = hmi_card(body, 14, 16, 0);
+    lv_obj_t *card = hmi_card(body, HMI_PX(14), HMI_PX(16), 0);
     lv_obj_set_width(card, LV_PCT(100));
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(card, 24, 0);
+    lv_obj_set_style_pad_column(card, HMI_PX(24), 0);
     lv_obj_t *rows = hmi_box(card, LV_FLEX_FLOW_COLUMN, 0);
     lv_obj_set_width(rows, 0);
     lv_obj_set_flex_grow(rows, 1);
     lv_obj_t *title = hmi_card_title(rows, "Device");
-    lv_obj_set_style_pad_bottom(title, 6, 0);
+    lv_obj_set_style_pad_bottom(title, HMI_PX(6), 0);
     for (int i = 0; i < DEV_COUNT; i++) {
-        lv_obj_t *r = hmi_box(rows, LV_FLEX_FLOW_ROW, 10);
+        lv_obj_t *r = hmi_box(rows, LV_FLEX_FLOW_ROW, HMI_PX(10));
         lv_obj_set_size(r, LV_PCT(100), DEV_ROW_H);
         lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         hmi_divider_top(r);

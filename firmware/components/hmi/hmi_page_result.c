@@ -14,8 +14,8 @@
 
 #define POLL_MS 250
 #define NONE    "\xE2\x80\x94"
-#define BTN_W   96
-#define ROW_H   62
+#define BTN_W   HMI_PX(96)
+#define ROW_H   HMI_PX(62)
 
 static EXT_RAM_BSS_ATTR result_status_t s_st;
 static result_cfg_t s_cfg;
@@ -115,7 +115,7 @@ static void reset_cb(lv_event_t *e)
 
 static lv_obj_t *row(lv_obj_t *card, bool divider)
 {
-    lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_PX(10));
     lv_obj_set_size(r, LV_PCT(100), ROW_H);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     if (divider) {
@@ -143,7 +143,7 @@ static lv_obj_t *two_lines(lv_obj_t *r, const char *name, const char *sub, lv_ob
 
 static lv_obj_t *button(lv_obj_t *r, const char *text, lv_event_cb_t cb)
 {
-    lv_obj_t *b = hmi_control(r, BTN_W, HMI_HDR_BTN_H + 2);
+    lv_obj_t *b = hmi_control(r, BTN_W, HMI_HDR_BTN_H + HMI_PX(2));
     lv_obj_t *l = hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     return l;
@@ -160,7 +160,7 @@ static lv_obj_t *switch_row(lv_obj_t *card, const char *name, const char *sub, b
 
 static lv_obj_t *half(lv_obj_t *body)
 {
-    lv_obj_t *c = hmi_card(body, 4, 16, 0);
+    lv_obj_t *c = hmi_card(body, HMI_PX(4), HMI_PX(16), 0);
     lv_obj_set_size(c, 0, LV_PCT(100));
     lv_obj_set_flex_grow(c, 1);
     return c;
@@ -237,7 +237,7 @@ static void deleted_cb(lv_event_t *e)
 void hmi_result_create(lv_obj_t *root, lv_obj_t *head)
 {
     (void)head;
-    lv_obj_t *body = hmi_box(root, LV_FLEX_FLOW_ROW, 12);
+    lv_obj_t *body = hmi_box(root, LV_FLEX_FLOW_ROW, HMI_PX(12));
     lv_obj_set_width(body, LV_PCT(100));
     lv_obj_set_flex_grow(body, 1);
     lv_obj_add_event_cb(body, deleted_cb, LV_EVENT_DELETE, NULL);

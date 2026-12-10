@@ -1,52 +1,35 @@
-menu "Board: Waveshare ESP32-P4-Module-DEV-KIT + 4/4.3-DSI-TOUCH-A"
+menu "Board: Guition JC1060P470C (7 inch 1024 x 600)"
 
-    choice BOARD_LCD_GLASS
-        prompt "Display"
-        default BOARD_LCD_4_INCH_A
+    choice BOARD_LCD_PANEL
+        prompt "LCD panel variant"
+        default BOARD_LCD_PANEL_NEW
         help
-            Both are 480 x 800 with an ST7701S on 2 DSI lanes and the same timing, but each glass
-            has its own init table (Waveshare BSP esp32_p4_platform 2.0.1). The wrong table still
-            shows a picture, with a brightness that slowly swells and fades.
+            The board ships with one of two glass panels behind the same JD9165 driver IC. They
+            need different init tables and timing and cannot be detected at run time. A "V2"
+            label on the back means New. A wrong choice shows wrong colours or gamma, flickers,
+            or stays black.
 
-        config BOARD_LCD_4_INCH_A
-            bool "Waveshare 4-DSI-TOUCH-A"
-        config BOARD_LCD_4_3_INCH_A
-            bool "Waveshare 4.3-DSI-TOUCH-A"
+        config BOARD_LCD_PANEL_NEW
+            bool "New panel (V2 label; factory firmware V3.7)"
+        config BOARD_LCD_PANEL_OLD
+            bool "Old panel (HKC QD070AS01-1; factory firmware V2.x)"
     endchoice
-
-    choice BOARD_LCD_ROTATION
-        prompt "Display turned by"
-        default BOARD_LCD_ROTATION_90
-        help
-            The panel is portrait (480 x 800); the HMI is landscape (800 x 480). Pick the turn
-            that shows the picture upright as the display is mounted. 90 and 270 are landscape,
-            0 and 180 portrait (the HMI layout is made for landscape only).
-
-        config BOARD_LCD_ROTATION_90
-            bool "90 degrees (landscape)"
-        config BOARD_LCD_ROTATION_270
-            bool "270 degrees (landscape, the other way up)"
-    endchoice
-
-    config BOARD_LCD_ROTATION_DEG
-        int
-        default 270 if BOARD_LCD_ROTATION_270
-        default 90
 
     config BOARD_LCD_DOUBLE_FB
         bool "Two frame buffers, swapped at the frame boundary (no tearing)"
         default y
         help
             The HMI draws into the frame buffer that is not on screen and swaps them between two
-            scanned frames (components/hmi/hmi_flip.c). Costs a second 750 KB frame buffer in
+            scanned frames (components/hmi/hmi_flip.c). Costs a second 1.2 MB frame buffer in
             PSRAM. Off: one frame buffer, written while it is scanned, so moving pictures can show
             a tear line.
 
     config BOARD_LCD_DSI_LANE_MBPS
         int "MIPI-DSI lane bit rate (Mbps)"
-        range 400 1500
-        default 500
+        range 500 1500
+        default 750
         help
-            The Waveshare BSP uses 500 Mbps for this panel (include/bsp/display.h).
+            Every vendor source uses 750 Mbps except the xiaozhi "new" board (550). Its README
+            suggests trying 550, 750 or 900 if the screen stays dark.
 
 endmenu

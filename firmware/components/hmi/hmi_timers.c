@@ -19,8 +19,8 @@
 #include "inspect.h"
 
 #define TARE_MS_MIN 50 /* the load cell zeroes over 32 samples at 1000 per s */
-#define FIELD_H     40
-#define FIELD_W     150
+#define FIELD_H     HMI_PX(40)
+#define FIELD_W     HMI_PX(150)
 
 enum { TM_SETTLE, TM_TARE, TM_FIX, TM_CLAMP, TM_COUNT };
 
@@ -159,10 +159,10 @@ void hmi_timers_open(void)
         return;
     }
     lv_obj_t *card, *foot;
-    s_tm.ov = hmi_dialog(600, 0, &card, &foot);
+    s_tm.ov = hmi_dialog(HMI_PX(600), 0, &card, &foot);
     hmi_label(card, "Timers of the cycle", HMI_FS_VALUE, HMI_SEMIBOLD, HMI_TEXT);
     for (int k = 0; k < TM_COUNT; k++) {
-        lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, 12);
+        lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_PX(12));
         lv_obj_set_width(row, LV_PCT(100));
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_t *text = hmi_box(row, LV_FLEX_FLOW_COLUMN, 0);
@@ -179,7 +179,7 @@ void hmi_timers_open(void)
         /* The value box: tap to change it */
         lv_obj_t *box = hmi_control(row, FIELD_W, FIELD_H);
         lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_hor(box, 12, 0);
+        lv_obj_set_style_pad_hor(box, HMI_PX(12), 0);
         s_tm.val[k] = hmi_label(box, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
         hmi_field_style(box, s_tm.val[k], HMI_FIELD_EDIT);
         lv_obj_add_event_cb(box, cell_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
@@ -187,8 +187,8 @@ void hmi_timers_open(void)
     s_tm.sum = hmi_label(card, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(s_tm.sum, LV_PCT(100));
 
-    lv_obj_t *b = hmi_filled_button(foot, HMI_BTN_H, HMI_ACCENT, 6);
-    lv_obj_set_width(b, 150);
+    lv_obj_t *b = hmi_filled_button(foot, HMI_BTN_H, HMI_ACCENT, HMI_PX(6));
+    lv_obj_set_width(b, HMI_PX(150));
     hmi_label(b, "Close", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     lv_obj_add_event_cb(b, close_cb, LV_EVENT_CLICKED, NULL);
     show();

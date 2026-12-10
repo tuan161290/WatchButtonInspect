@@ -24,10 +24,10 @@
 #define GRAPH_MS    40  /* well inside the 256 samples the load cell keeps */
 #define G_POINTS    240
 #define AVG_SAMPLES 500
-#define LEFT_W      250
-#define ROW_H       34
-#define FIELD_W     160
-#define FIELD_H     40
+#define LEFT_W      HMI_PX(250)
+#define ROW_H       HMI_PX(34)
+#define FIELD_W     HMI_PX(160)
+#define FIELD_H     HMI_PX(40)
 
 enum { M_GRAPH, M_SHEET, M_WEIGHT };
 enum { OP_NONE, OP_ZERO, OP_CAL };
@@ -78,7 +78,7 @@ static void message(const char *text, bool error)
 
 static lv_obj_t *value_row(lv_obj_t *card, const char *name)
 {
-    lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_PX(8));
     lv_obj_set_size(r, LV_PCT(100), ROW_H);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     hmi_divider_top(r);
@@ -89,13 +89,13 @@ static lv_obj_t *value_row(lv_obj_t *card, const char *name)
 /* Name left, a value box to tap right (opens the keypad). */
 static lv_obj_t *field_row(lv_obj_t *parent, const char *name, lv_event_cb_t cb)
 {
-    lv_obj_t *r = hmi_box(parent, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_t *r = hmi_box(parent, LV_FLEX_FLOW_ROW, HMI_PX(8));
     lv_obj_set_width(r, LV_PCT(100));
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     hmi_label(r, name, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_t *box = hmi_control(r, FIELD_W, FIELD_H);
     lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_hor(box, 12, 0);
+    lv_obj_set_style_pad_hor(box, HMI_PX(12), 0);
     lv_obj_t *v = hmi_label(box, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     hmi_field_style(box, v, HMI_FIELD_EDIT);
     lv_obj_add_event_cb(box, cb, LV_EVENT_CLICKED, NULL);
@@ -106,7 +106,7 @@ static lv_obj_t *wide_button(lv_obj_t *parent, const char *text, bool filled, lv
 {
     lv_obj_t *b;
     if (filled) {
-        b = hmi_filled_button(parent, HMI_BTN_H, HMI_ACCENT, 6);
+        b = hmi_filled_button(parent, HMI_BTN_H, HMI_ACCENT, HMI_PX(6));
         hmi_label(b, text, HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     } else {
         b = hmi_control(parent, 0, HMI_BTN_H);
@@ -431,7 +431,7 @@ static lv_obj_t *corner_label(lv_obj_t *parent, lv_align_t align, int32_t y)
 static void legend(lv_obj_t *row, const char *text, uint32_t color)
 {
     lv_obj_t *k = hmi_box(row, -1, 0);
-    lv_obj_set_size(k, 14, 3);
+    lv_obj_set_size(k, HMI_PX(14), HMI_PX(3));
     lv_obj_set_style_bg_color(k, HMI_C(color), 0);
     lv_obj_set_style_bg_opa(k, LV_OPA_COVER, 0);
     hmi_label(row, text, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
@@ -442,10 +442,10 @@ static void build_graph(lv_obj_t *b)
     lv_obj_t *r = hmi_box(b, LV_FLEX_FLOW_ROW, HMI_GAP);
     lv_obj_set_width(r, LV_PCT(100));
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_t *seg = hmi_segmented(r, s_windows, 3, 0, 36, s_g.window, window_cb, NULL);
-    lv_obj_set_width(seg, 200);
+    lv_obj_t *seg = hmi_segmented(r, s_windows, 3, 0, HMI_PX(36), s_g.window, window_cb, NULL);
+    lv_obj_set_width(seg, HMI_PX(200));
     hmi_spacer(r);
-    lv_obj_t *p = hmi_control(r, 90, 36);
+    lv_obj_t *p = hmi_control(r, HMI_PX(90), HMI_PX(36));
     s_g.pause = hmi_label(p, s_g.paused ? "Run" : "Pause", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(p, pause_cb, LV_EVENT_CLICKED, NULL);
 
@@ -456,8 +456,8 @@ static void build_graph(lv_obj_t *b)
     lv_obj_t *c = s_g.chart;
     lv_obj_set_size(c, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_pad_all(c, 0, 0);
-    lv_obj_set_style_pad_top(c, 18, 0);    /* room for the legend */
-    lv_obj_set_style_pad_bottom(c, 18, 0); /* room for the time labels */
+    lv_obj_set_style_pad_top(c, HMI_PX(18), 0);    /* room for the legend */
+    lv_obj_set_style_pad_bottom(c, HMI_PX(18), 0); /* room for the time labels */
     lv_obj_set_style_radius(c, 0, 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(c, 0, 0);
@@ -474,11 +474,11 @@ static void build_graph(lv_obj_t *b)
     s_g.raw = lv_chart_add_series(c, HMI_C(HMI_RING), LV_CHART_AXIS_PRIMARY_Y);
     s_g.avg = lv_chart_add_series(c, HMI_C(HMI_ACCENT), LV_CHART_AXIS_PRIMARY_Y);
     s_g.ymax = corner_label(area, LV_ALIGN_TOP_LEFT, 0);
-    s_g.ymin = corner_label(area, LV_ALIGN_BOTTOM_LEFT, -18);
+    s_g.ymin = corner_label(area, LV_ALIGN_BOTTOM_LEFT, HMI_PX(-18));
     s_g.span = corner_label(area, LV_ALIGN_BOTTOM_LEFT, 0);
     lv_obj_t *now = corner_label(area, LV_ALIGN_BOTTOM_RIGHT, 0);
     hmi_set_text(now, "now");
-    lv_obj_t *lg = hmi_box(area, LV_FLEX_FLOW_ROW, 6);
+    lv_obj_t *lg = hmi_box(area, LV_FLEX_FLOW_ROW, HMI_PX(6));
     lv_obj_set_flex_align(lg, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     legend(lg, "Each sample", HMI_RING);
     legend(lg, "Live force", HMI_ACCENT);
@@ -487,7 +487,7 @@ static void build_graph(lv_obj_t *b)
     lv_obj_align(s_g.empty, LV_ALIGN_CENTER, 0, 0);
 
     s_g.filter = field_row(b, "Filter, samples", filter_cb);
-    lv_obj_set_height(lv_obj_get_parent(s_g.filter), 42);
+    lv_obj_set_height(lv_obj_get_parent(s_g.filter), HMI_PX(42));
     window_cb(s_g.window, NULL);
     show_filter();
     s_g.next = 0;
@@ -515,19 +515,19 @@ static void mode_cb(int index, void *user)
 
 static void build_left(lv_obj_t *row)
 {
-    lv_obj_t *c = hmi_card(row, 14, 16, 6);
+    lv_obj_t *c = hmi_card(row, HMI_PX(14), HMI_PX(16), HMI_PX(6));
     lv_obj_set_size(c, LEFT_W, LV_PCT(100));
-    lv_obj_t *t = hmi_box(c, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_t *t = hmi_box(c, LV_FLEX_FLOW_ROW, HMI_PX(8));
     lv_obj_set_width(t, LV_PCT(100));
     lv_obj_set_flex_align(t, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     hmi_card_title(t, "Live");
     s_lc.tag = hmi_tag(t, false);
-    lv_obj_t *f = hmi_box(c, LV_FLEX_FLOW_ROW, 6);
+    lv_obj_t *f = hmi_box(c, LV_FLEX_FLOW_ROW, HMI_PX(6));
     lv_obj_set_width(f, LV_PCT(100));
     lv_obj_set_flex_align(f, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
     s_lc.force = hmi_label(f, "", HMI_FS_HERO, HMI_SEMIBOLD, HMI_TEXT);
     lv_obj_t *u = hmi_label(f, "gf", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2);
-    lv_obj_set_style_pad_bottom(u, 7, 0);
+    lv_obj_set_style_pad_bottom(u, HMI_PX(7), 0);
     s_lc.raw = value_row(c, "Raw");
     s_lc.noise = value_row(c, "Noise");
     s_lc.rate = value_row(c, "Rate");
@@ -577,13 +577,13 @@ static void build_body(void)
 
 static void build_right(lv_obj_t *row)
 {
-    lv_obj_t *c = hmi_card(row, 14, 16, 8);
+    lv_obj_t *c = hmi_card(row, HMI_PX(14), HMI_PX(16), HMI_PX(8));
     lv_obj_set_width(c, 0);
     lv_obj_set_flex_grow(c, 1);
     lv_obj_set_height(c, LV_PCT(100));
     static const char *const modes[] = {"Graph", "Data sheet", "Weight"};
-    hmi_segmented(c, modes, 3, 0, 40, s_lc.mode, mode_cb, NULL);
-    s_lc.body = hmi_box(c, LV_FLEX_FLOW_COLUMN, 4);
+    hmi_segmented(c, modes, 3, 0, HMI_PX(40), s_lc.mode, mode_cb, NULL);
+    s_lc.body = hmi_box(c, LV_FLEX_FLOW_COLUMN, HMI_PX(4));
     lv_obj_set_width(s_lc.body, LV_PCT(100));
     lv_obj_set_flex_grow(s_lc.body, 1);
     s_lc.message = hmi_label(c, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
@@ -676,7 +676,7 @@ void hmi_loadcell_create(lv_obj_t *root, lv_obj_t *head)
     loadcell_sheet(&s_lc.cap_gf, &s_lc.mv_per_v);
     s_lc.stored_cap = s_lc.cap_gf;
     s_lc.stored_mv = s_lc.mv_per_v;
-    s_lc.root = hmi_box(root, LV_FLEX_FLOW_ROW, 12);
+    s_lc.root = hmi_box(root, LV_FLEX_FLOW_ROW, HMI_PX(12));
     lv_obj_set_width(s_lc.root, LV_PCT(100));
     lv_obj_set_flex_grow(s_lc.root, 1);
     lv_obj_add_event_cb(s_lc.root, deleted_cb, LV_EVENT_DELETE, NULL);

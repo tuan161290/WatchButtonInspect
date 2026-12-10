@@ -1,8 +1,8 @@
-# esp_lcd_st7701 2.0.3 (2026-10-10) is the first version with the IDF 6 DPI structs and the GCC 15
-# fix; the Waveshare BSP takes "*". The touch and PHY versions are those of the EthercatHMI board.
+# The display driver of the JC1060P470C as in the EthercatHMI project, which builds it on IDF 6.1
+# (pinned to the version the vendor LVGL demo resolved). Touch and PHY unchanged.
 dependencies:
   idf: ">=6.1,<7.0"
-  espressif/esp_lcd_st7701: "2.0.3"
+  espressif/esp_lcd_jd9165: "2.0.2"
   espressif/esp_lcd_touch_gt911: "1.2.1"
   espressif/esp_lcd_touch:
     version: "1.2.1"

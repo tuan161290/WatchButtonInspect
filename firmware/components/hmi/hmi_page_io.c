@@ -20,8 +20,8 @@
 #include "panel.h"
 
 #define POLL_MS   100
-#define ROW_H     50
-#define IN_ROW_H  44
+#define ROW_H     HMI_PX(50)
+#define IN_ROW_H  HMI_PX(44)
 #define FORCE_BG  0x9D5D00
 
 typedef struct {
@@ -57,14 +57,14 @@ static void row_tappable(io_row_t *r, bool on)
 /* An output: name over its channel. An input (six of them): one line. */
 static void io_row(lv_obj_t *card, io_row_t *r, const char *name, int ch, bool input)
 {
-    r->row = hmi_box(card, LV_FLEX_FLOW_ROW, 10);
+    r->row = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_PX(10));
     lv_obj_set_size(r->row, LV_PCT(100), input ? IN_ROW_H : ROW_H);
-    lv_obj_set_style_pad_hor(r->row, 8, 0);
-    lv_obj_set_style_radius(r->row, 6, 0);
+    lv_obj_set_style_pad_hor(r->row, HMI_PX(8), 0);
+    lv_obj_set_style_radius(r->row, HMI_PX(6), 0);
     lv_obj_set_flex_align(r->row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     hmi_divider_top(r->row);
     r->lamp = hmi_lamp(r->row);
-    lv_obj_t *col = hmi_box(r->row, input ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN, input ? 8 : 0);
+    lv_obj_t *col = hmi_box(r->row, input ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN, input ? HMI_PX(8) : 0);
     lv_obj_set_width(col, 0);
     lv_obj_set_flex_grow(col, 1);
     if (input) {
@@ -80,13 +80,13 @@ static void io_row(lv_obj_t *card, io_row_t *r, const char *name, int ch, bool i
 
 static lv_obj_t *io_card(lv_obj_t *body, const char *title, int grow)
 {
-    lv_obj_t *card = hmi_card(body, 10, 10, 0);
+    lv_obj_t *card = hmi_card(body, HMI_PX(10), HMI_PX(10), 0);
     lv_obj_set_width(card, 0);
     lv_obj_set_flex_grow(card, grow);
     lv_obj_set_height(card, LV_PCT(100));
     lv_obj_t *t = hmi_card_title(card, title);
-    lv_obj_set_style_pad_left(t, 8, 0);
-    lv_obj_set_style_pad_bottom(t, 6, 0);
+    lv_obj_set_style_pad_left(t, HMI_PX(8), 0);
+    lv_obj_set_style_pad_bottom(t, HMI_PX(6), 0);
     return card;
 }
 
@@ -251,21 +251,21 @@ void hmi_page_io_create(lv_obj_t *page)
     lv_obj_add_event_cb(s_io.root, deleted_cb, LV_EVENT_DELETE, NULL);
 
     lv_obj_t *row = hmi_page_header(s_io.root, "IO monitor", NULL, HMI_TEXT_2);
-    lv_obj_t *link = hmi_box(row, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_t *link = hmi_box(row, LV_FLEX_FLOW_ROW, HMI_PX(8));
     lv_obj_set_flex_align(link, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_hor(link, 12, 0);
+    lv_obj_set_style_pad_hor(link, HMI_PX(12), 0);
     lv_obj_set_flex_grow(link, 1); /* keeps Force at the right edge */
     s_io.link_lamp = hmi_lamp(link);
-    lv_obj_set_style_pad_top(link, 5, 0);
+    lv_obj_set_style_pad_top(link, HMI_PX(5), 0);
     s_io.link_text = hmi_label(link, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_t *force = hmi_control(row, LV_SIZE_CONTENT, HMI_HDR_BTN_H);
-    lv_obj_set_style_pad_hor(force, 12, 0);
-    lv_obj_set_style_pad_column(force, 10, 0);
+    lv_obj_set_style_pad_hor(force, HMI_PX(12), 0);
+    lv_obj_set_style_pad_column(force, HMI_PX(10), 0);
     hmi_label(force, "Force", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     s_io.force_sw = hmi_switch(force, false);
     lv_obj_add_event_cb(force, force_cb, LV_EVENT_CLICKED, NULL);
 
-    lv_obj_t *body = hmi_box(s_io.root, LV_FLEX_FLOW_ROW, 12);
+    lv_obj_t *body = hmi_box(s_io.root, LV_FLEX_FLOW_ROW, HMI_PX(12));
     lv_obj_set_width(body, LV_PCT(100));
     lv_obj_set_flex_grow(body, 1);
 

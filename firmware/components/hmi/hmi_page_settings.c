@@ -19,14 +19,14 @@
 #include "hmi_internal.h"
 #include "panel.h"
 
-#define ITEM_H        60 /* a SettingsCard */
-#define ITEM_GAP      4
-#define MACHINE_H     64 /* the card with the machine at the top */
-#define SLIDER_ROW_H  50
-#define LABEL_W       110
-#define VALUE_W       60
-#define FIELD_LABEL_W 150
-#define SWATCH_H      40
+#define ITEM_H        HMI_PX(60) /* a SettingsCard */
+#define ITEM_GAP      HMI_PX(4)
+#define MACHINE_H     HMI_PX(64) /* the card with the machine at the top */
+#define SLIDER_ROW_H  HMI_PX(50)
+#define LABEL_W       HMI_PX(110)
+#define VALUE_W       HMI_PX(60)
+#define FIELD_LABEL_W HMI_PX(150)
+#define SWATCH_H      HMI_PX(40)
 #define POLL_MS       500
 #define LIST_POLL_MS  1000
 
@@ -129,22 +129,22 @@ static void root_deleted_cb(lv_event_t *e)
 /** "Settings › Page" in the page title row; "Settings" goes back to the list. */
 static lv_obj_t *crumb_create(lv_obj_t *root, sub_t sub)
 {
-    lv_obj_t *row = hmi_box(root, LV_FLEX_FLOW_ROW, 6);
+    lv_obj_t *row = hmi_box(root, LV_FLEX_FLOW_ROW, HMI_PX(6));
     lv_obj_set_size(row, LV_PCT(100), HMI_HEADER_H);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     lv_obj_t *back = hmi_box(row, LV_FLEX_FLOW_ROW, 0);
     lv_obj_set_clickable(back, true);
     lv_obj_set_height(back, HMI_HEADER_H);
-    lv_obj_set_style_pad_right(back, 6, 0);
-    lv_obj_set_style_radius(back, 6, 0);
+    lv_obj_set_style_pad_right(back, HMI_PX(6), 0);
+    lv_obj_set_style_radius(back, HMI_PX(6), 0);
     lv_obj_set_style_bg_color(back, HMI_C(HMI_SUBTLE), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(back, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_flex_align(back, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_add_event_cb(back, go_cb, LV_EVENT_CLICKED, (void *)(intptr_t)SUB_LIST);
     hmi_label(back, "Settings", HMI_TITLE_PX, HMI_SEMIBOLD, HMI_TEXT_2);
 
-    hmi_icon(row, HMI_ICON_CHEVRON_RIGHT, 18, HMI_TEXT_2);
+    hmi_icon(row, HMI_ICON_CHEVRON_RIGHT, HMI_PX(18), HMI_TEXT_2);
     hmi_label(row, s_subs[sub].title, HMI_TITLE_PX, HMI_SEMIBOLD, HMI_TEXT);
     return row;
 }
@@ -156,19 +156,19 @@ static lv_obj_t *crumb_create(lv_obj_t *root, sub_t sub)
 /* SettingsCard: icon, name and what is in it, chevron */
 static void item_create(lv_obj_t *col, sub_t sub)
 {
-    lv_obj_t *t = hmi_box(col, LV_FLEX_FLOW_ROW, 14);
+    lv_obj_t *t = hmi_box(col, LV_FLEX_FLOW_ROW, HMI_PX(14));
     lv_obj_set_size(t, LV_PCT(100), ITEM_H);
     lv_obj_set_clickable(t, true);
     lv_obj_add_style(t, &hmi_st_card, 0);
-    lv_obj_set_style_radius(t, 6, 0);
+    lv_obj_set_style_radius(t, HMI_PX(6), 0);
     lv_obj_set_style_bg_color(t, HMI_C(HMI_LAYER), LV_STATE_PRESSED);
-    lv_obj_set_style_pad_left(t, 16, 0);
-    lv_obj_set_style_pad_right(t, 12, 0);
+    lv_obj_set_style_pad_left(t, HMI_PX(16), 0);
+    lv_obj_set_style_pad_right(t, HMI_PX(12), 0);
     lv_obj_set_flex_align(t, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_add_event_cb(t, go_cb, LV_EVENT_CLICKED, (void *)(intptr_t)sub);
 
-    hmi_icon(t, s_subs[sub].icon, 22, HMI_TEXT);
-    lv_obj_t *text = hmi_box(t, LV_FLEX_FLOW_COLUMN, 1);
+    hmi_icon(t, s_subs[sub].icon, HMI_PX(22), HMI_TEXT);
+    lv_obj_t *text = hmi_box(t, LV_FLEX_FLOW_COLUMN, HMI_PX(1));
     lv_obj_set_width(text, 0);
     lv_obj_set_flex_grow(text, 1);
     lv_obj_t *title = hmi_label(text, s_subs[sub].title, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
@@ -177,14 +177,14 @@ static void item_create(lv_obj_t *col, sub_t sub)
     lv_obj_set_width(cap, LV_PCT(100));
     lv_label_set_long_mode(cap, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(cap, lv_font_get_line_height(hmi_font(HMI_FS_CAPTION, HMI_REGULAR)));
-    hmi_icon(t, HMI_ICON_CHEVRON_RIGHT, 14, HMI_TEXT_2);
+    hmi_icon(t, HMI_ICON_CHEVRON_RIGHT, HMI_PX(14), HMI_TEXT_2);
 }
 
 static void section_create(lv_obj_t *col, int i)
 {
     lv_obj_t *h = hmi_label(col, s_sections[i].title, HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT);
-    lv_obj_set_style_pad_left(h, 2, 0);
-    lv_obj_set_style_pad_bottom(h, 4, 0);
+    lv_obj_set_style_pad_left(h, HMI_PX(2), 0);
+    lv_obj_set_style_pad_bottom(h, HMI_PX(4), 0);
     for (int k = 0; k < 4 && s_sections[i].subs[k] != SUB_LIST; k++) {
         item_create(col, s_sections[i].subs[k]);
     }
@@ -248,10 +248,10 @@ static void list_deleted_cb(lv_event_t *e)
 
 static void machine_card(lv_obj_t *root)
 {
-    lv_obj_t *c = hmi_card(root, 0, 16, 0);
+    lv_obj_t *c = hmi_card(root, 0, HMI_PX(16), 0);
     lv_obj_set_size(c, LV_PCT(100), MACHINE_H);
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(c, 14, 0);
+    lv_obj_set_style_pad_column(c, HMI_PX(14), 0);
     lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_add_event_cb(c, list_deleted_cb, LV_EVENT_DELETE, NULL);
     lv_image_set_src(lv_image_create(c), &hmi_logo_mark); /* the company logo */
@@ -273,7 +273,7 @@ static void list_create(lv_obj_t *root)
 {
     hmi_page_header(root, "Settings", NULL, HMI_TEXT_2);
     machine_card(root);
-    lv_obj_t *cols = hmi_box(root, LV_FLEX_FLOW_ROW, 12);
+    lv_obj_t *cols = hmi_box(root, LV_FLEX_FLOW_ROW, HMI_PX(12));
     lv_obj_set_width(cols, LV_PCT(100));
     lv_obj_set_flex_grow(cols, 1);
     lv_obj_t *col[2];
@@ -286,7 +286,7 @@ static void list_create(lv_obj_t *root)
         lv_obj_t *c = col[i == N_SECTIONS - 1]; /* System on the right, the rest on the left */
         if (i > 0 && i < N_SECTIONS - 1) { /* between two sections of the left column */
             lv_obj_t *gap = hmi_box(c, -1, 0);
-            lv_obj_set_size(gap, 1, 8);
+            lv_obj_set_size(gap, 1, HMI_PX(8));
         }
         section_create(c, i);
     }
@@ -423,25 +423,25 @@ static void timeout_cb(lv_event_t *e)
 /* Name and a combo (as Time zone on the Time page). @return the value label */
 static lv_obj_t *timeout_field(lv_obj_t *card, const char *name, bool off)
 {
-    lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, 12);
+    lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_PX(12));
     lv_obj_set_width(r, LV_PCT(100));
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_width(hmi_label(r, name, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT), FIELD_LABEL_W);
     lv_obj_t *b = hmi_control(r, 0, HMI_BTN_H);
     lv_obj_set_flex_grow(b, 1);
     lv_obj_set_flex_align(b, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_hor(b, 12, 0);
+    lv_obj_set_style_pad_hor(b, HMI_PX(12), 0);
     lv_obj_t *v = hmi_label(b, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
-    hmi_icon(b, HMI_ICON_CHEVRON_DOWN, 16, HMI_TEXT_2);
+    hmi_icon(b, HMI_ICON_CHEVRON_DOWN, HMI_PX(16), HMI_TEXT_2);
     lv_obj_add_event_cb(b, timeout_cb, LV_EVENT_CLICKED, off ? (void *)1 : NULL);
     return v;
 }
 
 static void screen_card(lv_obj_t *side)
 {
-    lv_obj_t *card = hmi_card(side, 14, 16, 10);
+    lv_obj_t *card = hmi_card(side, HMI_PX(14), HMI_PX(16), HMI_PX(10));
     lv_obj_set_width(card, LV_PCT(100));
-    lv_obj_t *head = hmi_box(card, LV_FLEX_FLOW_COLUMN, 2);
+    lv_obj_t *head = hmi_box(card, LV_FLEX_FLOW_COLUMN, HMI_PX(2));
     lv_obj_set_width(head, LV_PCT(100));
     hmi_label(head, "Screen", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
     lv_obj_t *note = hmi_label(head, "Counted from the last touch. A touch on a dimmed or dark screen only lights it.",
@@ -486,7 +486,7 @@ static void system_deleted_cb(lv_event_t *e)
 /* Fluent slider: 4 px rail, coloured fill, white 22 px thumb with a coloured centre. */
 static void slider_row(lv_obj_t *card, ch_t ch, const char *name, uint32_t color, int min)
 {
-    lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, 16);
+    lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_PX(16));
     lv_obj_set_size(row, LV_PCT(100), SLIDER_ROW_H);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     hmi_divider_top(row);
@@ -496,27 +496,27 @@ static void slider_row(lv_obj_t *card, ch_t ch, const char *name, uint32_t color
 
     lv_obj_t *s = lv_slider_create(row);
     lv_obj_remove_style_all(s);
-    lv_obj_set_height(s, 4);
+    lv_obj_set_height(s, HMI_PX(4));
     lv_obj_set_flex_grow(s, 1);
-    lv_obj_set_ext_click_area(s, 22);
+    lv_obj_set_ext_click_area(s, HMI_PX(22));
     lv_slider_set_range(s, min, 100);
-    lv_obj_set_style_radius(s, 2, LV_PART_MAIN);
+    lv_obj_set_style_radius(s, HMI_PX(2), LV_PART_MAIN);
     lv_obj_set_style_bg_color(s, HMI_C(HMI_RING), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(s, 2, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s, HMI_PX(2), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(s, HMI_C(color), LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_pad_all(s, 9, LV_PART_KNOB); /* 4 px rail + 2 x 9 = 22 px thumb */
+    lv_obj_set_style_pad_all(s, HMI_PX(9), LV_PART_KNOB); /* 4 px rail + 2 x 9 = 22 px thumb */
     lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_KNOB);
     lv_obj_set_style_bg_color(s, HMI_C(color), LV_PART_KNOB);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_KNOB);
-    lv_obj_set_style_border_width(s, 5, LV_PART_KNOB);
+    lv_obj_set_style_border_width(s, HMI_PX(5), LV_PART_KNOB);
     lv_obj_set_style_border_color(s, HMI_C(HMI_WHITE), LV_PART_KNOB);
     lv_obj_set_style_border_opa(s, LV_OPA_COVER, LV_PART_KNOB);
     lv_obj_set_style_outline_width(s, 1, LV_PART_KNOB);
     lv_obj_set_style_outline_color(s, HMI_C(HMI_STROKE_CTRL), LV_PART_KNOB);
     lv_obj_set_style_outline_opa(s, LV_OPA_COVER, LV_PART_KNOB);
-    lv_obj_set_style_border_width(s, 6, LV_PART_KNOB | LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(s, HMI_PX(6), LV_PART_KNOB | LV_STATE_PRESSED);
     lv_obj_add_event_cb(s, slider_cb, LV_EVENT_VALUE_CHANGED, (void *)(uintptr_t)ch);
     lv_obj_add_event_cb(s, slider_cb, LV_EVENT_RELEASED, (void *)(uintptr_t)ch);
 
@@ -530,16 +530,16 @@ static void slider_row(lv_obj_t *card, ch_t ch, const char *name, uint32_t color
 
 static void display_card(lv_obj_t *body)
 {
-    lv_obj_t *card = hmi_card(body, 14, 16, 0);
+    lv_obj_t *card = hmi_card(body, HMI_PX(14), HMI_PX(16), 0);
     lv_obj_set_width(card, LV_PCT(100));
 
     lv_obj_t *title = hmi_label(card, "Display", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
-    lv_obj_set_style_pad_bottom(title, 6, 0);
+    lv_obj_set_style_pad_bottom(title, HMI_PX(6), 0);
     slider_row(card, CH_BRIGHTNESS, "Brightness", HMI_ACCENT, HMI_BRIGHTNESS_MIN);
 
-    lv_obj_t *sec = hmi_box(card, LV_FLEX_FLOW_COLUMN, 2);
-    lv_obj_set_style_pad_top(sec, 12, 0);
-    lv_obj_set_style_pad_bottom(sec, 6, 0);
+    lv_obj_t *sec = hmi_box(card, LV_FLEX_FLOW_COLUMN, HMI_PX(2));
+    lv_obj_set_style_pad_top(sec, HMI_PX(12), 0);
+    lv_obj_set_style_pad_bottom(sec, HMI_PX(6), 0);
     hmi_label(sec, "Colour balance", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
     hmi_label(sec, "Lower a channel to take a colour tint out of white.", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     slider_row(card, CH_RED, "Red", HMI_CRITICAL, HMI_GAIN_MIN);
@@ -547,9 +547,9 @@ static void display_card(lv_obj_t *body)
     slider_row(card, CH_BLUE, "Blue", 0x005FB8, HMI_GAIN_MIN);
 
     lv_obj_t *reset = hmi_control(card, LV_SIZE_CONTENT, HMI_BTN_H);
-    lv_obj_set_style_margin_top(reset, 8, 0);
-    lv_obj_set_style_pad_hor(reset, 14, 0);
-    lv_obj_set_style_pad_column(reset, 8, 0);
+    lv_obj_set_style_margin_top(reset, HMI_PX(8), 0);
+    lv_obj_set_style_pad_hor(reset, HMI_PX(14), 0);
+    lv_obj_set_style_pad_column(reset, HMI_PX(8), 0);
     lv_obj_add_event_cb(reset, reset_cb, LV_EVENT_CLICKED, NULL);
     hmi_icon(reset, HMI_ICON_RESET, HMI_ICON_BTN, HMI_TEXT);
     hmi_label(reset, "Reset to default", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
@@ -575,7 +575,7 @@ static void pattern_card(lv_obj_t *side)
     static const uint32_t greys[] = {0xFFFFFF, 0xDADADA, 0xB6B6B6, 0x919191, 0x6D6D6D, 0x484848, 0x242424, 0x000000};
     static const uint32_t colors[] = {0xFF0000, 0x00FF00, 0x0000FF, 0x00FFFF, 0xFF00FF, 0xFFFF00};
 
-    lv_obj_t *card = hmi_card(side, 14, 16, 10);
+    lv_obj_t *card = hmi_card(side, HMI_PX(14), HMI_PX(16), HMI_PX(10));
     lv_obj_set_width(card, LV_PCT(100));
     hmi_label(card, "Test pattern", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
     swatch_row(card, greys, sizeof(greys) / sizeof(greys[0]));
@@ -651,7 +651,7 @@ void hmi_settings_open(hmi_settings_sub_t sub)
 
 void hmi_page_settings_create(lv_obj_t *page)
 {
-    s_root = hmi_box(page, LV_FLEX_FLOW_COLUMN, 12);
+    s_root = hmi_box(page, LV_FLEX_FLOW_COLUMN, HMI_PX(12));
     lv_obj_set_size(s_root, LV_PCT(100), LV_PCT(100));
     lv_obj_add_event_cb(s_root, root_deleted_cb, LV_EVENT_DELETE, NULL);
     show(SUB_LIST);

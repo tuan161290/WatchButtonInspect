@@ -1,9 +1,9 @@
 /*
- * Display test for the Waveshare ESP32-P4-Module-DEV-KIT with the 4-DSI-TOUCH-A (or 4.3").
+ * Display test for the Guition JC1060P470C (7" 1024 x 600).
  *
- * Uses the machine firmware's board component (ST7701S over MIPI-DSI, panel controller at I2C 0x45
- * for the power-up and the backlight, GT911 touch) and LVGL through esp_lvgl_port, turned to
- * 800 x 480 landscape exactly as the HMI does (hmi.c).
+ * Uses the machine firmware's board component (JD9165 over MIPI-DSI, LEDC backlight on GPIO23,
+ * GT911 touch) and LVGL through esp_lvgl_port. The panel is landscape like the HMI, so nothing is
+ * turned.
  *
  * On screen: corner marks (upright, in the right corners = the turn is right), colour bars and a
  * grey ramp, the touch point (a red dot must sit under the finger), a tap counter, a backlight
@@ -25,8 +25,8 @@
 
 static const char *TAG = "disptest";
 
-#define DRAW_BUF_LINES 40 /* x 800 px x 2 B = 64 KB in internal RAM, as in the HMI */
-#define DOT_SIZE       28
+#define DRAW_BUF_LINES 40 /* x 1024 px x 2 B = 80 KB in internal RAM */
+#define DOT_SIZE       34
 #define TEXT_DIM       0x9AA4AE
 #define TEXT_MAIN      0xFFFFFF
 
@@ -182,7 +182,7 @@ static void build_ui(void)
                           "ESP32-P4 v%d.%d   \xE2\x80\xA2   touch %s",
                           BOARD_LCD_H_RES, BOARD_LCD_V_RES, BOARD_LCD_ROTATION_DEG, CONFIG_BOARD_LCD_DSI_LANE_MBPS,
                           chip.revision / 100, chip.revision % 100, s_touch_ok ? "GT911 found" : "NOT FOUND");
-    lv_obj_align(info, LV_ALIGN_TOP_MID, 0, 44);
+    lv_obj_align(info, LV_ALIGN_TOP_MID, 0, 50);
 
     /* Colour bars: a wrong colour here means swapped colour channels or a wrong pixel format. */
     static const struct {
@@ -195,8 +195,8 @@ static void build_ui(void)
         {0xFFFFFF, 0x000000, "White"},
     };
     lv_obj_t *row = add_box(scr, 0x000000);
-    lv_obj_set_size(row, 760, 80);
-    lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 70);
+    lv_obj_set_size(row, 960, 100);
+    lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 80);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     for (size_t i = 0; i < sizeof(bars) / sizeof(bars[0]); i++) {
         lv_obj_t *bar = add_box(row, bars[i].color);
@@ -208,28 +208,28 @@ static void build_ui(void)
 
     /* Grey ramp: steps or colour tints show up here. */
     lv_obj_t *ramp = add_box(scr, 0x000000);
-    lv_obj_set_size(ramp, 760, 28);
-    lv_obj_align(ramp, LV_ALIGN_TOP_MID, 0, 154);
+    lv_obj_set_size(ramp, 960, 34);
+    lv_obj_align(ramp, LV_ALIGN_TOP_MID, 0, 186);
     lv_obj_set_style_bg_grad_color(ramp, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_bg_grad_dir(ramp, LV_GRAD_DIR_HOR, 0);
 
     lv_obj_t *hint = add_label(scr, &lv_font_montserrat_20, TEXT_DIM,
                                "Touch anywhere, also the corners: the red dot must sit under the finger.");
-    lv_obj_set_width(hint, 760);
-    lv_obj_set_pos(hint, 20, 196);
+    lv_obj_set_width(hint, 960);
+    lv_obj_set_pos(hint, 32, 236);
     s_touch_label = add_label(scr, &lv_font_montserrat_48, TEXT_MAIN, s_touch_ok ? "x -   y -" : "No touch");
-    lv_obj_set_pos(s_touch_label, 20, 226);
+    lv_obj_set_pos(s_touch_label, 32, 272);
 
-    add_button(scr, "Tap me", 20, 306, 190, 64, tap_cb);
+    add_button(scr, "Tap me", 32, 372, 220, 76, tap_cb);
     s_taps_label = add_label(scr, &lv_font_montserrat_28, TEXT_MAIN, "0 taps");
-    lv_obj_set_pos(s_taps_label, 230, 322);
-    add_button(scr, "Colour test", 20, 382, 250, 64, fill_start_cb);
+    lv_obj_set_pos(s_taps_label, 276, 392);
+    add_button(scr, "Colour test", 32, 468, 290, 76, fill_start_cb);
 
     s_light_label = add_label(scr, &lv_font_montserrat_20, TEXT_MAIN, "Backlight 100 %");
-    lv_obj_set_pos(s_light_label, 440, 312);
+    lv_obj_set_pos(s_light_label, 560, 380);
     lv_obj_t *slider = lv_slider_create(scr);
-    lv_obj_set_size(slider, 320, 18);
-    lv_obj_set_pos(slider, 450, 360);
+    lv_obj_set_size(slider, 400, 22);
+    lv_obj_set_pos(slider, 570, 440);
     lv_slider_set_range(slider, 5, 100);
     lv_slider_set_value(slider, 100, LV_ANIM_OFF);
     lv_obj_add_event_cb(slider, light_cb, LV_EVENT_VALUE_CHANGED, NULL);
@@ -261,7 +261,7 @@ static void build_ui(void)
  *         panel init or timing.
  * Step 2: a pattern written by the CPU straight into the frame buffer in PSRAM. Clean in step 1
  *         but striped here = frame buffer / PSRAM read-out.
- * Clean in both but striped in the LVGL screen = the LVGL path (PPA rotation, strip copy).
+ * Clean in both but striped in the LVGL screen = the LVGL path (draw buffer, strip copy).
  */
 static void diagnose(esp_lcd_panel_handle_t panel)
 {
@@ -318,8 +318,8 @@ void app_main(void)
     port.task_stack = 8192;
     ESP_ERROR_CHECK(lvgl_port_init(&port));
 
-    /* Created with the panel's own size, then turned: LVGL lays out 800 x 480 and esp_lvgl_port
-     * rotates each flushed strip with the PPA (as in hmi.c). */
+    /* Created with the panel's own size. BOARD_LCD_ROTATION_DEG is 0 on the JC1060, so nothing is
+     * turned; the rotation code stays for a portrait panel. */
     const lvgl_port_display_cfg_t disp_cfg = {
         .io_handle = lcd.io,
         .panel_handle = lcd.panel,

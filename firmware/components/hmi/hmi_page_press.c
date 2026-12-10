@@ -14,8 +14,8 @@
 #include "hmi_internal.h"
 #include "inspect.h"
 
-#define FIELD_H 54
-#define FIELD_W 170
+#define FIELD_H HMI_PX(54)
+#define FIELD_W HMI_PX(170)
 
 enum { PR_STANDBY, PR_SEARCH, PR_COUNT };
 
@@ -114,11 +114,11 @@ static void deleted_cb(lv_event_t *e)
 void hmi_press_create(lv_obj_t *root, lv_obj_t *head)
 {
     (void)head;
-    lv_obj_t *card = hmi_card(root, 12, 16, 14);
+    lv_obj_t *card = hmi_card(root, HMI_PX(12), HMI_PX(16), HMI_PX(14));
     lv_obj_set_width(card, LV_PCT(100));
     lv_obj_add_event_cb(card, deleted_cb, LV_EVENT_DELETE, NULL);
     for (int k = 0; k < PR_COUNT; k++) {
-        lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, 12);
+        lv_obj_t *row = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_PX(12));
         lv_obj_set_width(row, LV_PCT(100));
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_t *text = hmi_box(row, LV_FLEX_FLOW_COLUMN, 0);
@@ -130,7 +130,7 @@ void hmi_press_create(lv_obj_t *root, lv_obj_t *head)
         /* The value box: tap to change it */
         lv_obj_t *box = hmi_control(row, FIELD_W, FIELD_H);
         lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_hor(box, 12, 0);
+        lv_obj_set_style_pad_hor(box, HMI_PX(12), 0);
         s_pr.val[k] = hmi_label(box, "", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
         hmi_field_style(box, s_pr.val[k], HMI_FIELD_EDIT);
         lv_obj_add_event_cb(box, cell_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);

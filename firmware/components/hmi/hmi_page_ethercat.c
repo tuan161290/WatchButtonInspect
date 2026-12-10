@@ -21,14 +21,14 @@
 #include "hmi_internal.h"
 
 /* 4" layout (user, 2026-11-26): no Product and Rev columns (console 'topo' shows them). */
-#define PANEL_W     270
-#define ROW_H       40
-#define COL_POS     30
-#define COL_NAME    64
-#define COL_STATUS  104
+#define PANEL_W     HMI_PX(270)
+#define ROW_H       HMI_PX(40)
+#define COL_POS     HMI_PX(30)
+#define COL_NAME    HMI_PX(64)
+#define COL_STATUS  HMI_PX(104)
 #define POLL_MS     300
 
-#define TIMING_KEY_W 100
+#define TIMING_KEY_W HMI_PX(100)
 
 /* Values of the side panel: topology (key above value), then cycle timing (one line each,
  * timing_update()). The panel has no room to scroll: keep it short (photo of 2026-10-10). */
@@ -103,7 +103,7 @@ static lv_obj_t *cell(lv_obj_t *row, const char *text, int32_t w, int px, hmi_we
 
 static lv_obj_t *table_line(lv_obj_t *parent, int32_t h)
 {
-    lv_obj_t *row = hmi_box(parent, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_t *row = hmi_box(parent, LV_FLEX_FLOW_ROW, HMI_PX(8));
     lv_obj_set_size(row, LV_PCT(100), h);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     return row;
@@ -140,10 +140,10 @@ static void rack_lines(lv_obj_t *parent, const ecat_topo_slave_t *s, const ecat_
         return;
     }
     const ecat_rack_t *rack = &t->rack[s->rack];
-    lv_obj_t *line = hmi_box(parent, LV_FLEX_FLOW_ROW_WRAP, 16);
+    lv_obj_t *line = hmi_box(parent, LV_FLEX_FLOW_ROW_WRAP, HMI_PX(16));
     lv_obj_set_width(line, LV_PCT(100));
-    lv_obj_set_style_pad_left(line, COL_POS + COL_NAME + 16, 0);
-    lv_obj_set_style_pad_bottom(line, 6, 0);
+    lv_obj_set_style_pad_left(line, COL_POS + COL_NAME + HMI_PX(16), 0);
+    lv_obj_set_style_pad_bottom(line, HMI_PX(6), 0);
     for (uint8_t m = 0; m < rack->n_modules; m++) {
         const ecat_module_info_t *mi = ecat_catalog_module(s->product, rack->ident[m]);
         char text[64];
@@ -626,7 +626,7 @@ static lv_obj_t *panel_button(lv_obj_t *row, bool filled, lv_obj_t **label, lv_e
 {
     lv_obj_t *b;
     if (filled) {
-        b = hmi_filled_button(row, HMI_BTN_H, HMI_ACCENT, 6);
+        b = hmi_filled_button(row, HMI_BTN_H, HMI_ACCENT, HMI_PX(6));
         lv_obj_set_width(b, 0);
         *label = hmi_label(b, "", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     } else {
@@ -644,22 +644,22 @@ void hmi_ethercat_create(lv_obj_t *root, lv_obj_t *head)
     hmi_spacer(head);
     s_ec.phase_tag = hmi_tag(head, true);
 
-    s_ec.body = hmi_box(root, LV_FLEX_FLOW_ROW, 12);
+    s_ec.body = hmi_box(root, LV_FLEX_FLOW_ROW, HMI_PX(12));
     lv_obj_set_width(s_ec.body, LV_PCT(100));
     lv_obj_set_flex_grow(s_ec.body, 1);
     lv_obj_add_event_cb(s_ec.body, deleted_cb, LV_EVENT_DELETE, NULL);
 
     /* Table */
-    lv_obj_t *table = hmi_card(s_ec.body, 6, 16, 0);
-    lv_obj_set_style_pad_bottom(table, 8, 0);
+    lv_obj_t *table = hmi_card(s_ec.body, HMI_PX(6), HMI_PX(16), 0);
+    lv_obj_set_style_pad_bottom(table, HMI_PX(8), 0);
     lv_obj_set_height(table, LV_PCT(100));
     lv_obj_set_flex_grow(table, 1);
-    lv_obj_t *title = table_line(table, 36);
+    lv_obj_t *title = table_line(table, HMI_PX(36));
     s_ec.table_title = hmi_card_title(title, "");
     s_ec.table_note = cell(title, "", 0, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2, false);
     lv_obj_set_style_text_align(s_ec.table_note, LV_TEXT_ALIGN_RIGHT, 0);
 
-    lv_obj_t *hdr = table_line(table, 24);
+    lv_obj_t *hdr = table_line(table, HMI_PX(24));
     cell(hdr, "Pos", COL_POS, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2, true);
     cell(hdr, "Name", COL_NAME, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2, false);
     cell(hdr, "Device", 0, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2, false);
@@ -671,19 +671,19 @@ void hmi_ethercat_create(lv_obj_t *root, lv_obj_t *head)
     hmi_scroll_area(s_ec.rows);
 
     /* Side panel: the text scrolls if it is too long, the buttons always stay at the bottom. */
-    lv_obj_t *panel = hmi_card(s_ec.body, 12, 14, 8);
+    lv_obj_t *panel = hmi_card(s_ec.body, HMI_PX(12), HMI_PX(14), HMI_PX(8));
     lv_obj_set_size(panel, PANEL_W, LV_PCT(100));
 
-    lv_obj_t *info = hmi_box(panel, LV_FLEX_FLOW_COLUMN, 6);
+    lv_obj_t *info = hmi_box(panel, LV_FLEX_FLOW_COLUMN, HMI_PX(6));
     lv_obj_set_width(info, LV_PCT(100));
     lv_obj_set_flex_grow(info, 1);
     hmi_scroll_area(info);
 
-    s_ec.banner = hmi_box(info, LV_FLEX_FLOW_COLUMN, 4);
+    s_ec.banner = hmi_box(info, LV_FLEX_FLOW_COLUMN, HMI_PX(4));
     lv_obj_set_width(s_ec.banner, LV_PCT(100));
-    lv_obj_set_style_radius(s_ec.banner, 6, 0);
-    lv_obj_set_style_pad_ver(s_ec.banner, 8, 0);
-    lv_obj_set_style_pad_hor(s_ec.banner, 10, 0);
+    lv_obj_set_style_radius(s_ec.banner, HMI_PX(6), 0);
+    lv_obj_set_style_pad_ver(s_ec.banner, HMI_PX(8), 0);
+    lv_obj_set_style_pad_hor(s_ec.banner, HMI_PX(10), 0);
     lv_obj_set_style_border_width(s_ec.banner, 1, 0);
     lv_obj_set_style_border_color(s_ec.banner, HMI_C(HMI_STROKE), 0);
     s_ec.banner_title = hmi_label(s_ec.banner, "", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT);
@@ -706,11 +706,11 @@ void hmi_ethercat_create(lv_obj_t *root, lv_obj_t *head)
     static const char *const timing_keys[] = {"Cycle", "Overruns", "Jitter", "RTT avg / max"};
     lv_obj_t *timing = hmi_box(info, LV_FLEX_FLOW_COLUMN, 0);
     lv_obj_set_width(timing, LV_PCT(100));
-    lv_obj_set_style_pad_top(timing, 6, 0);
+    lv_obj_set_style_pad_top(timing, HMI_PX(6), 0);
     hmi_divider_top(timing);
     hmi_label(timing, "Cycle timing (last second)", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     for (int i = INFO_CYCLE; i < INFO_ROWS; i++) {
-        lv_obj_t *r = hmi_box(timing, LV_FLEX_FLOW_ROW, 8);
+        lv_obj_t *r = hmi_box(timing, LV_FLEX_FLOW_ROW, HMI_PX(8));
         lv_obj_set_width(r, LV_PCT(100));
         lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_width(hmi_label(r, timing_keys[i - INFO_CYCLE], HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2), TIMING_KEY_W);
@@ -718,7 +718,7 @@ void hmi_ethercat_create(lv_obj_t *root, lv_obj_t *head)
     }
 
 
-    lv_obj_t *buttons = hmi_box(panel, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_t *buttons = hmi_box(panel, LV_FLEX_FLOW_ROW, HMI_PX(8));
     lv_obj_set_width(buttons, LV_PCT(100));
     s_ec.btn_left = panel_button(buttons, false, &s_ec.btn_left_label, left_cb);
     s_ec.btn_right = panel_button(buttons, true, &s_ec.btn_right_label, right_cb);

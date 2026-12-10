@@ -2,19 +2,20 @@
  * Tear-free display: two DPI frame buffers, swapped at the end of a scanned frame
  * (CONFIG_BOARD_LCD_DOUBLE_FB; user report 2026-12-01: dragging a card showed a tear line).
  *
- * Before: the PPA turned each LVGL strip into a buffer that was then copied into the one frame
- * buffer while the DSI DMA was reading it, so the top and the bottom of the screen could show
- * different frames.
+ * Before: each LVGL strip went into the one frame buffer while the DSI DMA was reading it, so the
+ * top and the bottom of the screen could show different frames.
  *
- * Now LVGL still renders partial landscape strips into internal RAM, and this flush callback (in
- * place of esp_lvgl_port's):
+ * Now LVGL still renders partial strips into internal RAM, and this flush callback (in place of
+ * esp_lvgl_port's):
  *   1. at the first strip of a frame, copies into the hidden buffer the areas the previous frame
  *      changed, so both buffers hold the same picture (the PPA, no rotation). An area that lies
  *      inside one this frame redraws is skipped: LVGL has joined its invalidated areas before it
  *      renders (lv_refr.c, refr_invalid_areas), so the flush can read them. Dragging a card
  *      redraws about the same area every frame, and nearly nothing is copied (user report
  *      2026-12-01: touch felt slower with the first version, which copied every area);
- *   2. turns each strip with the PPA straight into the hidden buffer, at its place;
+ *   2. puts each strip with the PPA straight into the hidden buffer, at its place: copied as it is
+ *      on the 7" of the JC1060P470C (landscape, as the HMI; since 2026-12-10), turned by 90 or 270
+ *      degrees on a portrait panel (the 4" of the DEV-KIT before);
  *   3. after the last strip, hands the hidden buffer to the DPI driver: esp_lcd_panel_draw_bitmap()
  *      with a pointer inside one of its frame buffers copies nothing and only selects it, and the
  *      DMA takes it at the next frame boundary (esp_lcd_panel_dpi.c, IDF 6.1:
@@ -53,8 +54,8 @@
 
 static const char *TAG = "hmi_flip";
 
-#define FB_W        BOARD_LCD_NATIVE_H_RES /* 480: the panel is portrait */
-#define FB_H        BOARD_LCD_NATIVE_V_RES /* 800 */
+#define FB_W        BOARD_LCD_NATIVE_H_RES /* the panel as wired */
+#define FB_H        BOARD_LCD_NATIVE_V_RES
 #define FB_BYTES    (FB_W * FB_H * 2)
 #define DIRTY_MAX   32
 #define SWAP_WAIT_MS 100 /* a frame takes 16.7 ms at 60 Hz */
@@ -154,12 +155,17 @@ static inline void fb_written(const uint8_t *fb, int y0, int x, int w, int rows)
     }
 }
 
-/* LVGL area (landscape 800 x 480) to frame buffer coordinates (portrait 480 x 800). */
+/* LVGL area to frame buffer coordinates: the same without rotation, else landscape (LVGL) to the
+ * portrait panel. */
 static rect_t to_fb(lv_display_t *disp, const lv_area_t *a)
 {
     const int w = a->x2 - a->x1 + 1;
     const int h = a->y2 - a->y1 + 1;
-    if (lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270) {
+    const lv_display_rotation_t rot = lv_display_get_rotation(disp);
+    if (rot == LV_DISPLAY_ROTATION_0) {
+        return (rect_t){(int16_t)a->x1, (int16_t)a->y1, (int16_t)w, (int16_t)h};
+    }
+    if (rot == LV_DISPLAY_ROTATION_270) {
         return (rect_t){(int16_t)(lv_display_get_vertical_resolution(disp) - a->y2 - 1), (int16_t)a->x1, (int16_t)h,
                         (int16_t)w};
     }
@@ -195,6 +201,13 @@ static void cpu_strip(lv_display_t *disp, const rect_t *r, int w, int h, const u
 {
     const uint16_t *src = (const uint16_t *)px;
     uint16_t *fb = (uint16_t *)s_f.back;
+    if (lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_0) {
+        for (int j = 0; j < h; j++) {
+            memcpy(fb + (size_t)(r->y + j) * FB_W + (size_t)r->x, src + (size_t)j * (size_t)w, (size_t)w * 2);
+        }
+        fb_written(s_f.back, r->y, r->x, r->w, r->h);
+        return;
+    }
     const bool r270 = lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270;
     for (int j = 0; j < h; j++) {
         const uint16_t *row = src + (size_t)j * (size_t)w;
@@ -278,15 +291,17 @@ static void flip_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
         taskEXIT_CRITICAL(&s_st_mux);
     }
 
-    /* Landscape strip (LVGL coordinates) to its place in the portrait buffer. */
+    /* Strip (LVGL coordinates) to its place in the hidden buffer. */
     const int w = area->x2 - area->x1 + 1;
     const int h = area->y2 - area->y1 + 1;
     const rect_t r = to_fb(disp, area);
+    const lv_display_rotation_t rot = lv_display_get_rotation(disp);
     ppa_srm_oper_config_t op = {
         .in = {.buffer = px, .pic_w = w, .pic_h = h, .block_w = w, .block_h = h},
         .out = {.block_offset_x = r.x, .block_offset_y = r.y},
-        .rotation_angle = lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270 ? PPA_SRM_ROTATION_ANGLE_270
-                                                                                   : PPA_SRM_ROTATION_ANGLE_90,
+        .rotation_angle = rot == LV_DISPLAY_ROTATION_0     ? PPA_SRM_ROTATION_ANGLE_0
+                          : rot == LV_DISPLAY_ROTATION_270 ? PPA_SRM_ROTATION_ANGLE_270
+                                                           : PPA_SRM_ROTATION_ANGLE_90,
     };
     if (!ppa_run(&op)) {
         cpu_strip(disp, &r, w, h, px);

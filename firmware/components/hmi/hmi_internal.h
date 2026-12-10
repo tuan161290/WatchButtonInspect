@@ -44,14 +44,30 @@
 
 #define HMI_C(hex) lv_color_hex(hex)
 
+/* ---- Layout scale (user, 2026-12-10: the 7" JC1060P470C, plan KE_HOACH_JC1060P470C.md) ----
+ * The layout was drawn for 800 x 480 (the 4" of the DEV-KIT). On the 7" (1024 x 600) every size is
+ * x 1.25 (600 / 480): the height comes out exact, and the 24 px more of width go to the parts that
+ * grow (x 1.28 = 1024 / 800 would make the pages 614 px high). The 7" shows about 6.6 px/mm against
+ * 9.2 on the 4", so everything looks about 1.75 times as large.
+ * Rule: every size given to LVGL is in real pixels; a literal size of the 800 x 480 drawing is
+ * written HMI_PX(n). Not scaled: 0, LV_PCT(), LV_SIZE_CONTENT, LV_RADIUS_CIRCLE, sizes read back from
+ * LVGL (already real), and strokes of 1 or 2 px (border, line, outline: they stay thin). A width
+ * that fills the screen or the page is written from BOARD_LCD_H_RES or HMI_PAGE_W, not from 800. */
+#define HMI_SCALE_NUM BOARD_LCD_V_RES
+#define HMI_SCALE_DEN 480
+#define HMI_PX(v)                                                                                                      \
+    ((int32_t)((v) >= 0 ? ((v) * HMI_SCALE_NUM + HMI_SCALE_DEN / 2) / HMI_SCALE_DEN                                 \
+                        : -((-(v) * HMI_SCALE_NUM + HMI_SCALE_DEN / 2) / HMI_SCALE_DEN)))
+
 /* ---- Geometry of the shell (v3 mockup, canvas page "v3") ---- */
-#define HMI_TITLE_H   44
-#define HMI_RAIL_W    76
-#define HMI_HEADER_H  44  /* page header row (title, caption, actions) */
-#define HMI_GAP       8   /* between the cards of a page */
-#define HMI_PAGE_PAD_H 14 /* content layer padding, left and right */
-#define HMI_PAGE_PAD_V 10 /* top and bottom */
-/* Page area inside the content layer (1 px stroke on its top and left) and its padding: 695 x 415 */
+#define HMI_TITLE_H   HMI_PX(44)
+#define HMI_RAIL_W    HMI_PX(76)
+#define HMI_HEADER_H  HMI_PX(44) /* page header row (title, caption, actions) */
+#define HMI_GAP       HMI_PX(8)  /* between the cards of a page */
+#define HMI_PAGE_PAD_H HMI_PX(14) /* content layer padding, left and right */
+#define HMI_PAGE_PAD_V HMI_PX(10) /* top and bottom */
+/* Page area inside the content layer (1 px stroke on its top and left) and its padding: 695 x 415 on
+ * the 4", 892 x 518 on the 7" */
 #define HMI_PAGE_W    (BOARD_LCD_H_RES - HMI_RAIL_W - 1 - 2 * HMI_PAGE_PAD_H)
 #define HMI_PAGE_H    (BOARD_LCD_V_RES - HMI_TITLE_H - 1 - 2 * HMI_PAGE_PAD_V)
 
@@ -59,17 +75,18 @@
  * The 4-DSI-TOUCH-A shows 800 px on 87 mm (about 9.2 px/mm, 233 ppi). v3 started at the Windows type
  * ramp x 1.1 (15 px text, 46 px buttons); on the machine the user found the text small ("Chu hoi nho,
  * tang co chu va nut len", 2026-12-08), so it is x 1.2 more: 18 px text, 54 px buttons (5.9 mm). The
- * 2026-11-26 layout had 22 px and 64 px. Use these instead of literal sizes. */
-#define HMI_FS_CAPTION 15 /* captions, units, table headers, tags */
-#define HMI_FS_TEXT    18 /* body, buttons, list rows, values in fields */
-#define HMI_FS_STRONG  20 /* card titles, emphasised lines */
-#define HMI_FS_VALUE   24 /* dialog titles, counters, the selected item */
-#define HMI_TITLE_PX   28 /* page titles */
-#define HMI_FS_KPI     36 /* large values: an axis position */
-#define HMI_FS_HERO    42 /* the live force */
-#define HMI_BTN_H      54 /* buttons, fields, SelectorBars */
-#define HMI_HDR_BTN_H  42 /* buttons in a page header or a card title row */
-#define HMI_ICON_BTN   20 /* icon inside a button */
+ * 2026-11-26 layout had 22 px and 64 px. On the 7": 23 px text (3.5 mm), 68 px buttons (10 mm).
+ * Use these instead of literal sizes. */
+#define HMI_FS_CAPTION HMI_PX(15) /* captions, units, table headers, tags */
+#define HMI_FS_TEXT    HMI_PX(18) /* body, buttons, list rows, values in fields */
+#define HMI_FS_STRONG  HMI_PX(20) /* card titles, emphasised lines */
+#define HMI_FS_VALUE   HMI_PX(24) /* dialog titles, counters, the selected item */
+#define HMI_TITLE_PX   HMI_PX(28) /* page titles */
+#define HMI_FS_KPI     HMI_PX(36) /* large values: an axis position */
+#define HMI_FS_HERO    HMI_PX(42) /* the live force */
+#define HMI_BTN_H      HMI_PX(54) /* buttons, fields, SelectorBars */
+#define HMI_HDR_BTN_H  HMI_PX(42) /* buttons in a page header or a card title row */
+#define HMI_ICON_BTN   HMI_PX(20) /* icon inside a button */
 
 /* Machine state chip of the title bar. */
 typedef enum {

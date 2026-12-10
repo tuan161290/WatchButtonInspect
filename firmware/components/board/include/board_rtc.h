@@ -1,6 +1,6 @@
 /*
- * Real-time clock API of the EthercatHMI board component (machine_clock.c uses it). The DEV-KIT
- * has no RTC chip: board_rtc.c serves it from the ESP32-P4's own clock, kept on VBAT.
+ * Real-time clock API of the board component (machine_clock.c uses it): the RX8025T of the
+ * JC1060P470C, else a DS3231 module, else the ESP32-P4's own clock (board_rtc.c).
  *
  * Call from core 0. Not from the cyclic EtherCAT task.
  */
@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-/** Attach the RTC to the shared I2C bus and check that it answers. */
+/** Look for the RTC chip on the shared I2C bus (none found: the chip's own clock; still ESP_OK). */
 esp_err_t board_rtc_init(void);
 
 /**

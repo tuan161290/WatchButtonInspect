@@ -1,18 +1,20 @@
-# ESP-IDF v6.1, Waveshare ESP32-P4-Module-DEV-KIT with the 4-DSI-TOUCH-A display.
-# The settings of EthercatHMI's firmware/sdkconfig.defaults (commit cf27007) that apply to this
-# board, merged with this machine's own (2026-11-29). After a change, delete the build folder's
-# sdkconfig (D:\esp\build\ehmi_watchbtn\sdkconfig) so IDF regenerates it.
+# ESP-IDF v6.1, Guition JC1060P470C (ESP32-P4 + ESP32-C6, 7" 1024 x 600) since 2026-12-10; the
+# Waveshare ESP32-P4-Module-DEV-KIT with the 4-DSI-TOUCH-A before. The settings of EthercatHMI's
+# firmware/sdkconfig.defaults (commit cf27007) that apply, merged with this machine's own. After a
+# change, delete the build folder's sdkconfig (D:\esp\build\ehmi_watchbtn_7in\sdkconfig) so IDF
+# regenerates it.
 CONFIG_IDF_TARGET="esp32p4"
 CONFIG_HMI_MACHINE_NAME="Watch Button Inspect"
 # The Main page shows no mockup values: this machine has a real sequence.
 CONFIG_HMI_DEMO_DATA=n
 
-# Chip: the DEV-KIT carries P4 silicon v3.2 (esptool, 2026-11-26). A v1.x image (the JC1060 of
-# EthercatHMI) does not boot on v3.x; v3.x runs at 400 MHz (360 is v1.x only).
-# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set
-CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y
+# Chip revision: an image for P4 v1.x does not boot on v3.x, nor the other way round. This machine's
+# JC1060 reads P4 v1.3 (esptool, 2026-12-10), so v1.x at 360 MHz, its top speed. For a v3.x board:
+# remove the two lines below and set CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y (the DEV-KIT was v3.2).
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
 # The v3.x bootloader is 0x61c0 bytes at log level INFO, over the 0x6000 below the partition table
-# at 0x8000 (the table keeps its offset: NVS starts at 0x9000).
+# at 0x8000 (the table keeps its offset: NVS starts at 0x9000). Kept for v1.x too.
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
 
 # Flash 16 MB QIO, PSRAM 32 MB HEX @200 MHz
@@ -74,14 +76,17 @@ CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=y
 # No Wi-Fi on this machine (user, 2026-11-26): components/app_core and hmi leave it out, and there is
 # no net component. The clock is back since 2026-12-04, for the result files (components/result).
 
-# USB flash disk (components/result). The board's jumper H3 puts the P4's port on the single USB-A
-# socket or on the hub CH334F with the three others: hub support makes both work.
+# USB flash disk (components/result): on the JC1060P470C through the USB3 "High Speed" Type-C port
+# (an OTG adapter or a USB-C stick; its VBUS is the board's 5 V). Hub support kept from the DEV-KIT
+# (jumper H3, hub CH334F); it costs little and lets a hub be used.
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
 # File names longer than 8.3, e.g. 20261204_Watch_7.csv
 CONFIG_FATFS_LFN_HEAP=y
 
-# The 4" panel is portrait: the PPA turns each LVGL strip into the frame buffer (hmi.c).
-CONFIG_LVGL_PORT_ENABLE_PPA=y
+# The 7" panel is landscape as the HMI: esp_lvgl_port turns nothing, so its PPA (and the 64 KB
+# internal buffer it takes) is off. components/hmi/hmi_flip.c still uses the PPA itself to copy
+# the strips into the hidden frame buffer.
+CONFIG_LVGL_PORT_ENABLE_PPA=n
 # LVGL 9.6 (components/hmi); RGB565 replaces the deprecated LV_COLOR_DEPTH_16
 CONFIG_LV_COLOR_FORMAT_RGB565=y
 # Round colour mixes half up, as LVGL 9.5 did for 16-bit colour (9.6 defaults to 0, rounding down)

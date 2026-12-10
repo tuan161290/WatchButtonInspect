@@ -106,7 +106,7 @@ void hmi_theme_init(void)
     lv_style_init(&hmi_st_card);
     lv_style_set_bg_color(&hmi_st_card, HMI_C(HMI_WHITE));
     lv_style_set_bg_opa(&hmi_st_card, LV_OPA_COVER);
-    lv_style_set_radius(&hmi_st_card, 8);
+    lv_style_set_radius(&hmi_st_card, HMI_PX(8));
     lv_style_set_border_width(&hmi_st_card, 1);
     lv_style_set_border_color(&hmi_st_card, HMI_C(HMI_STROKE)); /* solid: a blended black goes pink */
     lv_style_set_border_opa(&hmi_st_card, LV_OPA_COVER);
@@ -116,7 +116,7 @@ void hmi_theme_init(void)
     lv_style_init(&hmi_st_control);
     lv_style_set_bg_color(&hmi_st_control, HMI_C(HMI_CONTROL));
     lv_style_set_bg_opa(&hmi_st_control, LV_OPA_COVER);
-    lv_style_set_radius(&hmi_st_control, 6);
+    lv_style_set_radius(&hmi_st_control, HMI_PX(6));
     lv_style_set_border_width(&hmi_st_control, 1);
     lv_style_set_border_color(&hmi_st_control, HMI_C(HMI_STROKE_CTRL));
     lv_style_set_border_opa(&hmi_st_control, LV_OPA_COVER);
@@ -204,7 +204,7 @@ void hmi_field_style(lv_obj_t *box, lv_obj_t *value, hmi_field_t state)
 {
     const bool ch = state == HMI_FIELD_CHANGED;
     const bool edit = state != HMI_FIELD_READONLY;
-    lv_obj_set_style_radius(box, 4, 0);
+    lv_obj_set_style_radius(box, HMI_PX(4), 0);
     lv_obj_set_style_border_width(box, 1, 0);
     lv_obj_set_style_bg_color(box, HMI_C(ch ? HMI_CAUTION_BG : HMI_CONTROL), 0);
     lv_obj_set_style_bg_opa(box, edit ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
@@ -216,7 +216,7 @@ void hmi_field_style(lv_obj_t *box, lv_obj_t *value, hmi_field_t state)
 
 lv_obj_t *hmi_control(lv_obj_t *parent, int32_t w, int32_t h)
 {
-    lv_obj_t *b = hmi_box(parent, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_t *b = hmi_box(parent, LV_FLEX_FLOW_ROW, HMI_PX(8));
     lv_obj_set_clickable(b, true);
     lv_obj_add_style(b, &hmi_st_control, 0);
     lv_obj_add_style(b, &hmi_st_pressed, LV_STATE_PRESSED);
@@ -228,7 +228,7 @@ lv_obj_t *hmi_control(lv_obj_t *parent, int32_t w, int32_t h)
 
 lv_obj_t *hmi_filled_button(lv_obj_t *parent, int32_t h, uint32_t bg, int32_t radius)
 {
-    lv_obj_t *b = hmi_box(parent, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_t *b = hmi_box(parent, LV_FLEX_FLOW_ROW, HMI_PX(10));
     lv_obj_set_clickable(b, true);
     lv_obj_set_size(b, LV_PCT(100), h);
     lv_obj_set_style_bg_color(b, HMI_C(bg), 0);

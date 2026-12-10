@@ -4,12 +4,14 @@
  * LVGL runs in the esp_lvgl_port task pinned to core 0 with one software draw unit, so nothing
  * of the HMI runs on core 1 (EthercatHMI CLAUDE.md, architecture rules).
  *
- * The panel is portrait (480 x 800) and the HMI landscape (800 x 480): LVGL renders strips of
- * 800 x DRAW_BUF_LINES into internal RAM and the PPA turns each strip into a DPI frame buffer in
- * PSRAM. With CONFIG_BOARD_LCD_DOUBLE_FB (default) hmi_flip.c does it into the buffer that is not
- * on screen and swaps the two at the frame boundary (no tearing); without it esp_lvgl_port turns
- * the strip into its own buffer (CONFIG_LVGL_PORT_ENABLE_PPA) and the CPU copies that into the one
- * frame buffer. The touch points are turned by the board component.
+ * LVGL renders strips of BOARD_LCD_H_RES x DRAW_BUF_LINES into internal RAM, which go into a DPI
+ * frame buffer in PSRAM. With CONFIG_BOARD_LCD_DOUBLE_FB (default) hmi_flip.c puts them with the PPA
+ * into the buffer that is not on screen and swaps the two at the frame boundary (no tearing);
+ * without it esp_lvgl_port copies them into the one frame buffer.
+ * The 7" panel of the JC1060P470C (since 2026-12-10) is landscape (1024 x 600) as the HMI. A
+ * portrait panel (the 4" of the DEV-KIT before) is turned: the display is created with the panel's
+ * size and LVGL rotated (BOARD_LCD_ROTATION_DEG), the strips are turned on their way into the frame
+ * buffer, and the touch points by the board component.
  */
 
 #include <stdatomic.h>
@@ -24,7 +26,9 @@
 
 static const char *TAG = "hmi";
 
-#define DRAW_BUF_LINES         40 /* x 800 px x 2 B = 64 KB, plus as much for the PPA output */
+/* x 1024 px x 2 B = 96 KB in internal RAM, as EthercatHMI on the same panel. The 4" took 40 x 800 px
+ * = 64 KB, plus as much for esp_lvgl_port's PPA output, which a panel that is not turned does not need. */
+#define DRAW_BUF_LINES         48
 #define LVGL_TASK_STACK        12288
 #define FIRST_FRAME_TIMEOUT_MS 2000
 
@@ -96,9 +100,8 @@ esp_err_t hmi_start(const hmi_config_t *cfg)
     };
     ESP_RETURN_ON_ERROR(lvgl_port_init(&port), TAG, "LVGL port");
 
-    /* The display is created with the panel's own size, then turned: LVGL then lays out
-     * BOARD_LCD_H_RES x BOARD_LCD_V_RES and esp_lvgl_port rotates each flushed strip (sw_rotate,
-     * done by the PPA). */
+    /* The display is created with the panel's own size, then turned if the panel is (not the 7"):
+     * LVGL then lays out BOARD_LCD_H_RES x BOARD_LCD_V_RES. */
     const lvgl_port_display_cfg_t disp_cfg = {
         .io_handle = lcd.io,
         .panel_handle = lcd.panel,
