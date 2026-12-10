@@ -97,11 +97,12 @@ button:hover { border-color: var(--text-secondary); }
 #opts .row { display: flex; align-items: center; gap: 10px; }
 #opts .note { font-size: 13px; color: var(--text-secondary); margin: 2px 0 0 28px; }
 #wrap { flex: 1; display: flex; min-height: 0; }
+/* the three charts side by side (user, 2026-12-09, mockup A: one long row each looked stretched) */
 main {
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
   padding: 0 20px 14px;
   min-height: 0;
   min-width: 0;
@@ -130,20 +131,21 @@ body.history #hpanel { display: flex; }
 .hrow .hp { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; }
 .hrow .hp b { font-weight: 400; color: var(--critical); }
 .card {
-  flex: 1;
-  min-height: 200px;
+  min-height: 0;
+  min-width: 0;
   background: var(--surface-1);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
   display: flex;
   flex-direction: column;
-  padding: 8px 14px 6px;
+  gap: 6px;
+  padding: 12px 16px;
 }
 .card.hidden { visibility: hidden; }
-.head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
-.name { font-size: 22px; font-weight: 600; min-width: 110px; }
+.head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.name { font-size: 20px; font-weight: 600; }
 .tag {
-  font-size: 18px; font-weight: 700; padding: 2px 12px; border-radius: 6px;
+  font-size: 15px; font-weight: 700; padding: 2px 10px; border-radius: 5px;
   background: var(--neutral-bg); color: var(--text-secondary);
 }
 .tag.ok { background: var(--good-bg); color: var(--good-text); }
@@ -151,31 +153,36 @@ body.history #hpanel { display: flex; }
 .tag.ng { background: var(--critical); color: #ffffff; }
 .tag.fail { background: var(--critical-bg); color: var(--critical); }
 .tag.nolim { background: var(--caution-bg); color: var(--caution-text); }
-.sum { font-size: 18px; color: var(--text-secondary); }
+.sum { font-size: 16px; color: var(--text-secondary); }
 .sum.good { color: var(--good-text); }
 .sum.bad { color: var(--critical); }
 .sum.caution { color: var(--caution-text); }
-.info { font-size: 17px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.info { flex-basis: 100%; font-size: 14px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.info:empty { display: none; }
 .refbox { margin-left: auto; display: none; gap: 8px; align-items: baseline; font-size: 14px; color: var(--text-secondary); }
-.body { flex: 1; display: flex; gap: 14px; min-height: 0; }
+.body { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
 .plot { flex: 1; position: relative; min-height: 0; min-width: 0; }
-/* Click and Linear: the figures of the press at the right of its chart */
-.side {
-  display: none; flex: none; width: 210px; flex-direction: column; justify-content: center; gap: 4px;
-  border-left: 1px solid var(--grid); padding: 2px 0 2px 16px; font-variant-numeric: tabular-nums;
-}
-.side.on { display: flex; }
-.side .k { font-size: 15px; color: var(--text-secondary); margin-top: 4px; }
-.side .v { font-size: 26px; font-weight: 600; line-height: 1.15; }
-.side .v small { font-size: 15px; font-weight: 400; color: var(--text-secondary); margin-left: 5px; }
+/* Click and Linear: the figures of the press in tiles under its chart */
+.side { display: none; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; font-variant-numeric: tabular-nums; }
+.side.on { display: grid; }
+.side .tile { background: var(--neutral-bg); border-radius: 8px; padding: 6px 10px; min-width: 0; }
+.side .k { font-size: 13px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side .v { font-size: 22px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
+.side .v small { font-size: 13px; font-weight: 400; color: var(--text-secondary); margin-left: 4px; }
 .side .v.good { color: var(--good-text); }
 .side .v.bad { color: var(--critical); }
-.side .note { font-size: 14px; color: var(--text-secondary); margin-top: 6px; }
+.side .note { font-size: 12px; color: var(--text-secondary); }
 .plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .empty {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   font-size: 20px; color: var(--text-secondary); pointer-events: none;
 }
+.empty .nc {
+  display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; padding: 22px 28px;
+  border: 1px dashed var(--axis); border-radius: 10px; max-width: 80%;
+}
+.empty .nc b { font-size: 24px; color: var(--critical); }
+.empty .nc span { font-size: 15px; }
 .tip {
   position: absolute; pointer-events: none; display: none; z-index: 2;
   background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px;
@@ -265,12 +272,22 @@ const MODE = { OLD: -1, CLICK: 0, LINEAR: 1 }; /* inspect_mode_t (line version 3
                                                    from before 2026-12-08 (judged in zones) */
 const FONT = "15px system-ui, -apple-system, 'Segoe UI', sans-serif";
 
+/* Defaults of 2026-12-09 (user): the horizontal axis in mm, as on the HMI (the curve in the order it was
+   measured, labelled with the position, not folded back on the way out), and one force scale for the
+   three charts, so that their curves compare at a glance (400 next to 600 gf misled). axisV: choices saved
+   before are moved to these once (2: mm; 3: the same scale); changed again under Display they are kept. */
 const DEFAULTS = {
-  xaxis: "time", strip: true, release: true, peak: false, click: false,
-  hist: false, histN: 5, ref: false, same: false, full: false,
+  xaxis: "mm", axisV: 3, strip: false, release: true, peak: false, click: false,
+  hist: false, histN: 5, ref: false, same: true, full: false,
 };
 const OPTS_KEY = "chartweb.opts";
 let opts = Object.assign({}, DEFAULTS, load(OPTS_KEY) || {});
+if (opts.axisV !== DEFAULTS.axisV) {
+  if (!(opts.axisV >= 2)) opts.xaxis = "mm";
+  opts.same = true;
+  opts.axisV = DEFAULTS.axisV;
+  save(OPTS_KEY, opts);
+}
 
 const state = { hb: null, pt: {}, hist: {}, histCut: {}, link: null, group: 0, followed: -1, sse: false };
 const charts = [];
@@ -356,10 +373,12 @@ function contactPos(p, v) {
   return null;
 }
 
+/* Top of a force scale: the first whole step of about a quarter of v at or above v, so the curve fills
+   the chart and the top line has its number (user, 2026-12-09: 487 gf on a 750 scale left a third empty) */
 function niceMax(v) {
-  const steps = [50, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000];
-  for (const s of steps) if (s >= v) return s;
-  return 10000;
+  if (v <= 50) return 50; /* the noise of a free probe */
+  const s = niceStep(v / 4);
+  return Math.ceil(v / s - 1e-9) * s;
 }
 
 function niceStep(raw) {
@@ -614,6 +633,12 @@ function draw(c) {
       hv.run ? "Not in this run" : "Pick a run in the list";
     return;
   }
+  if (p.st === RES.DONE && p.nc) { /* nothing touched: no curve worth a scale (user, 2026-12-09) */
+    c.empty.innerHTML = `<div class="nc"><b>Not touched</b><span>The force stayed under the Contact force ` +
+      `(${fmtNum(p.contact)} gf) the whole way</span></div>`;
+    c.info.textContent = "";
+    return;
+  }
   const v = viewOf(p);
   const any = v !== null && v.any;
   const cur = src().hb && src().hb.busy && src().hb.point === c.point;
@@ -626,7 +651,7 @@ function draw(c) {
   const ymax = c.ymax, ymin = -0.05 * ymax;
   g.font = FONT;
   const L = Math.ceil(Math.max(g.measureText(String(ymax)).width, g.measureText("mm").width)) + 14;
-  const R = 16, T = 24, B = 34;
+  const R = 16, T = 32, B = 34; /* T: "gf" over the top number, apart from it */
   const pw = W - L - R, total = H - T - B;
   const gap = strip ? 34 : 0;
   const ph = strip ? Math.round((total - gap) * 0.64) : total;
@@ -635,7 +660,7 @@ function draw(c) {
   const Y = (gf) => T + (ymax - Math.min(Math.max(gf, ymin), ymax)) / (ymax - ymin) * ph;
 
   /* force grid and ticks */
-  const ystep = niceStep(ymax / 5);
+  const ystep = niceStep(ymax / 4); /* the step niceMax() ended on */
   g.lineWidth = 1;
   g.textAlign = "right";
   g.textBaseline = "middle";
@@ -685,10 +710,10 @@ function draw(c) {
   g.textBaseline = "top";
   g.textAlign = "right";
   g.fillStyle = css("--text-secondary");
-  g.fillText(mode === "time" ? "s" : "mm", L - 8, yl);
+  if (mode !== "mm") g.fillText(mode === "time" ? "s" : "mm", L - 8, yl); /* mm: on the turn's label */
   let right = L - 8; /* where the last label ends */
   const taken = []; /* labels placed before the others: [left, right] */
-  const fits = (a, b) => a >= right + 6 && b <= W && taken.every(([c, d]) => b + 6 <= c || a >= d + 6);
+  const fits = (a, b) => a >= right + 10 && b <= W && taken.every(([c, d]) => b + 10 <= c || a >= d + 10);
   const gridAt = (x, axis) => {
     x = Math.round(x) + 0.5;
     g.strokeStyle = axis ? css("--axis") : css("--grid");
@@ -726,18 +751,26 @@ function draw(c) {
       last = p.pos[b];
       if (deep < 0 || p.pos[b] > p.pos[deep]) deep = b;
     }
-    const xstep = niceStep(Math.max(path, 0.001) / Math.max(2, Math.floor(pw / 90)));
+    /* the step from the way in (about one label per 90 px of it): the way back of a Click is fast and
+       gets what room is left */
+    let in0 = -1;
+    for (let b = bf; b <= bt && in0 < 0; b++) if (isNum(p.pos[b]) && p.pos[b] >= c0) in0 = b;
+    const inPx = deep >= 0 && in0 >= 0 ? X(at(deep)) - X(at(in0)) : pw;
+    const depth = deep >= 0 ? p.pos[deep] - c0 : path;
+    const xstep = niceStep(Math.max(depth, 0.001) / Math.max(2, Math.floor(inPx / 90)));
     const dec = decimals(xstep);
     if (deep >= 0) {
-      const x = X(at(deep)), text = (p.pos[deep] - c0).toFixed(Math.max(dec, 3));
-      const w = g.measureText(text).width;
-      if (x - w / 2 >= L && x + w / 2 <= W) {
+      const x = X(at(deep)), text = (p.pos[deep] - c0).toFixed(Math.max(dec, 3)) + " mm";
+      g.font = "600 " + FONT;
+      const w = g.measureText(text).width, a = Math.max(L, Math.min(x - w / 2, W - w));
+      if (x >= L && x <= L + pw) {
         gridAt(x, false);
-        g.textAlign = "center";
+        g.textAlign = "left";
         g.fillStyle = css("--text-primary");
-        g.fillText(text, x, yl);
-        taken.push([x - w / 2, x + w / 2]);
+        g.fillText(text, a, yl);
+        taken.push([a, a + w]);
       }
+      g.font = FONT;
     }
     let pb = -1;
     for (let b = bf; b <= bt; b++) {
@@ -752,7 +785,7 @@ function draw(c) {
           if (crop && k < 0) continue;
           const x = X(at(pb) + (val - a) / (e - a) * (at(b) - at(pb)));
           if (x < L || x > L + pw) continue;
-          if (tick(x, k === 0 ? "0" : val.toFixed(dec), css(a < e ? "--series-1" : "--series-2"))) gridAt(x, k === 0);
+          if (tick(x, k === 0 ? "0" : val.toFixed(dec), css("--text-secondary"))) gridAt(x, k === 0);
         }
       }
       pb = b;
@@ -780,11 +813,9 @@ function draw(c) {
 
   /* figures on the curve; first how the press ended when it has the options */
   const info = [];
-  if (pmode === MODE.CLICK) {
-    info.push(`Click: drop ${fmtNum(p.cdrop)} gf, ends ${fmtNum(p.crise)} gf over B, at most ${p.stroke.toFixed(3)} mm`);
-  } else if (pmode === MODE.LINEAR) {
-    info.push(`${p.stroke.toFixed(3)} mm past the contact`);
-  }
+  c.name.title = pmode === MODE.CLICK ?
+    `Click: drop ${fmtNum(p.cdrop)} gf, ends ${fmtNum(p.crise)} gf over B, at most ${p.stroke.toFixed(3)} mm` :
+    pmode === MODE.LINEAR ? `${p.stroke.toFixed(3)} mm past the contact` : "";
   /* Click: A and B of the machine (its full-rate force, smoothed), on the curve */
   if (pmode === MODE.CLICK && p.st === RES.DONE && isNum(p.ca)) {
     const xAt = (ms, mm) => { /* force against travel: at the position of the bin, on the line */
@@ -832,7 +863,6 @@ function draw(c) {
         dot(g, x, Y(pk.f), css(pk.back ? "--series-2" : "--series-1"));
         label(g, `Peak ${pk.f.toFixed(1)}`, x + 8, Y(pk.f) - 6, css("--text-primary"), "left");
       }
-      info.push(`Peak ${pk.f.toFixed(1)} gf`);
     }
   }
   c.info.textContent = info.join("   ·   ");
@@ -918,7 +948,7 @@ function draw(c) {
   }
 }
 
-/* The box at the right of a Click chart: Max A, Min B, the ratio and the OK limit (user, 2026-12-08); of
+/* The tiles under a Click chart: Max A, Min B, the ratio and the OK limit (user, 2026-12-08); of
    a Linear chart: the peak and the travel, for the customer */
 function sideUpdate(c, p) {
   const mode = p ? modeOf(p) : MODE.OLD;
@@ -940,11 +970,11 @@ function sideUpdate(c, p) {
     note = `OK below ${fmtNum(p.cmax)} %`;
   } else {
     rows.push(["Peak", val(p.peak, "gf"), ""]);
-    rows.push(["Travel past the contact", p.nc ? "&#8212;" : val(p.tmm, "mm", 3), ""]);
+    rows.push(["Travel past contact", p.nc ? "&#8212;" : val(p.tmm, "mm", 3), ""]);
     note = "Judged by the customer";
   }
-  c.side.innerHTML = rows.map(([k, v, cls]) => `<div class="k">${k}</div><div class="v ${cls}">${v}</div>`).join("") +
-    `<div class="note">${note}</div>`;
+  c.side.innerHTML = rows.map(([k, v, cls], i) => `<div class="tile"><div class="k">${k}</div><div class="v ${cls}">${v}</div>` +
+    (i === rows.length - 1 ? `<div class="note">${note}</div>` : "") + "</div>").join("");
 }
 
 function headUpdate(c) {
@@ -1251,6 +1281,7 @@ if (query.has("opt")) { /* ?opt=a,b,xmm: these options for this view only (scree
   opts = Object.assign({}, DEFAULTS);
   for (const k of on) if (k in opts && typeof opts[k] === "boolean") opts[k] = true;
   if (on.includes("xmm")) opts.xaxis = "mm";
+  if (on.includes("xtime")) opts.xaxis = "time";
   if (on.includes("xpos")) opts.xaxis = "pos";
   if (on.includes("nostrip")) opts.strip = false;
 }
