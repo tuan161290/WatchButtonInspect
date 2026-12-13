@@ -10,7 +10,9 @@
  *
  *   START left + right  both pressed within 0.5 s of each other, after both were released: start a
  *                       cycle. Holding one and pressing the other later does nothing.
- *   STOP                stop the run; when nothing runs, release the watch (fix and clamp off).
+ *   STOP                stop the run; when nothing runs, release the watch (fix and clamp off). While
+ *                       it is on (pressed, or its NC contact open) no cycle, test or dry run starts,
+ *                       from the panel, the HMI or the console (inspect_stop_input_set()).
  *   RESET               clear an error, as Reset on the Main page; silences the buzzer.
  *   EMG STOP (NC)       opened: inspect_emergency(true) (quick stop, servos off, runs refused);
  *                       closed again: inspect_emergency(false), then Reset and ORG.
@@ -20,12 +22,22 @@
  *   STOP lamp           on while nothing runs, blinking fast on an error or the emergency stop.
  *   RESET lamp          blinking fast when an error waits for Reset (not while EMG STOP is open).
  *   BUZZER              OK: one short beep; NG: three beeps; error: beeps for 5 s or until RESET/STOP.
- *   CLAMP, FIX          follow the sequence (inspect_seq.h) and STOP.
+ *   CLAMP, FIX          follow the sequence (inspect_seq.h) and STOP, on the outputs set by 'mio clamp'
+ *                       and 'mio fix' (panel_cfg_t; first machine OUT12 and OUT14; second machine no
+ *                       CLAMP and FIX on OUT12, user 2026-12-09).
+ *   BRAKE               relay of the holding brake of one drive (this machine: Z = AX3 on OUT14, user
+ *                       2026-12-09; CONFIG_PANEL_BRAKE_OUT, CONFIG_PANEL_BRAKE_AXIS). On = released:
+ *                       while that drive is in Operation enabled, or while the operator holds the
+ *                       brake button (panel_brake_hold(), Manual and Teaching pages). Off at once on
+ *                       EMG STOP; never forced from the IO monitor. The drive does not know of this
+ *                       brake (its own BRK output is not wired), so the brake follows its state 10 ms
+ *                       late; enough on this machine, where Z does not sink with the servo off and the
+ *                       brake open (user, 2026-12-09).
  *
  * IO board lost (CONFIG_PANEL_IOB_FAIL_LIMIT requests in a row without a valid reply): every input
  * reads as open, so EMG STOP and STOP are active: the machine is in emergency stop until the board
  * answers again (alarm M201). The board switches its outputs off by itself after
- * CONFIG_PANEL_IOB_WDT_MS without requests.
+ * CONFIG_PANEL_IOB_WDT_MS without requests, the brake too (it closes).
  *
  * An NC input reads as pressed when not wired: on the bench, wire 24 V to IN0 (EMG STOP) and, if STOP
  * is set to NC, to IN10, or the machine stays stopped.
@@ -60,6 +72,7 @@ typedef enum {
     PANEL_OUT_BUZZER,
     PANEL_OUT_CLAMP,
     PANEL_OUT_FIX,
+    PANEL_OUT_BRAKE, /*!< Holding brake relay: on = released */
     PANEL_OUT_COUNT,
 } panel_out_t;
 
@@ -68,6 +81,8 @@ typedef struct {
     bool stop_nc;    /*!< STOP is a normally closed contact (default: a broken wire stops the machine) */
     bool use_watch;  /*!< No cycle without a watch on the sensor (default) */
     bool buzzer;     /*!< Default on */
+    int8_t fix_ch;   /*!< IO board output of the FIX solenoid, -1: not wired */
+    int8_t clamp_ch; /*!< IO board output of the CLAMP solenoid, -1: not wired */
 } panel_cfg_t;
 
 typedef struct {
@@ -76,9 +91,10 @@ typedef struct {
     bool out[PANEL_OUT_COUNT];   /*!< Level written to each output */
     bool force;                  /*!< Outputs forced from the IO monitor */
     bool link_ok;                /*!< The IO board answers */
+    bool brake_manual;           /*!< The brake is released by the operator's button (not by the servo) */
 } panel_status_t;
 
-/** IO board channel (terminal INn / OUTn) of an input or output; nc: normally closed contact. */
+/** IO board channel (terminal INn / OUTn) of an input or output, -1 if not wired; nc: normally closed contact. */
 typedef struct {
     int ch;
     bool nc;
@@ -106,8 +122,24 @@ void panel_status(panel_status_t *out);
 void panel_link(panel_link_t *out);
 
 void panel_cfg_get(panel_cfg_t *out);
-/** Set and store. ESP_ERR_INVALID_STATE while a run is in progress. */
+/** Set and store. ESP_ERR_INVALID_STATE while a run is in progress; ESP_ERR_INVALID_ARG for a CLAMP or
+ *  FIX output that does not exist or belongs to another output (the two may not share one). */
 esp_err_t panel_cfg_set(const panel_cfg_t *cfg);
+
+/** Topology name of the drive whose holding brake is on the IO board ("AX3"), NULL if none. */
+const char *panel_brake_axis(void);
+
+/**
+ * Release the brake by hand, hold-to-run (the brake button of Manual and Teaching): call it about every
+ * 100 ms while the operator holds the button; the brake closes PANEL_BRAKE_HOLD_MS after the last call,
+ * and after PANEL_BRAKE_MAX_S held without a break. Core 0 (LVGL task).
+ * @param why set to a static reason when refused (IO board not answering, emergency stop, a run in
+ *            progress, held too long), "" otherwise; may be NULL
+ * @return ESP_OK while released, ESP_ERR_INVALID_STATE when refused, ESP_ERR_NOT_SUPPORTED without a brake
+ */
+esp_err_t panel_brake_hold(const char **why);
+#define PANEL_BRAKE_HOLD_MS 300
+#define PANEL_BRAKE_MAX_S   60
 
 /** Every lamp on for `ms` (wiring check); buzzer and solenoids are not touched. */
 void panel_lamp_test(unsigned ms);
@@ -119,7 +151,8 @@ void panel_lamp_test(unsigned ms);
  * Switched off, the outputs go back to the machine at once.
  */
 esp_err_t panel_force_mode(bool on);
-/** Set a forced output. ESP_ERR_INVALID_STATE when force mode is off. */
+/** Set a forced output. ESP_ERR_INVALID_STATE when force mode is off; ESP_ERR_NOT_SUPPORTED for the
+ *  brake, which always follows its own rule. */
 esp_err_t panel_force_set(panel_out_t o, bool on);
 
 const char *panel_in_name(panel_in_t i);

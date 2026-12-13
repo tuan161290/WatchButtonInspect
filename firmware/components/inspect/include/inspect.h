@@ -92,6 +92,10 @@ esp_err_t inspect_hold(bool on);
 
 /** The watch sensor (components/panel). used and not present: no cycle starts (INSPECT_ERR_NO_WATCH). */
 void inspect_watch_set(bool used, bool present);
+/** The STOP button of the panel (components/panel), true while it is on: pressed, or its NC contact
+ *  open. Meanwhile no cycle, test or dry run starts (INSPECT_ERR_STOP_ON), from the HMI and the console
+ *  as from the two-hand start: a STOP that is already on could not stop it (user, 2026-12-09). */
+void inspect_stop_input_set(bool active);
 
 /* ---- Status ---- */
 

@@ -15,16 +15,19 @@
  *     2026-12-06: counts while a cycle runs, then stays at the last cycle over all points that ended,
  *     inspect_status_t.tact_ms) or the step; the third what the last button did, the scanned QR
  *     code or the missing USB disk. On the right the live force;
- *   - three point cards with their chart, force (gf) against time (user, 2026-12-07; until then
- *     against the Impact position) from shortly before the force reaches the point's Contact force to
- *     shortly after it falls below it again (view_of), drawn while the cycle presses (inspect_curve():
+ *   - a card per enabled point (user, 2026-12-09: as many cards as points), with its chart, force (gf)
+ *     against the Impact position in mm past the taught Start (user, 2026-12-09; from 2026-12-07 until
+ *     then against time): from shortly before the force reaches the point's Contact force in to the
+ *     deepest the press goes, then the way back on to the right (view_of), drawn while the cycle
+ *     presses (inspect_curve():
  *     pressing and standing at End in the accent colour, releasing in grey), each with its point and
  *     OK, NG or Now; the card of an NG point has a red stroke, the point being pressed an accent one;
  *   - the operator buttons ORG, Reset, Bypass sensor, Start and Stop (user, 2026-12-08: Start and
  *     Bypass sensor stay on the screen).
- * The result of the last cycle stands until the next start. The charts show three enabled points at a time: they follow the
- * cycle, and a short tap on one shows the next three. Dry run and Unload are left out for now (console
- * 'insp dry', 'insp goto load').
+ * The result of the last cycle stands until the next start. The cards share the width equally, at most
+ * three on the screen: more points are shown in pages of the same size (4 points: 2 and 2; 5: 3 and 2,
+ * the cards keep their width), which follow the cycle, and a short tap on a card shows the next page.
+ * Dry run and Unload are left out for now (console 'insp dry', 'insp goto load').
  *
  * Click and Linear (user, 2026-12-08, the customer's method; inspect_recipe.h; until then the force
  * was judged in zones): a Click point shows a dot at A (the top) and B (the bottom of the click) with
@@ -64,21 +67,22 @@
 #include "result.h"
 
 #define POLL_MS     200
-#define N_CHARTS    3
+#define N_CHARTS    3 /* cards on the screen at most; more points are shown in pages */
 #define BTN_H       HMI_BTN_H /* bottom row */
 #define HDR_H       40
 #define BAR_H       96 /* InfoBar */
 #define BAR_ICON    48
 #define MESSAGE_MS  6000 /* then the line shows the QR code or the missing disk again */
 #define NONE        "\xE2\x80\x94"
-#define CHART_PAD_B 15 /* under the plot: the time labels */
+#define CHART_PAD_B 15 /* under the plot: the position labels */
 #define SMALL_BTN_H 30 /* Test, Set Start on a card */
 
 typedef struct {
     lv_obj_t *card, *num; /* small charts only: the card (its stroke) and "P1" */
     int8_t look;          /* card_look() drawn: 0 plain, 1 pressed now, 2 NG; -1 none yet */
+    int8_t shown;         /* small charts: card shown 1, hidden 0, -1 not yet */
     lv_obj_t *name, *tag, *chart, *empty, *ymax;
-    lv_obj_t *x0, *x1, *x2;            /* under the plot: the time at the left, the middle, the right */
+    lv_obj_t *x0, *x1, *x2;            /* under the plot: the position at the left, the middle, the right */
     lv_obj_t *mark[2], *mark_label[2]; /* Click: a dot at A (the top) and B (the bottom of the click) */
     lv_obj_t *sum;                     /* small chart: the click ratio, the peak, or why NG */
     lv_obj_t *test_btn, *set_btn;      /* Test this point; Set Start to the contact of a test */
@@ -94,7 +98,8 @@ static EXT_RAM_BSS_ATTR inspect_view_t s_v;
 static EXT_RAM_BSS_ATTR inspect_recipe_t s_r;
 static EXT_RAM_BSS_ATTR result_status_t s_res;
 static EXT_RAM_BSS_ATTR inspect_curve_t s_curve;
-static EXT_RAM_BSS_ATTR int32_t s_ys[INSPECT_CURVE_BINS];
+/* The two series of a chart being drawn (the way in, the way back): position um, force gf x 10 */
+static EXT_RAM_BSS_ATTR int32_t s_xs[2][INSPECT_CURVE_BINS + 1], s_ys[2][INSPECT_CURVE_BINS + 1];
 
 static EXT_RAM_BSS_ATTR struct {
     lv_obj_t *root;
@@ -113,9 +118,11 @@ static EXT_RAM_BSS_ATTR struct {
     lv_obj_t *org_btn, *org_label, *org_icon, *homed_dot;
     int8_t homed_shown;  /* the same for the homed dot on ORG */
     int8_t busy_shown;   /* Start, ORG and the recipe shown as unavailable while a run is busy */
+    lv_obj_t *charts; /* the row of the cards: a grid of one column per card */
+    int8_t cols;      /* columns of that grid, 0: not set yet */
     chart_t ch[N_CHARTS];
     uint32_t msg_at; /* when the last action wrote the message line, 0: long ago */
-    int group;    /* which three enabled points the charts show */
+    int group;    /* which page of enabled points the cards show */
     int followed; /* point the charts last jumped to */
     lv_timer_t *poll;
 } s_m;
@@ -391,7 +398,7 @@ static void next_group_cb(lv_event_t *e)
     s_m.group++; /* update() wraps it */
 }
 
-/* Long press on a chart: the details of its point (a short tap shows the next three points) */
+/* Long press on a chart: the details of its point (a short tap shows the next page of points) */
 static void chart_hold_cb(lv_event_t *e)
 {
     const chart_t *c = lv_event_get_user_data(e);
@@ -452,6 +459,9 @@ static const char *test_blocked(int p)
     }
     if (!s_pst.link_ok) {
         return "The IO board does not answer: the watch cannot be held.";
+    }
+    if (s_pst.active[PANEL_IN_STOP]) {
+        return "STOP is on (IN10): release it, or check its wire. While it is on it could not stop the test.";
     }
     if (!s_v.force_ok) {
         return "No load cell reading.";
@@ -580,9 +590,10 @@ static lv_obj_t *corner_label(lv_obj_t *parent, lv_align_t align)
     return l;
 }
 
-/* The chart of a point, growing to fill its card: force against time from the start of the press,
- * through End to the end of the release (a hill); the scale in the corners: top-left the force range,
- * along the bottom the time. A Click point gets a dot at A and B. */
+/* The chart of a point, growing to fill its card: force against the Impact position, the way in on the
+ * left half, the way back on the right (view_of; a scatter chart); the scale in the corners: top-left
+ * the force range, along the bottom the position in mm past the taught Start (left, the turn, right). A
+ * Click point gets a dot at A and B. */
 static void chart_body(lv_obj_t *card, chart_t *c, bool big)
 {
     lv_obj_t *area = hmi_box(card, -1, 0);
@@ -592,7 +603,7 @@ static void chart_body(lv_obj_t *card, chart_t *c, bool big)
     c->chart = lv_chart_create(area);
     lv_obj_set_size(c->chart, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_pad_all(c->chart, 0, 0);
-    lv_obj_set_style_pad_bottom(c->chart, CHART_PAD_B, 0); /* room for the time labels */
+    lv_obj_set_style_pad_bottom(c->chart, CHART_PAD_B, 0); /* room for the position labels */
     lv_obj_set_style_radius(c->chart, 0, 0);
     lv_obj_set_style_bg_opa(c->chart, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(c->chart, 0, 0);
@@ -602,9 +613,9 @@ static void chart_body(lv_obj_t *card, chart_t *c, bool big)
     lv_obj_set_style_width(c->chart, 0, LV_PART_INDICATOR);
     lv_obj_set_style_height(c->chart, 0, LV_PART_INDICATOR);
     lv_obj_set_clickable(c->chart, false);
-    lv_chart_set_type(c->chart, LV_CHART_TYPE_LINE);
+    lv_chart_set_type(c->chart, LV_CHART_TYPE_SCATTER);
     lv_chart_set_point_count(c->chart, INSPECT_CURVE_BINS);
-    lv_chart_set_div_line_count(c->chart, 5, 0); /* force lines only: the labels give the time */
+    lv_chart_set_div_line_count(c->chart, 5, 3); /* force lines, and the turn in the middle (the labels give the position) */
     c->release = lv_chart_add_series(c->chart, HMI_C(HMI_RING), LV_CHART_AXIS_PRIMARY_Y);
     c->press = lv_chart_add_series(c->chart, HMI_C(HMI_ACCENT), LV_CHART_AXIS_PRIMARY_Y);
     lv_chart_set_all_values(c->chart, c->release, LV_CHART_POINT_NONE);
@@ -630,14 +641,14 @@ static void chart_body(lv_obj_t *card, chart_t *c, bool big)
     c->point = -2; /* set on the first update */
 }
 
-static void build_chart(lv_obj_t *row, chart_t *c)
+/* The card of a point in column `col` of the cards' grid */
+static void build_chart(lv_obj_t *row, chart_t *c, int col)
 {
     lv_obj_t *card = hmi_card(row, 10, 12, 6);
     c->card = card;
     c->look = -1;
-    lv_obj_set_width(card, 0);
-    lv_obj_set_height(card, LV_PCT(100));
-    lv_obj_set_flex_grow(card, 1);
+    c->shown = -1;
+    lv_obj_set_grid_cell(card, LV_GRID_ALIGN_STRETCH, col, 1, LV_GRID_ALIGN_STRETCH, 0, 1);
     lv_obj_set_clickable(card, true);
     lv_obj_add_event_cb(card, next_group_cb, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(card, chart_hold_cb, LV_EVENT_LONG_PRESSED, c);
@@ -809,78 +820,75 @@ static float nice_max(float v)
     return 10000.0f;
 }
 
-/* Where a time (ms from the start of the press) and a force fall on the plot of a chart. The time
- * axis runs from t0_ms to t0_ms + span_ms: point j of the series is bin j after t0_ms (chart_draw). */
+/* Where a position on the way in (mm past the taught Start) and a force fall on the plot of a chart */
 typedef struct {
-    int32_t w, h;   /* plot area, px */
-    float t0_ms;    /* the time at the left edge */
-    float span_ms;  /* from the left edge to the right one */
-    float ymax;     /* top of the force scale; the axis starts at -0.05 ymax (chart_draw) */
+    int32_t w, h;  /* plot area, px */
+    float x0_mm;   /* the position at the left edge */
+    float span_mm; /* from the left edge to the right one (the way in and back, unfolded) */
+    float ymax;    /* top of the force scale; the axis starts at -0.05 ymax (chart_draw) */
 } plot_t;
 
-static int32_t plot_x(const plot_t *p, float ms)
+static int32_t plot_x(const plot_t *p, float mm)
 {
-    const int32_t x = (int32_t)lroundf((ms - p->t0_ms) / p->span_ms * (float)p->w);
+    const int32_t x = (int32_t)lroundf((mm - p->x0_mm) / p->span_mm * (float)p->w);
     return x < 0 ? 0 : x > p->w ? p->w : x;
 }
 
-/* What a chart shows of the curve (user, 2026-12-07): from VIEW_PAD_MS before the force first reached
- * the point's Contact force on the way in to VIEW_PAD_MS after it last fell below it on the way back;
- * time 0 at that first reach. Before the force reaches it nothing is shown; a press that
- * never reached it is shown whole, from its start. While the press runs the end is expected (as long
- * back from End as in, after the dwell); it is set once the force has fallen below Contact force. */
-#define VIEW_PAD_MS 100.0f
+/* What a chart shows of the curve (user, 2026-12-09: force against the position, the way back drawn on
+ * to the right, not back over the way in): the axis is the travel unfolded. The left half goes in from
+ * a little before where the force first reached the point's Contact force to the turn, the deepest the
+ * press went (while it still goes in: where it will end, stroke_mm past that contact, End); the dwell
+ * there is upright at the middle; the right half comes back from the turn to the same place. Before the
+ * force reaches Contact force nothing is shown; a press that never reached it is shown whole. */
+#define VIEW_PAD_MM  0.02f /* at least, before the contact; else 5 % of the press past it */
+#define VIEW_SPAN_MM 0.025f /* the narrowest way in */
 
 typedef struct {
-    float from, to; /* ms from the start of the press */
-    float zero;     /* time 0 of the axis labels */
+    float from, turn; /* mm past the taught Start: the left (and right) edge, the middle */
 } view_t;
+
+/* Where a position falls on the unfolded axis: as it is on the way in, mirrored at the turn on the way back */
+static float view_x(const view_t *v, float mm, bool back)
+{
+    return back ? 2.0f * v->turn - mm : mm;
+}
 
 static bool view_of(const inspect_press_t *q, view_t *v)
 {
     const inspect_curve_t *c = &s_curve;
-    const float bin = c->bin_ms, thr = q->contact_gf;
-    if (!(bin > 0.0f)) {
+    float lo = INFINITY, hi = -INFINITY, contact = NAN;
+    for (int b = 0; b < INSPECT_CURVE_BINS; b++) {
+        const float x = c->pos[b], in = c->press[b], back = c->release[b];
+        if (isnan(x) || (isnan(in) && isnan(back))) {
+            continue;
+        }
+        lo = fminf(lo, x);
+        hi = fmaxf(hi, x);
+        if (isnan(contact) && !isnan(in) && in >= q->contact_gf) {
+            contact = x;
+        }
+    }
+    if (!(hi >= lo)) {
         return false;
     }
-    int first = -1, last = -1, data = -1;
-    for (int b = 0; b < INSPECT_CURVE_BINS; b++) {
-        const float in = c->press[b], back = c->release[b];
-        data = isnan(in) && isnan(back) ? data : b;
-        if (first < 0 && !isnan(in) && in >= thr) {
-            first = b;
-        }
-        if ((!isnan(in) && in >= thr) || (!isnan(back) && back >= thr)) {
-            last = b;
-        }
-    }
     const bool backing = !isnan(c->back_ms);
-    if (first < 0) { /* not reached yet; or never: the whole press */
-        v->from = 0.0f;
-        v->to = c->end_ms;
-        v->zero = 0.0f;
-        return backing && data >= 0;
+    if (isnan(contact)) { /* not reached yet; or never: the whole press */
+        v->from = lo;
+        v->turn = fmaxf(hi, lo + VIEW_SPAN_MM);
+        return backing;
     }
-    const float contact = (float)first * bin;
-    v->zero = contact;
-    v->from = contact - VIEW_PAD_MS;
-    if (backing && data > last) {
-        v->to = (float)(last + 1) * bin + VIEW_PAD_MS; /* fallen below it: samples after the last above */
-    } else {
-        const float at_end = isnan(c->at_end_ms) ? c->end_ms : c->at_end_ms;
-        const float back = backing ? c->back_ms : at_end + (float)q->dwell_ms;
-        v->to = back + fmaxf(at_end - contact, 0.0f) + VIEW_PAD_MS;
-    }
-    v->from = fmaxf(v->from, 0.0f);
-    v->to = fminf(v->to, fmaxf(c->end_ms, v->from + 2.0f * bin));
+    const float end = backing ? hi : fmaxf(hi, contact + q->stroke_mm);
+    const float pad = fmaxf(VIEW_PAD_MM, 0.05f * (end - contact));
+    v->from = fmaxf(contact - pad, lo);
+    v->turn = fmaxf(end, v->from + VIEW_SPAN_MM);
     return true;
 }
 
-/* A time on the axis, s, with no "-0.00" */
-static void time_text(char *t, size_t n, float ms, bool unit)
+/* A position on the axis, mm, with no "-0.00" */
+static void mm_text(char *t, size_t n, float mm, bool unit)
 {
-    const float s = fabsf(ms) < 5.0f ? 0.0f : ms / 1000.0f;
-    snprintf(t, n, fabsf(s) < 9.995f ? (unit ? "%.2f s" : "%.2f") : (unit ? "%.1f s" : "%.1f"), (double)s);
+    mm = fabsf(mm) < 0.005f ? 0.0f : mm;
+    snprintf(t, n, unit ? "%.2f mm" : "%.2f", (double)mm);
 }
 
 static int32_t plot_y(const plot_t *p, float gf)
@@ -912,17 +920,15 @@ static void marks_draw(chart_t *c, const inspect_press_t *q, const inspect_resul
     const bool click = on && q->mode == INSPECT_MODE_CLICK;
     const uint32_t color = !judged ? HMI_TEXT_2 : r->verdict == INSPECT_V_OK ? HMI_SUCCESS : HMI_CRITICAL;
     for (int i = 0; i < 2; i++) {
-        /* on the vertex of its bin: the chart puts bin b at b x bin_ms */
-        const float bin = s_curve.bin_ms;
-        const float ms = bin > 0.0f ? floorf(s_curve.click_ms[i] / bin) * bin : s_curve.click_ms[i];
+        const float mm = i ? r->click_b_mm : r->click_a_mm;
         const float gf = i ? r->click_b_gf : r->click_a_gf;
-        const bool show = click && judged && !isnan(ms) && !isnan(gf) && ms >= p->t0_ms && ms <= p->t0_ms + p->span_ms;
+        const bool show = click && judged && !isnan(mm) && !isnan(gf) && mm >= p->x0_mm && mm <= p->x0_mm + p->span_mm;
         lv_obj_set_hidden(c->mark[i], !show);
         lv_obj_set_hidden(c->mark_label[i], !show);
         if (!show) {
             continue;
         }
-        const int32_t x = plot_x(p, ms), y = plot_y(p, gf), d = lv_obj_get_width(c->mark[i]);
+        const int32_t x = plot_x(p, mm), y = plot_y(p, gf), d = lv_obj_get_width(c->mark[i]);
         lv_obj_set_pos(c->mark[i], x - d / 2, y - d / 2);
         lv_obj_set_style_bg_color(c->mark[i], HMI_C(color), 0);
         char t[24];
@@ -946,7 +952,7 @@ static void marks_draw(chart_t *c, const inspect_press_t *q, const inspect_resul
 static void chart_draw(chart_t *c, const inspect_press_t *q, const inspect_result_t *r)
 {
     float top = 0.0f;
-    view_t v = {0.0f, 0.0f, 0.0f};
+    view_t v = {0.0f, 0.0f};
     const bool any = view_of(q, &v);
     for (int b = 0; b < INSPECT_CURVE_BINS; b++) {
         if (!isnan(s_curve.press[b])) {
@@ -960,43 +966,62 @@ static void chart_draw(chart_t *c, const inspect_press_t *q, const inspect_resul
     const float ymax = nice_max(top * 1.08f);
     lv_chart_set_axis_range(c->chart, LV_CHART_AXIS_PRIMARY_Y, (int32_t)lroundf(-ymax * 0.5f),
                             (int32_t)lroundf(ymax * 10.0f));
-    /* The time axis over the view (view_of): point j at bin s0 + j, as many as that takes */
-    const float bin = s_curve.bin_ms;
-    int s0 = any ? (int)floorf(v.from / bin) : 0;
-    s0 = s0 < 0 ? 0 : s0 > INSPECT_CURVE_BINS - 2 ? INSPECT_CURVE_BINS - 2 : s0;
-    int n = any ? (int)ceilf((v.to - (float)s0 * bin) / bin) + 1 : 2;
-    n = n < 2 ? 2 : n > INSPECT_CURVE_BINS - s0 ? INSPECT_CURVE_BINS - s0 : n;
-    const float t0_ms = (float)s0 * bin, span_ms = (float)(n - 1) * bin;
-    if ((int)lv_chart_get_point_count(c->chart) != n) {
-        lv_chart_set_point_count(c->chart, (uint32_t)n);
+    /* The unfolded position axis over the view (view_of), in um. Each series in time order: the way in
+     * (and the dwell at End, where the force falls at one place), then the way back on to the right; the
+     * bins inside the view. */
+    const float right = view_x(&v, v.from, true);
+    lv_chart_set_axis_range(c->chart, LV_CHART_AXIS_PRIMARY_X, (int32_t)lroundf(v.from * 1000.0f),
+                            (int32_t)lroundf(right * 1000.0f));
+    int n[2] = {0, 0};
+    for (int b = 0; any && b < INSPECT_CURVE_BINS; b++) {
+        const float mm = s_curve.pos[b];
+        if (isnan(mm) || mm < v.from - 0.001f || mm > v.turn + 0.001f) {
+            continue;
+        }
+        for (int k = 0; k < 2; k++) {
+            const float y = k ? s_curve.release[b] : s_curve.press[b];
+            if (isnan(y)) {
+                continue;
+            }
+            if (k && n[1] == 0 && n[0] > 0) { /* the way back starts on the last point of the way in */
+                s_xs[1][0] = s_xs[0][n[0] - 1];
+                s_ys[1][0] = s_ys[0][n[0] - 1];
+                n[1] = 1;
+            }
+            s_xs[k][n[k]] = (int32_t)lroundf(view_x(&v, mm, k) * 1000.0f);
+            s_ys[k][n[k]] = (int32_t)lroundf(y * 10.0f);
+            n[k]++;
+        }
+    }
+    const int cnt = n[0] > n[1] ? (n[0] > 1 ? n[0] : 2) : (n[1] > 1 ? n[1] : 2);
+    if ((int)lv_chart_get_point_count(c->chart) != cnt) {
+        lv_chart_set_point_count(c->chart, (uint32_t)cnt);
     }
     for (int k = 0; k < 2; k++) {
-        const float *src = k ? s_curve.release : s_curve.press;
-        for (int j = 0; j < n; j++) {
-            const int b = s0 + j;
-            float y = any ? src[b] : NAN;
-            /* the way back starts on the last point of the way in: one line through the turn */
-            if (any && k && isnan(y) && j + 1 < n && !isnan(src[b + 1])) {
-                y = s_curve.press[b];
-            }
-            s_ys[j] = isnan(y) ? LV_CHART_POINT_NONE : (int32_t)lroundf(y * 10.0f);
+        lv_chart_series_t *ser = k ? c->release : c->press;
+        int32_t *xa = lv_chart_get_series_x_array(c->chart, ser), *ya = lv_chart_get_series_y_array(c->chart, ser);
+        for (int j = 0; j < cnt; j++) { /* straight into the series, one refresh for all */
+            xa[j] = j < n[k] ? s_xs[k][j] : 0;
+            ya[j] = j < n[k] ? s_ys[k][j] : LV_CHART_POINT_NONE;
         }
-        lv_chart_set_series_values(c->chart, k ? c->release : c->press, s_ys, (size_t)n);
+        lv_chart_set_x_start_point(c->chart, ser, 0);
     }
+    lv_chart_refresh(c->chart);
     char t[24];
-    time_text(t, sizeof(t), t0_ms - v.zero, false);
+    const float span = right - v.from;
+    mm_text(t, sizeof(t), v.from, false); /* in from here, */
     hmi_set_text(c->x0, any ? t : "");
-    time_text(t, sizeof(t), t0_ms + span_ms / 2.0f - v.zero, false);
+    mm_text(t, sizeof(t), v.turn, false); /* down to the turn, */
     hmi_set_text(c->x1, any ? t : "");
-    time_text(t, sizeof(t), t0_ms + span_ms - v.zero, true);
+    mm_text(t, sizeof(t), v.from, true); /* back up to where it came in */
     hmi_set_text(c->x2, any ? t : "");
     snprintf(t, sizeof(t), "%.0f gf", (double)ymax);
     hmi_set_text(c->ymax, t);
-    const bool pressing = !any && bin > 0.0f && s_v.seq.busy && s_v.seq.point == c->point; /* not yet touched */
+    const bool pressing = !any && s_curve.bin_ms > 0.0f && s_v.seq.busy && s_v.seq.point == c->point; /* not yet touched */
     hmi_set_text(c->empty, any ? "" : pressing ? "Pressing" : "Waiting for the press");
     lv_obj_update_layout(c->chart);
-    const plot_t p = {lv_obj_get_width(c->chart), lv_obj_get_height(c->chart) - CHART_PAD_B, t0_ms, span_ms, ymax};
-    marks_draw(c, q, r, &p, any && span_ms > 0.0f && p.w > 0 && p.h > 0);
+    const plot_t p = {lv_obj_get_width(c->chart), lv_obj_get_height(c->chart) - CHART_PAD_B, v.from, span, ymax};
+    marks_draw(c, q, r, &p, any && span > 0.0f && p.w > 0 && p.h > 0);
 }
 
 /* Under a small chart: the click ratio (Click), the peak (Linear), or why NG */
@@ -1047,6 +1072,31 @@ static void card_look(chart_t *c, int look)
     lv_obj_set_style_border_width(c->card, look == 1 ? 2 : 1, 0);
     lv_obj_set_style_pad_ver(c->card, look == 1 ? 9 : 10, 0);
     lv_obj_set_style_pad_hor(c->card, look == 1 ? 11 : 12, 0);
+}
+
+/* The cards in `cols` equal columns (one per point on the page); card k sits in column k. */
+static void cards_columns(int cols)
+{
+    _Static_assert(N_CHARTS == 3, "cols_dsc lists 1 to N_CHARTS columns");
+    static const int32_t cols_dsc[N_CHARTS][N_CHARTS + 1] = {
+        {LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST},
+        {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST},
+        {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST},
+    };
+    static const int32_t rows_dsc[] = {LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
+    if (cols != s_m.cols) {
+        s_m.cols = (int8_t)cols;
+        lv_obj_set_grid_dsc_array(s_m.charts, cols_dsc[cols - 1], rows_dsc);
+    }
+}
+
+/* Show or hide a card; a hidden card leaves its column empty */
+static void card_show(chart_t *c, bool show)
+{
+    if (c->shown != (int8_t)show) {
+        c->shown = (int8_t)show;
+        hmi_show(c->card, show);
+    }
 }
 
 static void chart_update(chart_t *c, int point)
@@ -1490,22 +1540,27 @@ static void update(void)
     hmi_set_text(s_m.step_label, t);
     lv_obj_set_style_text_color(s_m.step_label, HMI_C(color), 0);
 
-    /* The charts: three enabled points in recipe order, those around the point being worked on */
+    /* The cards: one per enabled point, in recipe order, at most N_CHARTS on the screen. More points
+     * go in pages of `per` cards (balanced: 4 points 2 + 2, 5 points 3 + 2), the page of the point being
+     * worked on. No enabled point: one card that says so. */
+    const int groups = n_on > N_CHARTS ? (n_on + N_CHARTS - 1) / N_CHARTS : 1;
+    const int per = n_on > 1 ? (n_on + groups - 1) / groups : 1;
+    cards_columns(per);
     if (st->busy && st->point != s_m.followed && cur >= 0) {
-        s_m.group = cur / N_CHARTS;
+        s_m.group = cur / per;
     }
     s_m.followed = st->busy ? st->point : -1;
-    const int groups = n_on > N_CHARTS ? (n_on + N_CHARTS - 1) / N_CHARTS : 1;
     s_m.group %= groups;
     int k = 0, on = 0;
-    for (int i = 0; i < s_r.n_points && k < N_CHARTS; i++) {
-        if (s_r.pt[i].enabled && on++ >= s_m.group * N_CHARTS) {
+    for (int i = 0; i < s_r.n_points && k < per; i++) {
+        if (s_r.pt[i].enabled && on++ >= s_m.group * per) {
+            card_show(&s_m.ch[k], true);
             chart_update(&s_m.ch[k++], i);
         }
     }
     if (groups > 1) {
-        const int first = s_m.group * N_CHARTS + 1;
-        const int last = first + N_CHARTS - 1 < n_on ? first + N_CHARTS - 1 : n_on;
+        const int first = s_m.group * per + 1;
+        const int last = first + per - 1 < n_on ? first + per - 1 : n_on;
         snprintf(t, sizeof(t), "Points %d\xE2\x80\x93%d of %d", first, last, n_on);
         hmi_set_text(s_m.pages, t);
     } else {
@@ -1542,8 +1597,9 @@ static void update(void)
         lv_obj_set_style_text_color(s_m.message, HMI_C(missing ? HMI_CRITICAL : s_res.qr[0] ? HMI_TEXT : HMI_CAUTION), 0);
     }
 
-    while (k < N_CHARTS) {
-        chart_update(&s_m.ch[k++], -1);
+    for (; k < N_CHARTS; k++) { /* past the points of this page: hidden, but "No point" alone */
+        card_show(&s_m.ch[k], n_on == 0 && k == 0);
+        chart_update(&s_m.ch[k], -1);
     }
     if (s_dt.ov) {
         details_update();
@@ -1598,11 +1654,12 @@ void hmi_page_main_create(lv_obj_t *page)
 
     build_bar(s_m.root);
 
-    lv_obj_t *charts = hmi_box(s_m.root, LV_FLEX_FLOW_ROW, 12);
-    lv_obj_set_width(charts, LV_PCT(100));
-    lv_obj_set_flex_grow(charts, 1);
+    s_m.charts = hmi_box(s_m.root, -1, 0); /* a grid: update() gives it one column per card */
+    lv_obj_set_style_pad_column(s_m.charts, 12, 0);
+    lv_obj_set_width(s_m.charts, LV_PCT(100));
+    lv_obj_set_flex_grow(s_m.charts, 1);
     for (int k = 0; k < N_CHARTS; k++) {
-        build_chart(charts, &s_m.ch[k]);
+        build_chart(s_m.charts, &s_m.ch[k], k);
     }
 
     lv_obj_t *bottom = hmi_box(s_m.root, LV_FLEX_FLOW_ROW, HMI_GAP);

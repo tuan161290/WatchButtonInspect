@@ -216,6 +216,7 @@ typedef enum {
     INSPECT_ERR_NO_CODE,      /*!< A QR code is required and none was scanned (inspect_run only) */
     INSPECT_ERR_NO_WATCH,     /*!< The sensor sees no watch in the fixture (inspect_run only) */
     INSPECT_ERR_XA_OFF,       /*!< X or A stood more than a few units from the point, also after moves sent again */
+    INSPECT_ERR_STOP_ON,      /*!< STOP of the panel on: pressed, or its NC contact open (inspect_run only) */
     INSPECT_ERR_COUNT,
 } inspect_err_t;
 

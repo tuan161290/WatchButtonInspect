@@ -39,6 +39,10 @@
  * first if the machine setup uses it) so the points are taught on a held watch; it stays held on the other pages until switched off
  * here, by STOP on the panel, or at the end of a cycle. Holding it no longer needs Force on the IO page.
  *
+ * Release brake (user, 2026-12-09): on a machine whose vertical axis has its motor brake on the IO
+ * board (panel.h), a hold-to-run button in the header opens it with the servo off, to move that axis
+ * by hand to a point (hmi_brake.c).
+ *
  * Every change is saved at once (inspect_recipe_put, machine store). A run in progress keeps the
  * recipe it started with; while a cycle or homing runs the editing buttons are refused.
  */
@@ -1595,6 +1599,7 @@ void hmi_teach_create(lv_obj_t *root)
     memset(&s_t, 0, sizeof(s_t));
     lv_obj_t *head = hmi_page_header(root, "Teaching", "", HMI_TEXT_2);
     s_t.caption = lv_obj_get_child(head, 1);
+    hmi_brake_button(head, LV_SIZE_CONTENT, HMI_HDR_BTN_H, message); /* NULL without a brake */
     /* Hold watch: a ToggleSwitch with its label, the whole of it a touch target */
     lv_obj_t *hold = hmi_box(head, LV_FLEX_FLOW_ROW, 10);
     lv_obj_set_height(hold, HMI_HDR_BTN_H);

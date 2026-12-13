@@ -5,7 +5,8 @@
  * inspect_seq.c (texts) are compiled for real.
  *
  * The customer's method (inspect_recipe.h): HOME, BACK and BOTTOM Click, TOP Linear. HOME's click is
- * (180 - 105) / 180 = 41.7 %, NG below 35 %; SIM_CLICK=ok makes its limit 45 % (OK).
+ * (180 - 105) / 180 = 41.7 %, NG below 35 %; SIM_CLICK=ok makes its limit 45 % (OK). SIM_POINTS=n: n
+ * points instead, all enabled.
  */
 
 #include <math.h>
@@ -34,11 +35,15 @@ static void init(void)
     inspect_recipe_init(&s_r, "Watch 7 44mm");
     const int32_t pts[4][3] = {{120500, 9000, 11000}, {120500, 27000, 11400}, {96000, 9000, 10800}, {96000, 27000, 10900}};
     static const char *const names[4] = {"HOME", "BACK", "TOP", "BOTTOM"};
-    for (int i = 0; i < 4; i++) {
-        inspect_recipe_add(&s_r, -1, names[i], pts[i]);
-        inspect_press_set_mode(&s_r.pt[i].press, i == 2 ? INSPECT_MODE_LINEAR : INSPECT_MODE_CLICK);
+    const char *np = getenv("SIM_POINTS"); /* SIM_POINTS=n: n points, all enabled (Main: a card each) */
+    const int n = np ? atoi(np) : 4;
+    for (int i = 0; i < n && i < INSPECT_MAX_POINTS; i++) {
+        inspect_recipe_add(&s_r, -1, names[i % 4], pts[i % 4]);
+        inspect_press_set_mode(&s_r.pt[i].press, i % 4 == 2 ? INSPECT_MODE_LINEAR : INSPECT_MODE_CLICK);
     }
-    s_r.pt[3].enabled = 0;
+    if (!np) {
+        s_r.pt[3].enabled = 0;
+    }
     if (getenv("SIM_CLICK") && strcmp(getenv("SIM_CLICK"), "ok") == 0) { /* HOME's click OK below 45 % */
         s_r.pt[0].press.click_max_pct = 45.0f;
     }
@@ -173,10 +178,12 @@ bool inspect_curve(int point, inspect_curve_t *out)
         const double x = back ? end - (t - t_back) * vb : sb + t * v;
         out->press[b] = NAN;
         out->release[b] = NAN;
+        out->pos[b] = NAN;
         if (t > out->end_ms || (point == 1 && (back || x > 0.27)) || point >= 2) {
             continue;
         }
         const float f = tactile_gf(point == 1 ? x + 0.03 : x) * (point == 1 ? 0.95f : 1.0f);
+        out->pos[b] = (float)(x < end ? x : end); /* stands at End during the dwell */
         if (back) {
             out->release[b] = f > 25.0f ? f - 25.0f : 0.0f;
         } else {
@@ -284,7 +291,8 @@ esp_err_t loadcell_set_filter(int n)
 }
 
 /* ---- Operator panel (panel.h): EMG and STOP closed, START left pressed, a watch, a cycle running;
- *      SIM_IOB_OFFLINE=1 in the environment: the IO board does not answer ---- */
+ *      SIM_IOB_OFFLINE=1 in the environment: the IO board does not answer. The brake of AX3 on OUT14 is
+ *      released by its servo; SIM_BRAKE=hand: by the brake button. FIX is not wired. ---- */
 
 #include <stdlib.h>
 #include "panel.h"
@@ -297,12 +305,12 @@ static bool iob_offline(void)
 
 static bool s_force;
 static bool s_forced[PANEL_OUT_COUNT];
-static panel_cfg_t s_pcfg = {.stop_nc = true, .use_watch = true, .buzzer = true};
+static panel_cfg_t s_pcfg = {.stop_nc = true, .use_watch = true, .buzzer = true, .fix_ch = -1, .clamp_ch = 12};
 
 void panel_status(panel_status_t *out)
 {
     static const bool closed[PANEL_IN_COUNT] = {true, true, false, true, false, true};
-    static const bool outs[PANEL_OUT_COUNT] = {false, false, true, false, false, false, true, true};
+    static const bool outs[PANEL_OUT_COUNT] = {false, false, true, false, false, false, true, true, true};
     out->link_ok = !iob_offline();
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
         out->closed[i] = out->link_ok && closed[i] && !(i == PANEL_IN_STOP && getenv("SIM_STOP")); /* STOP open */
@@ -312,6 +320,7 @@ void panel_status(panel_status_t *out)
         out->out[o] = s_force ? s_forced[o] : outs[o];
     }
     out->force = s_force;
+    out->brake_manual = getenv("SIM_BRAKE") != NULL;
 }
 
 esp_err_t panel_force_mode(bool on)
@@ -345,7 +354,7 @@ const char *panel_in_name(panel_in_t i)
 
 const char *panel_out_name(panel_out_t o)
 {
-    static const char *const n[PANEL_OUT_COUNT] = {"OK lamp", "NG lamp", "START lamp", "STOP lamp", "RESET lamp", "BUZZER", "CLAMP", "FIX"};
+    static const char *const n[PANEL_OUT_COUNT] = {"OK lamp", "NG lamp", "START lamp", "STOP lamp", "RESET lamp", "BUZZER", "CLAMP", "FIX", "BRAKE"};
     return n[o];
 }
 
@@ -357,7 +366,20 @@ panel_io_info_t panel_in_info(panel_in_t i)
 
 panel_io_info_t panel_out_info(panel_out_t o)
 {
-    return (panel_io_info_t){.ch = 2 * (int)o};
+    return (panel_io_info_t){.ch = o == PANEL_OUT_BRAKE ? 14 : o == PANEL_OUT_FIX ? s_pcfg.fix_ch : 2 * (int)o};
+}
+
+const char *panel_brake_axis(void)
+{
+    return "AX3";
+}
+
+esp_err_t panel_brake_hold(const char **why)
+{
+    if (why) {
+        *why = "";
+    }
+    return ESP_OK;
 }
 
 /* ---- Load cell calibration (loadcell.h) ---- */

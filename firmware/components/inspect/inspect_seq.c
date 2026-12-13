@@ -1625,6 +1625,7 @@ const char *inspect_err_text(uint8_t err)
         [INSPECT_ERR_NO_CODE] = "Scan the QR code first",
         [INSPECT_ERR_NO_WATCH] = "No watch in the fixture",
         [INSPECT_ERR_XA_OFF] = "X or A not exactly on the point",
+        [INSPECT_ERR_STOP_ON] = "STOP is on (pressed, or its wire open)",
     };
     return err < INSPECT_ERR_COUNT && t[err] ? t[err] : "?";
 }

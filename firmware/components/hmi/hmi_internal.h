@@ -357,6 +357,11 @@ void hmi_manual_open(hmi_manual_view_t view);
 lv_obj_t *hmi_manual_header(lv_obj_t *root, hmi_manual_view_t view);
 /** Teaching view inside the Manual page root (hmi_page_teach.c). */
 void hmi_teach_create(lv_obj_t *root);
+/** Where the brake button says why it was refused: the page's message line. */
+typedef void (*hmi_brake_say_t)(const char *text, bool bad);
+/** Hold-to-run button that opens the IO board's motor brake with the servo off (hmi_brake.c, panel.h);
+ *  NULL if this firmware has no brake output. */
+lv_obj_t *hmi_brake_button(lv_obj_t *parent, int32_t w, int32_t h, hmi_brake_say_t say);
 /** Company logo (user, 2026-12-08: HOYEON), ARGB8888 at the size shown (hmi_logo.c, made by
  *  tools/hmi_logo/make_logo.py): the mark 28 px high (title bar), 44 px (Settings), mark and name 170 px (About). */
 extern const lv_image_dsc_t hmi_logo_small, hmi_logo_mark, hmi_logo_full;

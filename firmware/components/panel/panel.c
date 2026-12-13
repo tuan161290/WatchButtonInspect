@@ -1,6 +1,6 @@
 /*
- * Operator panel (panel.h): buttons and sensor in, lamps, buzzer and solenoids out, on the IO board (STM32, Modbus RTU
- * over UART1; protocol in mb_master.c).
+ * Operator panel (panel.h): buttons and sensor in, lamps, buzzer, solenoids and the brake relay out, on the IO
+ * board (STM32, Modbus RTU over UART1; protocol in mb_master.c).
  */
 
 #include <inttypes.h>
@@ -9,6 +9,7 @@
 #include <string.h>
 #include "board_pins.h"
 #include "driver/uart.h"
+#include "ecat_axis.h"
 #include "esp_check.h"
 #include "esp_attr.h"
 #include "esp_log.h"
@@ -43,19 +44,46 @@ static const char *TAG = "panel";
 static const uint8_t s_in_ch[PANEL_IN_COUNT] = {
     BOARD_IOB_IN_EMG, BOARD_IOB_IN_START_L, BOARD_IOB_IN_START_R, BOARD_IOB_IN_STOP, BOARD_IOB_IN_RESET, BOARD_IOB_IN_WATCH,
 };
-static const uint8_t s_out_ch[PANEL_OUT_COUNT] = {
+/* Channels of the fixed outputs (lamps, buzzer); CLAMP and FIX come from the settings, BRAKE from
+ * Kconfig (out_ch()) */
+static const uint8_t s_out_fixed[PANEL_OUT_CLAMP] = {
     BOARD_IOB_OUT_OK, BOARD_IOB_OUT_NG, BOARD_IOB_OUT_START_LAMP, BOARD_IOB_OUT_STOP_LAMP, BOARD_IOB_OUT_RESET_LAMP,
-    BOARD_IOB_OUT_BUZZER, BOARD_IOB_OUT_CLAMP, BOARD_IOB_OUT_FIX,
+    BOARD_IOB_OUT_BUZZER,
 };
+#define HAS_BRAKE (CONFIG_PANEL_BRAKE_OUT >= 0)
+
+/* The solenoids of the first machine: CLAMP OUT12, FIX OUT14. On the second OUT14 is the brake and
+ * the FIX solenoid is on OUT12, without a CLAMP (user, 2026-12-09: 'mio clamp none', 'mio fix 12'). */
+#define CLAMP_DEFAULT (CONFIG_PANEL_BRAKE_OUT == BOARD_IOB_OUT_CLAMP ? -1 : BOARD_IOB_OUT_CLAMP)
+#define FIX_DEFAULT   (CONFIG_PANEL_BRAKE_OUT == BOARD_IOB_OUT_FIX ? -1 : BOARD_IOB_OUT_FIX)
 
 #define CFG_KEY     "panel_cfg"
-#define CFG_VERSION 1
+#define CFG_VERSION 3 /* 3: clamp_ch; 2: fix_ch (version 1 had fixed CLAMP and FIX channels) */
 typedef struct {
     uint16_t version;
-    uint8_t stop_nc, use_watch, buzzer, reserved[3];
+    uint8_t stop_nc, use_watch, buzzer;
+    int8_t fix_ch;
+    int8_t clamp_ch; /* version 3; a reserved 0 before */
+    uint8_t reserved[1];
 } cfg_blob_t;
 
-static panel_cfg_t s_cfg = {.stop_nc = true, .use_watch = true, .buzzer = true};
+static panel_cfg_t s_cfg = {
+    .stop_nc = true, .use_watch = true, .buzzer = true, .fix_ch = FIX_DEFAULT, .clamp_ch = CLAMP_DEFAULT};
+
+/* IO board channel of an output, -1 if not wired */
+static int out_ch(int o)
+{
+    if (o == PANEL_OUT_CLAMP) {
+        return s_cfg.clamp_ch;
+    }
+    if (o == PANEL_OUT_FIX) {
+        return s_cfg.fix_ch;
+    }
+    if (o == PANEL_OUT_BRAKE) {
+        return CONFIG_PANEL_BRAKE_OUT;
+    }
+    return o >= 0 && o < PANEL_OUT_CLAMP ? s_out_fixed[o] : -1;
+}
 
 /* NC contacts: open (no 24 V on the input) means active, so a broken wire stops the machine. */
 static bool is_nc(int i)
@@ -86,6 +114,16 @@ static EXT_RAM_BSS_ATTR inspect_view_t s_v;
 static panel_link_t s_link = {.last_error = ""}; /* under s_mux; written by the panel task */
 static uint8_t s_fails;                          /* failed requests in a row (panel task) */
 static bool s_lost;                              /* M201 raised (panel task) */
+
+/* Holding brake (panel.h): the hold-to-run button writes under s_mux, the panel task decides. */
+static struct {
+    int64_t until;     /* manual release ends then (button) */
+    int64_t since;     /* start of the current hold, without a break of PANEL_BRAKE_HOLD_MS */
+    int64_t last_call; /* last panel_brake_hold(), released or not */
+    bool manual;       /* panel task: released by the button */
+    bool released;     /* panel task: the output, for the log */
+} s_brk;
+static EXT_RAM_BSS_ATTR ecat_axes_status_t s_ax; /* panel task: the brake axis' servo state */
 
 /* Contact closed: 24 V on the input. With the board lost every input reads as open. */
 static bool raw_closed(int i)
@@ -169,7 +207,8 @@ static void link_cycle(void)
     uint16_t out = 0;
     taskENTER_CRITICAL(&s_mux);
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-        out |= s_p.out[o] ? (uint16_t)(1u << s_out_ch[o]) : 0;
+        const int ch = out_ch(o);
+        out |= s_p.out[o] && ch >= 0 ? (uint16_t)(1u << ch) : 0;
     }
     taskEXIT_CRITICAL(&s_mux);
     const mbm_result_t r = iob_request(out, regs);
@@ -277,6 +316,63 @@ static void two_hand(void)
     }
 }
 
+/* ---- Holding brake (panel.h) ---- */
+
+#define STR_(x) #x
+#define STR(x)  STR_(x)
+
+/* Why the button may not release the brake now, NULL if it may. */
+static const char *brake_refusal(const inspect_view_t *v, bool link_ok)
+{
+    if (!link_ok) {
+        return "IO board not answering";
+    }
+    if (v->emergency) {
+        return "Emergency stop";
+    }
+    if (v->seq.busy) {
+        return "A run is in progress";
+    }
+    return NULL;
+}
+
+/* The brake's drive is in Operation enabled: the servo holds the axis. A bus in trouble counts as off. */
+static bool brake_servo_on(void)
+{
+    ecat_axes_read(&s_ax);
+    for (int i = 0; s_ax.in_op && s_ax.bus_ok && i < s_ax.n_axes; i++) {
+        const ecat_axis_status_t *a = &s_ax.axis[i];
+        if (strcmp(a->name, CONFIG_PANEL_BRAKE_AXIS) == 0) {
+            return a->available && a->enabled;
+        }
+    }
+    return false;
+}
+
+/* The brake output for this cycle (true = released), after inspect_view(&s_v). */
+static bool brake_want(int64_t now)
+{
+    if (!HAS_BRAKE) {
+        return false;
+    }
+    const bool servo = brake_servo_on();
+    taskENTER_CRITICAL(&s_mux);
+    const int64_t until = s_brk.until;
+    taskEXIT_CRITICAL(&s_mux);
+    const bool button = now < until && brake_refusal(&s_v, s_link.ok) == NULL;
+    const bool on = s_link.ok && !s_v.emergency && (servo || button);
+    const bool manual = on && !servo;
+    if (on != s_brk.released || manual != s_brk.manual) {
+        ESP_LOGI(TAG, "brake of %s (OUT%d) %s", CONFIG_PANEL_BRAKE_AXIS, CONFIG_PANEL_BRAKE_OUT,
+                 !on ? "applied" : manual ? "released by hand (brake button)" : "released (servo on)");
+    }
+    taskENTER_CRITICAL(&s_mux);
+    s_brk.released = on;
+    s_brk.manual = manual;
+    taskEXIT_CRITICAL(&s_mux);
+    return on;
+}
+
 static void outputs(int64_t now)
 {
     inspect_view(&s_v);
@@ -308,6 +404,7 @@ static void outputs(int64_t now)
         [PANEL_OUT_BUZZER] = buzz,
         [PANEL_OUT_CLAMP] = st->clamp,
         [PANEL_OUT_FIX] = st->fix,
+        [PANEL_OUT_BRAKE] = brake_want(now),
     };
     if (now < s_p.test_until) {
         for (int o = PANEL_OUT_OK; o <= PANEL_OUT_RESET_LAMP; o++) {
@@ -319,7 +416,7 @@ static void outputs(int64_t now)
         s_p.force = false; /* a run started (console): the machine owns the outputs again */
     }
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-        set_out(o, s_p.force ? s_p.forced[o] : want[o]);
+        set_out(o, s_p.force && o != PANEL_OUT_BRAKE ? s_p.forced[o] : want[o]); /* the brake is never forced */
     }
     taskEXIT_CRITICAL(&s_mux);
 }
@@ -366,6 +463,7 @@ static void panel_task(void *arg)
             }
         }
         inspect_watch_set(s_cfg.use_watch, s_p.active[PANEL_IN_WATCH]);
+        inspect_stop_input_set(s_p.active[PANEL_IN_STOP]);
         two_hand();
     }
 }
@@ -379,6 +477,7 @@ void panel_status(panel_status_t *out)
     memcpy(out->out, s_p.out, sizeof(out->out));
     out->force = s_p.force;
     out->link_ok = s_link.ok;
+    out->brake_manual = s_brk.manual;
     taskEXIT_CRITICAL(&s_mux);
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
         out->closed[i] = out->link_ok && (is_nc(i) ? !out->active[i] : out->active[i]);
@@ -416,6 +515,9 @@ esp_err_t panel_force_set(panel_out_t o, bool on)
     if (o >= PANEL_OUT_COUNT) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (o == PANEL_OUT_BRAKE) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
     esp_err_t err = ESP_OK;
     taskENTER_CRITICAL(&s_mux);
     if (s_p.force) {
@@ -434,7 +536,7 @@ panel_io_info_t panel_in_info(panel_in_t i)
 
 panel_io_info_t panel_out_info(panel_out_t o)
 {
-    return o < PANEL_OUT_COUNT ? (panel_io_info_t){.ch = s_out_ch[o]} : (panel_io_info_t){.ch = -1};
+    return (panel_io_info_t){.ch = out_ch(o)};
 }
 
 void panel_cfg_get(panel_cfg_t *out)
@@ -442,16 +544,72 @@ void panel_cfg_get(panel_cfg_t *out)
     *out = s_cfg;
 }
 
+/* A solenoid channel (CLAMP or FIX) that exists and is not another output's, `other` being the other
+ * solenoid's; -1: not wired */
+static bool sol_ch_ok(int ch, int other)
+{
+    if (ch == -1) {
+        return true;
+    }
+    if (ch < 0 || ch >= IOB_BITS || ch == CONFIG_PANEL_BRAKE_OUT || ch == other) {
+        return false;
+    }
+    for (int o = 0; o < PANEL_OUT_CLAMP; o++) {
+        if (s_out_fixed[o] == ch) {
+            return false;
+        }
+    }
+    return true;
+}
+
 esp_err_t panel_cfg_set(const panel_cfg_t *cfg)
 {
+    if (!sol_ch_ok(cfg->clamp_ch, -1) || !sol_ch_ok(cfg->fix_ch, cfg->clamp_ch)) {
+        return ESP_ERR_INVALID_ARG;
+    }
     static EXT_RAM_BSS_ATTR inspect_view_t v;
     inspect_view(&v);
     if (v.seq.busy) {
         return ESP_ERR_INVALID_STATE;
     }
     s_cfg = *cfg;
-    const cfg_blob_t b = {.version = CFG_VERSION, .stop_nc = cfg->stop_nc, .use_watch = cfg->use_watch, .buzzer = cfg->buzzer};
+    const cfg_blob_t b = {.version = CFG_VERSION, .stop_nc = cfg->stop_nc, .use_watch = cfg->use_watch, .buzzer = cfg->buzzer,
+                          .fix_ch = cfg->fix_ch, .clamp_ch = cfg->clamp_ch};
     return machine_store_save(CFG_KEY, &b, sizeof(b));
+}
+
+const char *panel_brake_axis(void)
+{
+    return HAS_BRAKE ? CONFIG_PANEL_BRAKE_AXIS : NULL;
+}
+
+esp_err_t panel_brake_hold(const char **why)
+{
+    const char *no = NULL;
+    if (!HAS_BRAKE) {
+        if (why) {
+            *why = "No brake on the IO board";
+        }
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    static EXT_RAM_BSS_ATTR inspect_view_t v; /* s_v belongs to the panel task */
+    inspect_view(&v);
+    const int64_t now = esp_timer_get_time();
+    taskENTER_CRITICAL(&s_mux);
+    no = brake_refusal(&v, s_link.ok);
+    if (s_brk.last_call == 0 || now - s_brk.last_call > PANEL_BRAKE_HOLD_MS * 1000LL) {
+        s_brk.since = now; /* a new hold: the finger was off the button */
+    }
+    s_brk.last_call = now;
+    if (!no && now - s_brk.since >= PANEL_BRAKE_MAX_S * 1000000LL) {
+        no = "Held " STR(PANEL_BRAKE_MAX_S) " s: let go, then hold again";
+    }
+    s_brk.until = no ? 0 : now + PANEL_BRAKE_HOLD_MS * 1000LL;
+    taskEXIT_CRITICAL(&s_mux);
+    if (why) {
+        *why = no ? no : "";
+    }
+    return no ? ESP_ERR_INVALID_STATE : ESP_OK;
 }
 
 void panel_lamp_test(unsigned ms)
@@ -467,7 +625,8 @@ const char *panel_in_name(panel_in_t i)
 
 const char *panel_out_name(panel_out_t o)
 {
-    static const char *const n[PANEL_OUT_COUNT] = {"OK lamp", "NG lamp", "START lamp", "STOP lamp", "RESET lamp", "BUZZER", "CLAMP", "FIX"};
+    static const char *const n[PANEL_OUT_COUNT] = {"OK lamp", "NG lamp", "START lamp", "STOP lamp", "RESET lamp",
+                                                   "BUZZER", "CLAMP", "FIX", "BRAKE"};
     return o < PANEL_OUT_COUNT ? n[o] : "?";
 }
 
@@ -484,27 +643,40 @@ static int cmd_mio(int argc, char **argv)
     }
     panel_cfg_t c;
     panel_cfg_get(&c);
-    bool *set = NULL;
+    bool set = false;
     if (argc == 3) {
         const bool on = strcmp(argv[2], "on") == 0, off = strcmp(argv[2], "off") == 0;
         if (strcmp(argv[1], "stop") == 0 && (strcmp(argv[2], "nc") == 0 || strcmp(argv[2], "no") == 0)) {
             c.stop_nc = argv[2][1] == 'c';
-            set = &c.stop_nc;
+            set = true;
         } else if (strcmp(argv[1], "watch") == 0 && (on || off)) {
             c.use_watch = on;
-            set = &c.use_watch;
+            set = true;
         } else if (strcmp(argv[1], "buzzer") == 0 && (on || off)) {
             c.buzzer = on;
-            set = &c.buzzer;
+            set = true;
+        } else if (strcmp(argv[1], "fix") == 0 || strcmp(argv[1], "clamp") == 0) {
+            char *end = NULL;
+            const long ch = strcmp(argv[2], "none") == 0 ? -1 : strtol(argv[2], &end, 10);
+            if (ch == -1 || (end && *end == '\0' && end != argv[2])) {
+                *(argv[1][0] == 'f' ? &c.fix_ch : &c.clamp_ch) =
+                    (int8_t)(ch < -1 || ch > 127 ? 127 : ch); /* out of range: refused below */
+                set = true;
+            }
         }
     }
     if (set) {
         const esp_err_t err = panel_cfg_set(&c);
-        printf("%s\n", err == ESP_OK ? "Stored." : err == ESP_ERR_INVALID_STATE ? "Not while a run is in progress." : "Not stored.");
+        printf("%s\n", err == ESP_OK                  ? "Stored."
+                       : err == ESP_ERR_INVALID_STATE ? "Not while a run is in progress."
+                       : err == ESP_ERR_INVALID_ARG   ? "No such output, or it belongs to another one (lamps and buzzer "
+                                                        "0-10, BRAKE, the other solenoid: 'mio' lists them)."
+                                                      : "Not stored.");
         return err == ESP_OK ? 0 : 1;
     }
     if (argc != 1) {
-        printf("Use: mio | mio lamps <s> | mio stop nc|no | mio watch on|off | mio buzzer on|off (hold the watch: insp hold)\n");
+        printf("Use: mio | mio lamps <s> | mio stop nc|no | mio watch on|off | mio buzzer on|off |\n"
+               "     mio clamp|fix <output 0-15>|none (the solenoid's OUT terminal) (hold the watch: insp hold)\n");
         return 1;
     }
     panel_status_t p;
@@ -524,7 +696,24 @@ static int cmd_mio(int argc, char **argv)
                p.active[i] ? (is_nc(i) ? "OPEN" : "ON") : (is_nc(i) ? "closed" : "-"));
     }
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-        printf("  out OUT%-2d %-12s %s\n", s_out_ch[o], panel_out_name(o), p.out[o] ? "ON" : "off");
+        const int ch = out_ch(o);
+        char t[8] = "-";
+        if (ch >= 0) {
+            snprintf(t, sizeof(t), "OUT%d", ch);
+        }
+        if (o == PANEL_OUT_BRAKE && !HAS_BRAKE) {
+            continue;
+        }
+        printf("  out %-5s %-12s %s%s\n", t, panel_out_name(o),
+               o == PANEL_OUT_BRAKE ? (p.out[o] ? "RELEASED" : "applied") : p.out[o] ? "ON" : "off",
+               o == PANEL_OUT_BRAKE ? (p.out[o] ? (p.brake_manual ? " (brake button)" : " (servo on)") : "")
+               : o == PANEL_OUT_FIX && ch < 0   ? " (not wired: 'mio fix <n>')"
+               : o == PANEL_OUT_CLAMP && ch < 0 ? " (not wired: 'mio clamp <n>')"
+                                                : "");
+    }
+    if (HAS_BRAKE) {
+        printf("  BRAKE: holding brake of %s, released while its servo is on or the brake button is held\n",
+               CONFIG_PANEL_BRAKE_AXIS);
     }
     printf("  STOP is %s, watch sensor %s, buzzer %s\n  all inputs  IN15..0:  ", c.stop_nc ? "NC" : "NO",
            c.use_watch ? "needed for a start" : "not used", c.buzzer ? "on" : "off");
@@ -544,7 +733,7 @@ static void console_register(void)
     static const esp_console_cmd_t cmd = {
         .command = "mio",
         .help = "Machine IO (operator panel on the IO board): link, buttons and outputs; 'mio lamps 5' lights "
-                "every lamp 5 s; 'mio stop|watch|buzzer' settings",
+                "every lamp 5 s; 'mio stop|watch|buzzer' settings; 'mio fix 12', 'mio clamp none' the solenoids' outputs",
         .func = cmd_mio,
     };
     (void)esp_console_cmd_register(&cmd);
@@ -555,8 +744,11 @@ esp_err_t panel_start(void)
 {
     ESP_RETURN_ON_FALSE(s_task == NULL, ESP_ERR_INVALID_STATE, TAG, "already started");
     cfg_blob_t b;
-    if (machine_store_load(CFG_KEY, &b, sizeof(b)) == ESP_OK && b.version == CFG_VERSION) {
-        s_cfg = (panel_cfg_t){.stop_nc = b.stop_nc, .use_watch = b.use_watch, .buzzer = b.buzzer};
+    if (machine_store_load(CFG_KEY, &b, sizeof(b)) == ESP_OK && b.version >= 1 && b.version <= CFG_VERSION) {
+        const int8_t clamp = b.version >= 3 && sol_ch_ok(b.clamp_ch, -1) ? b.clamp_ch : CLAMP_DEFAULT;
+        const int8_t fix = b.version >= 2 ? b.fix_ch : FIX_DEFAULT;
+        s_cfg = (panel_cfg_t){.stop_nc = b.stop_nc, .use_watch = b.use_watch, .buzzer = b.buzzer,
+                              .fix_ch = sol_ch_ok(fix, clamp) ? fix : -1, .clamp_ch = clamp};
     }
     const uart_config_t cfg = {
         .baud_rate = CONFIG_PANEL_IOB_BAUD,
@@ -582,5 +774,18 @@ esp_err_t panel_start(void)
     ESP_LOGI(TAG, "IO board: Modbus address %d on UART1 (TX GPIO%d, RX GPIO%d, %d baud); STOP %s, watch sensor %s", IOB_ID,
              BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO, CONFIG_PANEL_IOB_BAUD, s_cfg.stop_nc ? "NC" : "NO",
              s_cfg.use_watch ? "used" : "not used");
+    if (HAS_BRAKE) {
+        ESP_LOGI(TAG, "holding brake of %s on OUT%d", CONFIG_PANEL_BRAKE_AXIS, CONFIG_PANEL_BRAKE_OUT);
+    }
+    if (s_cfg.fix_ch < 0) {
+        ESP_LOGW(TAG, "FIX solenoid not wired: set its output with 'mio fix <n>'");
+    } else {
+        ESP_LOGI(TAG, "FIX solenoid on OUT%d", s_cfg.fix_ch);
+    }
+    if (s_cfg.clamp_ch < 0) {
+        ESP_LOGI(TAG, "CLAMP solenoid not wired ('mio clamp <n>' if the fixture has one)");
+    } else {
+        ESP_LOGI(TAG, "CLAMP solenoid on OUT%d", s_cfg.clamp_ch);
+    }
     return ESP_OK;
 }

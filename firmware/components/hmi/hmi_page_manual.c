@@ -21,6 +21,10 @@
  * Speeds: Low 10 and Mid 60 rpm, High is the axis' "Jog speed (high)", all limited by its Max
  * speed; moves ramp with its Acc/Dec times (hmi_axis_cmd()).
  * The Teaching view lives in hmi_page_teach.c.
+ *
+ * Brake (user, 2026-12-09): with the axis of the IO board's motor brake selected (panel.h, the Z axis
+ * of the second machine), a hold-to-run "Release brake" button under the jog buttons opens it with the
+ * servo off (hmi_brake.c); with the servo on it is open anyway.
  */
 
 #include <stdio.h>
@@ -30,6 +34,7 @@
 #include "hmi_internal.h"
 #include "inspect.h"
 #include "machine_params.h"
+#include "panel.h"
 
 #define POLL_MS               50
 #define JOG_REFRESH_MS        100
@@ -82,6 +87,7 @@ static struct {
     lv_obj_t *plus_label, *minus_label;
     lv_obj_t *plus_btn, *minus_btn;
     lv_obj_t *hint;
+    lv_obj_t *brake; /* hold-to-run brake button, NULL without a brake; shown for its axis */
     /* All servo on / off: what they did, shown on the message line for NOTICE_MS */
     char notice[64];
     bool notice_bad;
@@ -540,6 +546,8 @@ static void update(void)
         snprintf(t, sizeof(t), "Hold to move at %.*f %s", sc.speed_decimals, v, sc.speed);
     }
     set_text(s_m.hint, t);
+    const char *brake_axis = panel_brake_axis();
+    hmi_show(s_m.brake, brake_axis && strcmp(a->name, brake_axis) == 0);
 }
 
 static bool layout_changed(void)
@@ -729,6 +737,8 @@ static void build_jog(void)
     lv_obj_set_flex_grow(jog, 1);
     s_m.minus_btn = jog_button(jog, -1, &s_m.minus_label);
     s_m.plus_btn = jog_button(jog, +1, &s_m.plus_label);
+    s_m.brake = hmi_brake_button(right, LV_PCT(100), HMI_BTN_H, notice);
+    hmi_show(s_m.brake, false); /* update() shows it for its axis */
     s_m.hint = hmi_label(right, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(s_m.hint, LV_PCT(100));
     lv_obj_set_style_text_align(s_m.hint, LV_TEXT_ALIGN_CENTER, 0);

@@ -35,4 +35,23 @@ menu "Machine IO board (panel)"
             Written to the board with every request: when no request reaches it for this long,
             the board switches all its outputs off (lamps, solenoids). 0 switches the watchdog off.
 
+    config PANEL_BRAKE_OUT
+        int "IO board output of a holding brake relay (-1: none)"
+        range -1 15
+        default 14
+        help
+            On this machine the relay of the Z axis' motor brake is on OUT14 (user, 2026-12-09), not on
+            the drive's own brake output. The output is on (brake released) while the drive named
+            below is in Operation enabled, or while the operator holds the brake button of the
+            Manual or Teaching page; off at once on EMG STOP, and off by the IO board's watchdog
+            when the HMI stops talking to it. The IO monitor cannot force it. Must not be the
+            channel of another output (lamps 0-10, CLAMP 12, FIX as set by 'mio fix').
+
+    config PANEL_BRAKE_AXIS
+        string "Drive with that brake (topology name)"
+        default "AX3"
+        help
+            Name of the drive in the accepted topology (Settings > EtherCAT), AX1 = first drive on
+            the cable.
+
 endmenu

@@ -6,11 +6,13 @@
  * Header: whether the IO board answers. Inputs: the buttons, EMG STOP and the watch sensor; the lamp
  * shows the contact closed (24 V on the board input); with the board not answering every input reads
  * as open. A tap on STOP changes between NC and NO, a tap on WATCH whether a start needs it. Outputs in
- * two cards: lamps, and buzzer with the solenoids.
+ * two cards: lamps, and buzzer with the solenoids and the motor brake (released or applied; on a
+ * machine without one its row is left out). An output on no channel (FIX until 'mio fix') says so.
  *
  * Force mode, for checking the wiring of the outputs:
  *   - refused while a run is in progress, confirmed in a dialog;
  *   - every output row then toggles its output, the header says so, and the START buttons start nothing;
+ *     not the brake, which follows its servo and the brake button only (panel.h);
  *   - it ends when switched off or when the page is left; the outputs go back to the machine.
  */
 
@@ -54,7 +56,7 @@ static void row_tappable(io_row_t *r, bool on)
     lv_obj_set_clickable(r->row, on);
 }
 
-/* An output: name over its channel. An input (six of them): one line. */
+/* An output: name over its channel ("Not wired" if none). An input (six of them): one line. */
 static void io_row(lv_obj_t *card, io_row_t *r, const char *name, int ch, bool input)
 {
     r->row = hmi_box(card, LV_FLEX_FLOW_ROW, 10);
@@ -72,7 +74,11 @@ static void io_row(lv_obj_t *card, io_row_t *r, const char *name, int ch, bool i
     }
     hmi_label(col, name, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     char t[16];
-    snprintf(t, sizeof(t), "%s%d", input ? "IN" : "OUT", ch);
+    if (ch < 0) {
+        strlcpy(t, "Not wired", sizeof(t));
+    } else {
+        snprintf(t, sizeof(t), "%s%d", input ? "IN" : "OUT", ch);
+    }
     r->sub = hmi_label(col, t, input ? HMI_FS_CAPTION : HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     r->state = hmi_label(r->row, "", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT_2);
     r->shown = -1;
@@ -172,7 +178,9 @@ static void force_show(bool on)
         lv_obj_set_style_border_color(s_io.out_card[k], HMI_C(on ? FORCE_BG : HMI_STROKE), 0);
     }
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-        row_tappable(&s_io.out[o], on);
+        if (s_io.out[o].row && o != PANEL_OUT_BRAKE) { /* never forced */
+            row_tappable(&s_io.out[o], on);
+        }
     }
 }
 
@@ -221,7 +229,15 @@ static void update(void)
         }
     }
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
-        state_show(&s_io.out[o], p.out[o], p.out[o], p.out[o] ? "On" : "Off", p.out[o] ? HMI_TEXT : HMI_TEXT_2);
+        if (s_io.out[o].row == NULL) {
+            continue;
+        }
+        if (o == PANEL_OUT_BRAKE) { /* on = released: the axis is loose unless its servo holds it */
+            state_show(&s_io.out[o], p.out[o] + 2 * p.brake_manual, p.out[o], p.out[o] ? "Released" : "Applied",
+                       p.out[o] ? (p.brake_manual ? HMI_CAUTION : HMI_TEXT) : HMI_TEXT_2);
+        } else {
+            state_show(&s_io.out[o], p.out[o], p.out[o], p.out[o] ? "On" : "Off", p.out[o] ? HMI_TEXT : HMI_TEXT_2);
+        }
     }
 }
 
@@ -281,6 +297,9 @@ void hmi_page_io_create(lv_obj_t *page)
     s_io.out_card[0] = io_card(body, "Lamps", 4);
     s_io.out_card[1] = io_card(body, "Outputs", 4);
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
+        if (o == PANEL_OUT_BRAKE && panel_brake_axis() == NULL) {
+            continue; /* no brake on this machine's IO board */
+        }
         char name[16];
         snprintf(name, sizeof(name), "%s", panel_out_name(o));
         char *lamp = strstr(name, " lamp"); /* the card's title says it */

@@ -207,6 +207,7 @@ static StaticSemaphore_t s_lock_buf;
 static bool s_started;
 static bool s_emg;
 static bool s_no_watch;
+static bool s_stop_on; /* STOP of the panel on (inspect_stop_input_set) */
 static char s_why[96];
 
 /*
@@ -499,6 +500,15 @@ inspect_err_t inspect_run(const inspect_request_t *rq, const char **why)
 {
     inspect_scale_t sc;
     const char *detail = "";
+    if ((rq->run == INSPECT_RUN_CYCLE || rq->run == INSPECT_RUN_DRY) && s_stop_on) {
+        if (why) {
+            *why = "";
+        }
+        lock();
+        inspect_log_refused(rq, INSPECT_ERR_STOP_ON, "STOP is on", (uint32_t)(esp_timer_get_time() / 1000));
+        unlock();
+        return INSPECT_ERR_STOP_ON;
+    }
     if (rq->run == INSPECT_RUN_CYCLE && s_no_watch) {
         if (why) {
             *why = "";
@@ -609,6 +619,13 @@ void inspect_watch_set(bool used, bool present)
 {
     lock();
     s_no_watch = used && !present;
+    unlock();
+}
+
+void inspect_stop_input_set(bool active)
+{
+    lock();
+    s_stop_on = active;
     unlock();
 }
 

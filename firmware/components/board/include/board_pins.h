@@ -88,6 +88,10 @@
  *   OUT4  START lamp    OUT6  STOP lamp     OUT8  RESET lamp
  *   OUT10 BUZZER
  *   OUT12 WATCH CLAMP solenoid    OUT14 WATCH FIX solenoid
+ * This machine (the vertical one, user 2026-12-09): OUT14 is the relay of the Z axis' motor brake
+ * (CONFIG_PANEL_BRAKE_OUT, drive CONFIG_PANEL_BRAKE_AXIS = AX3), the FIX solenoid is on OUT12 and there
+ * is no CLAMP: 'mio clamp none', 'mio fix 12' (stored; BOARD_IOB_OUT_CLAMP and _FIX are only the first
+ * machine's defaults).
  */
 #define BOARD_IOB_IN_EMG          0
 #define BOARD_IOB_IN_START_L      2

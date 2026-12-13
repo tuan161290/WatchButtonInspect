@@ -96,13 +96,18 @@ Có thể lấy cùng hai tín hiệu này ở đầu cắm nhỏ **J9** (SH1.0,
 | STOP (NC mặc định, đổi được) | IN10 | | Đèn nút STOP | OUT6 |
 | RESET (NO) | IN12 | | Đèn nút RESET | OUT8 |
 | Cảm biến có đồng hồ | IN14 | | Còi | OUT10 |
-| | | | Van kẹp đồng hồ (CLAMP) | OUT12 |
-| | | | Van giữ đồng hồ (FIX) | OUT14 |
+| | | | Van kẹp đồng hồ (CLAMP) | máy 1: OUT12; máy 2: không có (`mio clamp none`) |
+| | | | Van giữ đồng hồ (FIX) | máy 1: OUT14; máy 2: **OUT12** (`mio fix 12`) |
+| | | | Rơ-le phanh trục Z (chỉ máy 2, AX3) | OUT14 |
 
-- **STOP là NC hay NO** chưa được xác nhận, mặc định NC. Đổi ở IO monitor (chạm dòng STOP) hoặc `mio stop no`. Mất kết nối board IO thì luôn coi là STOP.
+- **Máy 2 (máy có trục Z, 2026-12-09):** OUT14 là rơ-le phanh motor trục Z, van FIX ở OUT12, không có van CLAMP. Kênh của hai van được lưu trong máy (`mio clamp <0-15|none>`, `mio fix <0-15|none>`); mặc định là OUT12 và OUT14 như máy 1, trừ kênh đã dành cho phanh (`CONFIG_PANEL_BRAKE_OUT` = 14, `CONFIG_PANEL_BRAKE_AXIS` = "AX3" trong menuconfig; đặt -1 cho máy không có phanh). Hai van không được trùng kênh: máy 2 phải gõ `mio clamp none` trước rồi mới `mio fix 12` (đã làm 2026-12-09).
+- **Phanh trục Z** (máy 2): nhả (OUT14 bật) khi servo AX3 đang bật, hoặc khi người vận hành giữ nút **Release brake** (trang Manual khi chọn AX3, và trên đầu trang Teaching) lúc servo tắt, để đẩy trục bằng tay khi dạy điểm. Thả tay thì phanh đóng sau 0,3 s; giữ liền quá 60 s thì phanh tự đóng, phải thả ra rồi giữ lại. Nút bị từ chối khi đang dừng khẩn, đang chạy chu trình hoặc ORG, hoặc khi board IO không trả lời. Không ép (Force) phanh được ở IO monitor. Driver không biết phanh này (chân BRK của driver không đấu), nên phanh theo trạng thái servo chậm khoảng 10 ms; trên máy này trục Z không tụt khi nhả phanh lúc servo tắt.
+
+- **STOP là NC hay NO**: máy 1 chưa xác nhận, mặc định NC; máy 2 là **NO** (đo ngày 2026-12-09: nhả thì IN10 hở, nhấn thì đóng; đã đặt `mio stop no`). Đổi ở IO monitor (chạm dòng STOP) hoặc `mio stop no`. Mất kết nối board IO thì luôn coi là STOP.
+- **STOP đang tác động** (đang nhấn, hoặc NC mà dây hở) thì không bắt đầu được chu trình, Test hay chạy khô, dù bấm từ nút START ngoài, màn hình hay console (từ 2026-12-09). Lý do: STOP chỉ dừng máy khi chuyển sang trạng thái nhấn, nên một STOP đã tác động sẵn không dừng được gì.
 - **Cảm biến đồng hồ:** không có đồng hồ thì không cho chạy chu trình. Tắt được ở IO monitor (chạm dòng WATCH) hoặc `mio watch off`.
 - **Thứ tự van do mình chọn:** CLAMP bật → chờ `clamp` ms → FIX bật → chờ `fix` ms → đo. Xong thì FIX tắt trước, CLAMP tắt sau. Chỉnh thời gian bằng `insp machine clamp|fix <ms>` (mặc định 300). Dừng giữa chừng hoặc lỗi thì đồng hồ vẫn bị giữ; nhấn STOP khi máy đang đứng yên để nhả.
-- **Mất kết nối** board IO hơn 200 ms thì watchdog của STM32 tắt mọi đầu ra, **kể cả hai van**.
+- **Mất kết nối** board IO hơn 200 ms thì watchdog của STM32 tắt mọi đầu ra, **kể cả hai van**, và phanh trục Z đóng lại.
 - **OUT13 và OUT15** là đèn báo đường truyền, do STM32 tự điều khiển (từ bản 1.01): OUT13 nháy khi STM32 gửi (TX), OUT15 nháy khi nhận (RX, kể cả dữ liệu sai). ESP32 ghi vào hai bit này không có tác dụng.
 - **Còi:** OK kêu 1 tiếng, NG 3 tiếng, lỗi kêu ngắt quãng 5 s hoặc đến khi nhấn RESET/STOP; nhấn START bị từ chối thì 2 tiếng ngắn. Tắt bằng `mio buzzer off`.
 - **Mức logic của board IO:** đầu vào đọc 1 khi có 24 V (tiếp điểm đóng), đầu ra 1 là bật. Điều này suy ra từ code PressBodyV5.2 (`EMG_BUTTON == ON` là trạng thái bình thường của nút NC). Thử ngày 2026-12-05: IN0, IN2, IN4 đúng như vậy; đầu ra chưa đo. Nếu ngược thì sửa `raw_closed()` trong `panel.c`.
@@ -231,8 +236,8 @@ Chi tiết ở đầu file `inspect_seq.h`.
 | # | Trạng thái | Việc | Thông số |
 |---|---|---|---|
 | 1 | PREPARE | Xoá lỗi cũ của trục, kiểm servo đã bật | |
-| 2 | CLAMP | Bật van CLAMP (OUT12), chờ | `clamp` 300 ms |
-| 3 | FIX | Bật van FIX (OUT14), chờ | `fix` 300 ms |
+| 2 | CLAMP | Bật van CLAMP (kênh `mio clamp`; máy 1 là OUT12), chờ | `clamp` 300 ms |
+| 3 | FIX | Bật van FIX (kênh `mio fix`; máy 1 OUT14, máy 2 OUT12), chờ | `fix` 300 ms |
 | 4 | FIRST_TARE | Tare loadcell trước khi có trục nào chạy | `tare` 100 ms |
 | 5 | RETRACT | Impact về vị trí an toàn | `safe` |
 | 6 | MOVE_XA, XA_SETTLE | X và A cùng chạy tới điểm đo, chờ ổn định | `settle` 100 ms |
@@ -378,7 +383,8 @@ Topology EtherCAT (NVS, namespace `ecat`) và thông số trục của Settings 
 - `insp recipe [n]`
 - `lc`: trạng thái loadcell.
 - `lc watch | tare | filter [n] | dump [n] | zero | cal <gf> | scale | sheet <gf> <mV/V>`
-- `mio`: trạng thái board IO (trả lời hay không, version, bộ đếm lỗi hai phía), IO của bàn phím, và cả 16 bit vào/ra.
+- `mio`: trạng thái board IO (trả lời hay không, version, bộ đếm lỗi hai phía), IO của bàn phím, phanh trục Z, và cả 16 bit vào/ra.
+- `mio clamp|fix <0-15|none>`: kênh OUT của van CLAMP / FIX (lưu trong máy; không được trùng kênh phanh, đèn, còi hay van kia).
 - Các lệnh chung của `app_core`: `topo`, `scan`, `accept`, `axis`, `sdo`, `mem`, `screenshot`...
 
 Gõ lệnh không kèm tham số để xem hướng dẫn đầy đủ.
