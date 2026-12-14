@@ -1,78 +1,74 @@
 /*
- * Waveshare ESP32-P4-Module-DEV-KIT pin map, with the Waveshare 4-DSI-TOUCH-A display (or the 4.3") on its
- * 15-pin DSI connector J3, an ADS1220 load-cell ADC and the UART to the IO board (STM32) on the
- * 40-pin header P6.
+ * Guition JC1060P470C_I_W_Y pin map: ESP32-P4 (silicon v1.3 on this machine) in the module
+ * JC-ESP32P4-M3 with the 7" 1024 x 600 display, its GT911 touch, an RX8025T clock, Ethernet, and the
+ * 2 x 13 header JP1 for the machine's wiring (ADS1220 load-cell ADC, UART to the IO board).
+ * The horizontal press moved to this board from the Waveshare DEV-KIT + 4" display on 2026-12-13.
  *
  * Every GPIO number used by the firmware lives here. Sources:
- *   SCH = ESP32-P4-Module-DEV-KIT.pdf p.1 (files.waveshare.com/wiki/ESP32-P4-Module-DEV-KIT/,
- *         downloaded 2026-11-18)
- *   BSP = waveshare/esp32_p4_platform 2.0.1, include/bsp/esp32_p4_platform.h and
- *         esp32_p4_platform.c (github.com/waveshareteam/Waveshare-ESP32-components, commit bfeb6e6)
- *
- * The Ethernet and I2C pins are the same as on the Guition JC1060 board of the EthercatHMI project,
- * so board_eth.c is its unchanged copy.
+ *   BOARD = EthercatHMI docs/BOARD.md (the board's schematic JC1060P470C_I_W_Y-V1.0, the vendor
+ *           BSP and demos, reconciled; clone in D:\esp\ref\EthercatHMI, branch idf6.1)
+ *   PROBE = firmware/tools/pin_probe on the machine, 2026-12-13: what the wiring on JP1 answers
+ *           (IO board Modbus reply, ADS1220 register read-back, DRDY falling 20 times a second)
  */
 
 #pragma once
 
-/* ---- Ethernet: IP101GRI (SCH U7), RMII ---- */
-#define BOARD_ETH_MDC_GPIO        31   /* SCH U7 pin 22 */
-#define BOARD_ETH_MDIO_GPIO       52   /* SCH U7 pin 23, R100 1.5k pull-up */
-#define BOARD_ETH_PHY_RST_GPIO    51   /* SCH U7 pin 32 RESET */
-#define BOARD_ETH_PHY_ADDR        1    /* SCH R40 5.1k pulls PHY_AD0 up, R34 pulls PHY_AD3 down */
-#define BOARD_ETH_REF_CLK_GPIO    50   /* SCH U7 pin 12 50M_CLKO (25 MHz crystal) -> EMAC_CLK_EXT_IN */
-#define BOARD_ETH_TX_EN_GPIO      49   /* SCH U7 pin 6 */
-#define BOARD_ETH_TXD0_GPIO       34   /* SCH U7 pin 9 */
-#define BOARD_ETH_TXD1_GPIO       35   /* SCH U7 pin 8; also the BOOT key (SCH Key2): do not press it at runtime */
-#define BOARD_ETH_CRS_DV_GPIO     28   /* SCH U7 pin 20 */
-#define BOARD_ETH_RXD0_GPIO       29   /* SCH U7 pin 19 */
-#define BOARD_ETH_RXD1_GPIO       30   /* SCH U7 pin 18 */
+/* ---- Ethernet: IP101GR-class PHY (U4), RMII (BOARD 3.1; the same pins as on the DEV-KIT) ---- */
+#define BOARD_ETH_MDC_GPIO        31
+#define BOARD_ETH_MDIO_GPIO       52   /* R41 1.5k pull-up */
+#define BOARD_ETH_PHY_RST_GPIO    51   /* no RC on the board; the IDF default (5) is wrong here */
+#define BOARD_ETH_PHY_ADDR        1    /* PHY_AD0 pulled up by R47 */
+#define BOARD_ETH_REF_CLK_GPIO    50   /* 50 MHz from the PHY's 50M_CLKO (25 MHz crystal) -> EMAC_CLK_EXT_IN */
+#define BOARD_ETH_TX_EN_GPIO      49
+#define BOARD_ETH_TXD0_GPIO       34
+#define BOARD_ETH_TXD1_GPIO       35   /* also the BOOT button (SW1): do not press it at runtime */
+#define BOARD_ETH_CRS_DV_GPIO     28
+#define BOARD_ETH_RXD0_GPIO       29
+#define BOARD_ETH_RXD1_GPIO       30
 
-/* ---- I2C bus: on the DSI connector (GT911 touch, panel controller 0x45), ES8311 codec, header ---- */
-#define BOARD_I2C_SDA_GPIO        7    /* SCH "ESP_I2C_SDA": J3 pin 12, header P6 pin 4, R60 pull-up; BSP */
-#define BOARD_I2C_SCL_GPIO        8    /* SCH "ESP_I2C_SCL": J3 pin 11, header P6 pin 6, R57 pull-up; BSP */
-/* The display has no reset, backlight, touch reset or touch interrupt line on J3 (SCH: J3 carries
- * only the DSI lanes, I2C and 3.3 V). The panel controller at 0x45 does reset and backlight. */
+/* ---- Display: 7" 1024 x 600 MIPI-DSI panel, JD9165 driver IC, on FPC1 (BOARD 3.2) ----
+ * The DSI lanes are dedicated pads, not GPIOs. */
+#define BOARD_LCD_RST_GPIO        0    /* FPC1 pin 4 (the vendor Arduino demos use 5: wrong) */
+#define BOARD_LCD_BACKLIGHT_GPIO  23   /* MP3202 boost EN, LEDC PWM */
 
-/* ---- ADS1220 load-cell ADC on header P6 (our choice; free pins with no other use on the board) ----
- * One block of the header, rows 4 to 9:
- *   P6 pin  8  GPIO23  -> ADS1220 DIN  (MOSI)
- *   P6 pin 10  GND     -> ADS1220 DGND / AVSS
- *   P6 pin 11  GPIO22  <- ADS1220 DRDY (active low)
- *   P6 pin 12  GPIO21  -> ADS1220 CS   (active low)
- *   P6 pin 13  GND
- *   P6 pin 14  GPIO20  -> ADS1220 SCLK
- *   P6 pin 16  GPIO6   <- ADS1220 DOUT (MISO)
- *   P6 pin 18  3.3 V   -> ADS1220 DVDD (and AVDD if the module joins them)
- * None of them is a strapping pin, a JTAG pin (GPIO2-5) or a USB pin (GPIO24/25). */
+/* ---- I2C bus: GT911 touch (0x5D), ES8311 codec (0x18), RX8025T clock (0x32), camera (0x36);
+ * also on JP1-23 SDA / JP1-25 SCL. Pull-ups 5.1 k || 2.2 k on the board. ---- */
+#define BOARD_I2C_SDA_GPIO        7
+#define BOARD_I2C_SCL_GPIO        8
+#define BOARD_TOUCH_INT_GPIO      21   /* FPC3 pin 2; driven at reset so the GT911 takes 0x5D */
+#define BOARD_TOUCH_RST_GPIO      22   /* FPC3 pin 3 */
+
+/* ---- ADS1220 load-cell ADC on header JP1 (as wired on the machine; PROBE) ----
+ *   JP1-9   GPIO2   -> ADS1220 CS   (active low)
+ *   JP1-11  GPIO3   -> ADS1220 SCLK
+ *   JP1-13  GPIO4   -> ADS1220 DIN  (MOSI)
+ *   JP1-15  GPIO5   <- ADS1220 DOUT (MISO)
+ *   JP1-17  GPIO20  <- ADS1220 DRDY (active low)
+ *   3.3 V on JP1-1, 3 or 18; GND on JP1-5, 6 or 16.
+ * GPIO2-5 are the P4's JTAG pads, which take JTAG only with an eFuse burned (BOARD 4): plain GPIOs
+ * here, debugging goes through the USB-Serial-JTAG port. */
 #define BOARD_ADC_SPI_HOST        1    /* SPI2_HOST (spi_host_device_t 1); SPI1 belongs to the flash */
-#define BOARD_ADC_SCLK_GPIO       20
-#define BOARD_ADC_MOSI_GPIO       23
-#define BOARD_ADC_MISO_GPIO       6
-#define BOARD_ADC_CS_GPIO         21
-#define BOARD_ADC_DRDY_GPIO       22
+#define BOARD_ADC_SCLK_GPIO       3
+#define BOARD_ADC_MOSI_GPIO       4
+#define BOARD_ADC_MISO_GPIO       5
+#define BOARD_ADC_CS_GPIO         2
+#define BOARD_ADC_DRDY_GPIO       20
 
-/* ---- IO board on header P6 (components/panel, stm32/io_board; user, 2026-12-01) ----
+/* ---- IO board on header JP1 (components/panel, stm32/io_board; PROBE) ----
  * Every input and output of the machine (operator panel buttons and lamps, E-stop contact,
  * fixture solenoids) is on the IO board, an STM32F100C8T6 board with 14 inputs and 16 outputs. The
- * module is the Modbus RTU master on UART1, 3.3 V TTL straight to the board's USART1 (short cable
- * in the cabinet; RS485 would need a transceiver at each end):
- *   P6 pin 25  GPIO32  UART1 TX  -> IO board USART1 RX (PA10)
- *   P6 pin 30  GPIO33  UART1 RX  <- IO board USART1 TX (PA9)
- *   GND                          -- IO board GND
- * GPIO32/33 also have the pull-ups R50/R49 to 3.3 V and go to the 4-pin connector J9 (SCH): the
- * idle level of a UART, and RX does not float with the board unplugged. Until 2026-12-01 the panel
- * sat on GPIOs (START 1/2 on GPIO32/33, STOP 26, EMG 27, lamps 46/47/48, vacuum 1); GPIO1, 46, 47
- * and 48 are free now (26 and 27: the scanner below).
- * Not used: GPIO36-38 and 34/35 (strapping; 37/38 also UART0 to the USB bridge), GPIO45 (Q1 on
- * the board), GPIO53 (R52, speaker amplifier in the BSP), GPIO54 (ESP32-C6 reset in the module),
- * GPIO2-5 (JTAG pads), GPIO0 kept spare.
+ * module is the Modbus RTU master on UART1, 3.3 V TTL straight to the board's USART1:
+ *   JP1-21  GPIO33  UART1 TX  -> IO board USART1 RX (PA10)
+ *   JP1-19  GPIO32  UART1 RX  <- IO board USART1 TX (PA9)
+ *   GND                       -- IO board GND
+ * The same two GPIOs as on the DEV-KIT, TX and RX the other way round. GPIO32/33 have no pull-ups
+ * on this board: panel.c pulls RX up, so it does not float with the IO board unplugged.
  */
-#define BOARD_IOB_UART_PORT       1    /* UART_NUM_1; UART0 belongs to the USB bridge */
-#define BOARD_IOB_TX_GPIO         32
-#define BOARD_IOB_RX_GPIO         33
-#define BOARD_IOB_TX_PIN          25   /* header P6 pin, for the IO monitor page */
-#define BOARD_IOB_RX_PIN          30
+#define BOARD_IOB_UART_PORT       1    /* UART_NUM_1; UART0 is on the CN2 connector */
+#define BOARD_IOB_TX_GPIO         33
+#define BOARD_IOB_RX_GPIO         32
+#define BOARD_IOB_TX_PIN          21   /* header JP1 pin, for the alarm text */
+#define BOARD_IOB_RX_PIN          19
 /*
  * Channels of the IO board (terminals INn / OUTn), given by the user on 2026-12-05. An input reads 1
  * with 24 V on its terminal (the contact closed); an output is 1 = on. IN6 and IN8 do not exist on
@@ -92,6 +88,7 @@
  * (CONFIG_PANEL_BRAKE_OUT, drive CONFIG_PANEL_BRAKE_AXIS = AX3), the FIX solenoid is on OUT12 and there
  * is no CLAMP: 'mio clamp none', 'mio fix 12' (stored; BOARD_IOB_OUT_CLAMP and _FIX are only the first
  * machine's defaults).
+ *   OUT13 and OUT15 are the board's own TX and RX lamps (its firmware 1.01): writing them does nothing.
  */
 #define BOARD_IOB_IN_EMG          0
 #define BOARD_IOB_IN_START_L      2
@@ -107,21 +104,26 @@
 #define BOARD_IOB_OUT_BUZZER      10
 #define BOARD_IOB_OUT_CLAMP       12
 #define BOARD_IOB_OUT_FIX         14
+#define BOARD_IOB_OUT_LINK_TX     13   /* driven by the IO board itself */
+#define BOARD_IOB_OUT_LINK_RX     15
 
 /* ---- QR code scanner (components/result; user, 2026-12-04) ----
- * RS232 scanner through a MAX3232 module (3.3 V supply) on UART2:
- *   P6 pin 37  GPIO27  UART2 RX  <- MAX3232 R1OUT  (scanner TXD -> R1IN)
- *   P6 pin 32  GPIO26  UART2 TX  -> MAX3232 T1IN   (T1OUT -> scanner RXD; not needed so far)
- * The DS3231 clock module goes to the I2C bus: P6 pin 4 SDA, pin 6 SCL (board_rtc.c). */
+ * RS232 scanner through a MAX3232 module (3.3 V supply) on UART2. Not wired to this board yet
+ * (PROBE): the user chose these pins for later (2026-12-13):
+ *   JP1-7   GPIO1   UART2 RX  <- MAX3232 R1OUT  (scanner TXD -> R1IN)
+ * TX is not needed (the scanner only sends) and has no pin. GPIO1 is in the same 3.3 V domain as
+ * the ADS1220's GPIO2-5. The clock is the board's RX8025T (board_rtc.c), no DS3231 module. */
 #define BOARD_QR_UART_PORT        2
-#define BOARD_QR_TX_GPIO          26
-#define BOARD_QR_RX_GPIO          27
+#define BOARD_QR_TX_GPIO          (-1) /* UART_PIN_NO_CHANGE */
+#define BOARD_QR_RX_GPIO          1
 
 /* ---- Chart link to a PC (components/chartlink; user, 2026-12-07) ----
- * The force curves for the web page on a PC, TX only, through a 3.3 V USB-UART adapter (CH340):
- *   P6 pin 21  GPIO1  UART3 TX  -> adapter RXD
- *   P6 pin 19  GND              -- adapter GND
- * GPIO1 is free: the RTC clock is the internal RC (CONFIG_RTC_CLK_SRC_INT_RC), no 32 kHz crystal. */
+ * The force curves for the web page on a PC, TX only, through a 3.3 V USB-UART adapter (CH340).
+ * Not wired to this board yet (PROBE); the pin chosen for later (user, 2026-12-13):
+ *   JP1-12  GPIO46  UART3 TX  -> adapter RXD
+ *   JP1-16  GND              -- adapter GND
+ * GPIO46 is in the VDD_IO_5 domain, whose voltage the board's papers do not give (BOARD 4): an
+ * output only, so a lower level could at worst not be read by the adapter. */
 #define BOARD_CHART_UART_PORT     3
-#define BOARD_CHART_TX_GPIO       1
-#define BOARD_CHART_TX_PIN        21   /* header P6 pin */
+#define BOARD_CHART_TX_GPIO       46
+#define BOARD_CHART_TX_PIN        12   /* header JP1 pin */

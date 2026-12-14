@@ -1,10 +1,11 @@
 /*
  * Shell of every page: v3, the Windows 11 look of the canvas mockup "v3" (user, 2026-12-07: "thanh
  * thoát như Windows"; 2026-12-08: no PIN, so no user button and no locks):
- *   title bar 800x44 on Mica: the company logo (user, 2026-12-08), machine name, the current X, Y and A (user, 2026-12-07: seen
- *   on every page; Y is the Impact axis, AX1), the machine state pill, a Timers button (user,
- *   2026-12-08: the waits of the cycle a tap away, hmi_timers.c), EtherCAT and IO board icons and the
- *   clock (user, 2026-12-08: always shown, "Set clock" in amber until it is set; a tap sets it);
+ *   title bar 800x44 on Mica, kept to what is needed (user, 2026-12-13): the machine name, the current
+ *   X, Y and A (user, 2026-12-07: seen on every page; Y is the Impact axis, AX1) and the date and time
+ *   (user, 2026-12-08: always shown, "Set clock" in amber until it is set; a tap sets it). The logo,
+ *   the machine state pill (Home shows the state large), the Timers button (now in Settings > Impact
+ *   press) and the EtherCAT and IO board icons (their faults are alarms) were taken off;
  *   navigation rail 76 px, as the Microsoft Store: icon over label, the selected item filled with an
  *   accent pill and a filled accent icon; Home, Teaching, Manual, and Alarms and Settings at the
  *   bottom (the IO monitor is a Settings sub-page);
@@ -20,25 +21,15 @@
 #include "inspect.h"
 #include "machine_alarm.h"
 #include "machine_clock.h"
-#include "panel.h"
 
-#define PILL_H        32 /* machine state */
-#define NAV_ITEM_W    64
-#define NAV_ITEM_H    58
-#define NAV_ICON      24
-#define NAV_LABEL_PX  15
-#define TRAY_ICON     18
+#define NAV_ITEM_W    HMI_S(64)
+#define NAV_ITEM_H    HMI_S(58)
+#define NAV_ICON      HMI_S(24)
+#define NAV_LABEL_PX  HMI_S(15)
 #define POS_PERIOD_MS 250 /* refresh of the X, Y, A positions */
-#define POS_PX        18
-#define TITLE_BTN_H   34 /* Timers */
-#define NAME_PX       16
-#define LAYER_RADIUS  8
-
-typedef struct {
-    lv_obj_t *obj;
-    lv_obj_t *dot;
-    lv_obj_t *label;
-} pill_t;
+#define POS_PX        HMI_S(18)
+#define NAME_PX       HMI_S(18)
+#define LAYER_RADIUS  HMI_S(8)
 
 typedef struct {
     lv_obj_t *obj;
@@ -63,12 +54,9 @@ static nav_item_t s_nav[HMI_PAGE_COUNT];
 static lv_obj_t *s_badge, *s_badge_label; /* alarm count on the Alarms item */
 static lv_obj_t *s_page_area;
 static hmi_page_t s_page = HMI_PAGE_COUNT + 1; /* none yet */
-static pill_t s_state;
-static lv_obj_t *s_bus_icon, *s_io_icon, *s_clock;
+static lv_obj_t *s_date, *s_clock;
 static int s_clock_set = -1; /* what s_clock shows: 1 the time, 0 "Set clock", -1 nothing yet */
 static bool s_auto, s_running;
-static char s_state_text[24] = "Stopped";
-static hmi_status_t s_state_kind = HMI_STATUS_NEUTRAL;
 
 /* Current positions in the title bar, in the order X, Y, A; Y is the Impact role (user's names) */
 static const struct {
@@ -76,9 +64,9 @@ static const struct {
     const char *letter;
     int16_t width; /* minimum of the value, so it does not shift as digits change */
 } s_pos_ax[] = {
-    {INSPECT_AX_X, "X", 54},      /* "120.500" mm */
-    {INSPECT_AX_IMPACT, "Y", 54}, /* "11.482" mm */
-    {INSPECT_AX_A, "A", 58},      /* "-158.15" deg */
+    {INSPECT_AX_X, "X", HMI_S(54)},      /* "120.500" mm */
+    {INSPECT_AX_IMPACT, "Y", HMI_S(54)}, /* "11.482" mm */
+    {INSPECT_AX_A, "A", HMI_S(58)},      /* "-158.15" deg */
 };
 #define POS_N (int)(sizeof(s_pos_ax) / sizeof(s_pos_ax[0]))
 static lv_obj_t *s_pos_label[POS_N];
@@ -86,62 +74,19 @@ static EXT_RAM_BSS_ATTR inspect_view_t s_pos_v;
 
 /* ---- Title bar ---- */
 
-/* Machine state pill: tinted fill and text of its kind; a ring for neutral, else a dot. */
-static void update_state_pill(void)
+/* Date and time; "Set clock" in amber until the clock is set */
+static void update_clock(void)
 {
-    static const struct {
-        uint32_t bg, fg;
-    } k[] = {
-        [HMI_STATUS_NEUTRAL] = {HMI_SUBTLE, HMI_TEXT},
-        [HMI_STATUS_SUCCESS] = {HMI_SUCCESS_BG, HMI_SUCCESS},
-        [HMI_STATUS_CAUTION] = {HMI_CAUTION_BG, HMI_CAUTION},
-        [HMI_STATUS_CRITICAL] = {HMI_CRITICAL_BG, HMI_CRITICAL},
-    };
-    hmi_set_text(s_state.label, s_state_text);
-    lv_obj_set_style_bg_color(s_state.obj, HMI_C(k[s_state_kind].bg), 0);
-    lv_obj_set_style_text_color(s_state.label, HMI_C(k[s_state_kind].fg), 0);
-    const bool ring = s_state_kind == HMI_STATUS_NEUTRAL;
-    lv_obj_set_style_bg_opa(s_state.dot, ring ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(s_state.dot, ring ? 2 : 0, 0);
-    lv_obj_set_style_bg_color(s_state.dot, HMI_C(k[s_state_kind].fg), 0);
-    lv_obj_set_style_border_color(s_state.dot, HMI_C(k[s_state_kind].fg), 0);
-}
-
-/* EtherCAT and IO board icons: grey while fine, amber or red otherwise. */
-static void update_tray(void)
-{
-    hmi_bus_status_t st = {.state = HMI_BUS_STARTING};
-    (void)hmi_bus_status_read(&st);
-    uint32_t c = HMI_TEXT_OFF;
-    switch (st.state) {
-    case HMI_BUS_OP:
-        c = HMI_TEXT_2;
-        break;
-    case HMI_BUS_OP_FAULT:
-        c = HMI_CAUTION;
-        break;
-    case HMI_BUS_NO_LINK:
-    case HMI_BUS_HELD:
-        c = HMI_CRITICAL;
-        break;
-    case HMI_BUS_STARTING:
-    default:
-        break;
-    }
-    hmi_icon_set_color(s_bus_icon, c);
-
-    panel_status_t ps;
-    panel_status(&ps);
-    hmi_icon_set_color(s_io_icon, ps.link_ok ? HMI_TEXT_2 : HMI_CRITICAL);
-
-    char t[12] = "Set clock";
+    char t[12] = "Set clock", d[16] = "";
     const int set = machine_clock_valid();
     if (set) {
         const time_t now = time(NULL);
         struct tm tm;
         localtime_r(&now, &tm);
         strftime(t, sizeof(t), "%H:%M", &tm);
+        strftime(d, sizeof(d), "%d/%m/%Y", &tm);
     }
+    hmi_set_text(s_date, d);
     hmi_set_text(s_clock, t);
     if (set != s_clock_set) {
         s_clock_set = set;
@@ -149,17 +94,11 @@ static void update_tray(void)
     }
 }
 
-static void timers_cb(lv_event_t *e)
-{
-    (void)e;
-    hmi_timers_open();
-}
-
 static void clock_done_cb(const struct tm *local, void *user)
 {
     (void)user;
     (void)machine_clock_set_local(local);
-    update_tray();
+    update_clock();
 }
 
 /* A tap on the clock sets it (also in Settings > Results and USB) */
@@ -223,65 +162,45 @@ static void pos_timer_cb(lv_timer_t *t)
 static void shell_timer_cb(lv_timer_t *t)
 {
     (void)t;
-    update_tray();
+    update_clock();
     update_badge();
     hmi_inspect_tick();
 }
 
 static void title_bar_create(lv_obj_t *scr)
 {
-    lv_obj_t *bar = hmi_box(scr, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_t *bar = hmi_box(scr, LV_FLEX_FLOW_ROW, HMI_S(10));
     lv_obj_set_size(bar, BOARD_LCD_H_RES, HMI_TITLE_H);
-    lv_obj_set_style_pad_left(bar, 14, 0);
-    lv_obj_set_style_pad_right(bar, 14, 0);
+    lv_obj_set_style_pad_left(bar, HMI_S(14), 0);
+    lv_obj_set_style_pad_right(bar, HMI_S(14), 0);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-    lv_image_set_src(lv_image_create(bar), &hmi_logo_small);
-    /* The name takes what the rest leaves, cut with dots (a long state text) */
-    lv_obj_t *name = hmi_label(bar, CONFIG_HMI_MACHINE_NAME, NAME_PX, HMI_REGULAR, HMI_TEXT);
+    /* The name takes what the rest leaves, cut with dots */
+    lv_obj_t *name = hmi_label(bar, CONFIG_HMI_MACHINE_NAME, NAME_PX, HMI_SEMIBOLD, HMI_TEXT);
     lv_obj_set_width(name, 0);
     lv_obj_set_flex_grow(name, 1);
     lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(name, lv_font_get_line_height(hmi_font(NAME_PX, HMI_REGULAR)));
+    lv_obj_set_height(name, lv_font_get_line_height(hmi_font(NAME_PX, HMI_SEMIBOLD)));
 
-    lv_obj_t *pos = hmi_box(bar, LV_FLEX_FLOW_ROW, 12);
+    lv_obj_t *pos = hmi_box(bar, LV_FLEX_FLOW_ROW, HMI_S(12));
     lv_obj_set_flex_align(pos, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
     for (int i = 0; i < POS_N; i++) {
-        lv_obj_t *item = hmi_box(pos, LV_FLEX_FLOW_ROW, 5);
+        lv_obj_t *item = hmi_box(pos, LV_FLEX_FLOW_ROW, HMI_S(5));
         lv_obj_set_flex_align(item, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-        lv_obj_t *letter = hmi_label(item, s_pos_ax[i].letter, 15, HMI_SEMIBOLD, HMI_TEXT_3);
+        lv_obj_t *letter = hmi_label(item, s_pos_ax[i].letter, HMI_S(15), HMI_SEMIBOLD, HMI_TEXT_3);
         lv_obj_set_style_pad_bottom(letter, 1, 0); /* on the baseline of the larger value */
         s_pos_label[i] = hmi_label(item, "", POS_PX, HMI_REGULAR, HMI_TEXT);
         lv_obj_set_style_min_width(s_pos_label[i], s_pos_ax[i].width, 0); /* a longer value widens it */
     }
 
-    s_state.obj = hmi_box(bar, LV_FLEX_FLOW_ROW, 7);
-    lv_obj_set_height(s_state.obj, PILL_H);
-    lv_obj_set_style_pad_hor(s_state.obj, 11, 0);
-    lv_obj_set_style_radius(s_state.obj, PILL_H / 2, 0);
-    lv_obj_set_style_bg_opa(s_state.obj, LV_OPA_COVER, 0);
-    lv_obj_set_flex_align(s_state.obj, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    s_state.dot = hmi_box(s_state.obj, -1, 0);
-    lv_obj_set_size(s_state.dot, 8, 8);
-    lv_obj_set_style_radius(s_state.dot, LV_RADIUS_CIRCLE, 0);
-    s_state.label = hmi_label(s_state.obj, "", 16, HMI_SEMIBOLD, HMI_TEXT);
-
-    lv_obj_t *timers = hmi_control(bar, LV_SIZE_CONTENT, TITLE_BTN_H);
-    lv_obj_set_style_pad_hor(timers, 8, 0);
-    lv_obj_set_style_pad_column(timers, 6, 0);
-    hmi_icon(timers, HMI_ICON_CLOCK, TRAY_ICON, HMI_TEXT);
-    hmi_label(timers, "Timers", 16, HMI_REGULAR, HMI_TEXT);
-    lv_obj_add_event_cb(timers, timers_cb, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *tray = hmi_box(bar, LV_FLEX_FLOW_ROW, 8);
-    s_bus_icon = hmi_icon(tray, HMI_ICON_NETWORK, TRAY_ICON, HMI_TEXT_OFF);
-    s_io_icon = hmi_icon(tray, HMI_ICON_CHIP, TRAY_ICON, HMI_TEXT_OFF);
     /* The clock, the full height of the bar to be easy to tap */
-    lv_obj_t *clock = hmi_box(bar, LV_FLEX_FLOW_ROW, 0);
+    lv_obj_t *clock = hmi_box(bar, LV_FLEX_FLOW_ROW, HMI_S(10));
     lv_obj_set_height(clock, HMI_TITLE_H);
+    lv_obj_set_style_pad_left(clock, HMI_S(14), 0);
     lv_obj_set_clickable(clock, true);
     lv_obj_set_flex_align(clock, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    s_clock = hmi_label(clock, "", POS_PX, HMI_REGULAR, HMI_TEXT);
+    s_date = hmi_label(clock, "", POS_PX, HMI_REGULAR, HMI_TEXT_2);
+    s_clock = hmi_label(clock, "", HMI_S(20), HMI_SEMIBOLD, HMI_TEXT);
     lv_obj_add_event_cb(clock, clock_cb, LV_EVENT_CLICKED, NULL);
 }
 
@@ -294,10 +213,10 @@ static void nav_clicked_cb(lv_event_t *e)
 
 static void nav_item_create(nav_item_t *it, lv_obj_t *rail, hmi_page_t page)
 {
-    it->obj = hmi_box(rail, LV_FLEX_FLOW_COLUMN, 3);
+    it->obj = hmi_box(rail, LV_FLEX_FLOW_COLUMN, HMI_S(3));
     lv_obj_set_clickable(it->obj, true);
     lv_obj_set_size(it->obj, NAV_ITEM_W, NAV_ITEM_H);
-    lv_obj_set_style_radius(it->obj, 6, 0);
+    lv_obj_set_style_radius(it->obj, HMI_S(6), 0);
     lv_obj_set_style_bg_color(it->obj, HMI_C(HMI_SUBTLE), 0);
     lv_obj_set_style_bg_opa(it->obj, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(it->obj, LV_OPA_COVER, LV_STATE_PRESSED);
@@ -307,9 +226,9 @@ static void nav_item_create(nav_item_t *it, lv_obj_t *rail, hmi_page_t page)
     it->indicator = hmi_box(it->obj, -1, 0);
     lv_obj_set_ignore_layout(it->indicator, true);
     lv_obj_set_hidden(it->indicator, true);
-    lv_obj_set_size(it->indicator, 3, 16);
-    lv_obj_set_pos(it->indicator, 0, (NAV_ITEM_H - 16) / 2);
-    lv_obj_set_style_radius(it->indicator, 2, 0);
+    lv_obj_set_size(it->indicator, HMI_S(3), HMI_S(16));
+    lv_obj_set_pos(it->indicator, 0, (NAV_ITEM_H - HMI_S(16)) / 2);
+    lv_obj_set_style_radius(it->indicator, HMI_S(2), 0);
     lv_obj_set_style_bg_color(it->indicator, HMI_C(HMI_ACCENT), 0);
     lv_obj_set_style_bg_opa(it->indicator, LV_OPA_COVER, 0);
 
@@ -320,15 +239,15 @@ static void nav_item_create(nav_item_t *it, lv_obj_t *rail, hmi_page_t page)
         s_badge = hmi_box(it->obj, LV_FLEX_FLOW_ROW, 0);
         lv_obj_set_ignore_layout(s_badge, true);
         lv_obj_set_hidden(s_badge, true);
-        lv_obj_set_pos(s_badge, NAV_ITEM_W / 2 + 2, 5);
-        lv_obj_set_height(s_badge, 17);
-        lv_obj_set_style_min_width(s_badge, 17, 0);
-        lv_obj_set_style_pad_hor(s_badge, 4, 0);
+        lv_obj_set_pos(s_badge, NAV_ITEM_W / 2 + HMI_S(2), HMI_S(5));
+        lv_obj_set_height(s_badge, HMI_S(17));
+        lv_obj_set_style_min_width(s_badge, HMI_S(17), 0);
+        lv_obj_set_style_pad_hor(s_badge, HMI_S(4), 0);
         lv_obj_set_style_radius(s_badge, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(s_badge, HMI_C(HMI_CRITICAL), 0);
         lv_obj_set_style_bg_opa(s_badge, LV_OPA_COVER, 0);
         lv_obj_set_flex_align(s_badge, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        s_badge_label = hmi_label(s_badge, "", 13, HMI_SEMIBOLD, HMI_WHITE);
+        s_badge_label = hmi_label(s_badge, "", HMI_S(13), HMI_SEMIBOLD, HMI_WHITE);
     }
 }
 
@@ -348,11 +267,11 @@ static void nav_select(hmi_page_t page)
 
 static void rail_create(lv_obj_t *scr)
 {
-    lv_obj_t *rail = hmi_box(scr, LV_FLEX_FLOW_COLUMN, 2);
+    lv_obj_t *rail = hmi_box(scr, LV_FLEX_FLOW_COLUMN, HMI_S(2));
     lv_obj_set_pos(rail, 0, HMI_TITLE_H);
     lv_obj_set_size(rail, HMI_RAIL_W, BOARD_LCD_V_RES - HMI_TITLE_H);
-    lv_obj_set_style_pad_top(rail, 2, 0);
-    lv_obj_set_style_pad_bottom(rail, 8, 0);
+    lv_obj_set_style_pad_top(rail, HMI_S(2), 0);
+    lv_obj_set_style_pad_bottom(rail, HMI_S(8), 0);
     lv_obj_set_flex_align(rail, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     for (int i = HMI_PAGE_MAIN; i < HMI_PAGE_ALARMS; i++) {
         nav_item_create(&s_nav[i], rail, (hmi_page_t)i);
@@ -366,30 +285,27 @@ static void rail_create(lv_obj_t *scr)
 
 lv_obj_t *hmi_page_header(lv_obj_t *page, const char *title, const char *caption, uint32_t caption_color)
 {
-    lv_obj_t *row = hmi_box(page, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_t *row = hmi_box(page, LV_FLEX_FLOW_ROW, HMI_S(10));
     lv_obj_set_size(row, LV_PCT(100), HMI_HEADER_H);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     hmi_label(row, title, HMI_TITLE_PX, HMI_SEMIBOLD, HMI_TEXT);
     if (caption) {
         lv_obj_t *c = hmi_label(row, caption, HMI_FS_TEXT, HMI_REGULAR, caption_color);
-        lv_obj_set_style_pad_top(c, 5, 0);
+        lv_obj_set_style_pad_top(c, HMI_S(5), 0);
         /* The caption takes what the actions leave and is cut with dots. */
         lv_obj_set_width(c, 0);
         lv_obj_set_flex_grow(c, 1);
         lv_label_set_long_mode(c, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_height(c, lv_font_get_line_height(hmi_font(HMI_FS_TEXT, HMI_REGULAR)));
+        /* One line plus the top pad: the height includes the pad, without it the descenders were cut. */
+        lv_obj_set_height(c, lv_font_get_line_height(hmi_font(HMI_FS_TEXT, HMI_REGULAR)) + HMI_S(5));
     }
     return row;
 }
 
 void hmi_shell_set_status(const char *text, hmi_status_t kind)
 {
-    snprintf(s_state_text, sizeof(s_state_text), "%s", text);
-    s_state_kind = kind <= HMI_STATUS_CRITICAL ? kind : HMI_STATUS_NEUTRAL;
+    (void)text; /* Home shows the state large; the title bar no longer has a pill */
     s_running = kind == HMI_STATUS_SUCCESS;
-    if (s_state.obj) {
-        update_state_pill();
-    }
 }
 
 void hmi_shell_set_machine(bool auto_mode, bool running)
@@ -470,6 +386,7 @@ static const struct {
     {"info", HMI_PAGE_SETTINGS, HMI_SET_INFO},
     {"loadcell", HMI_PAGE_SETTINGS, HMI_SET_LOADCELL},
     {"result", HMI_PAGE_SETTINGS, HMI_SET_RESULT},
+    {"press", HMI_PAGE_SETTINGS, HMI_SET_PRESS},
 };
 
 bool hmi_open_page(const char *name)
@@ -526,7 +443,7 @@ void hmi_shell_create(void)
 #else
     hmi_shell_set_machine(false, false);
 #endif
-    update_tray();
+    update_clock();
     update_badge();
     lv_timer_create(shell_timer_cb, 500, NULL);
     update_positions();

@@ -27,16 +27,24 @@
  *                       CLAMP and FIX on OUT12, user 2026-12-09).
  *   BRAKE               relay of the holding brake of one drive (this machine: Z = AX3 on OUT14, user
  *                       2026-12-09; CONFIG_PANEL_BRAKE_OUT, CONFIG_PANEL_BRAKE_AXIS). On = released:
- *                       while that drive is in Operation enabled, or while the operator holds the
- *                       brake button (panel_brake_hold(), Manual and Teaching pages). Off at once on
- *                       EMG STOP; never forced from the IO monitor. The drive does not know of this
- *                       brake (its own BRK output is not wired), so the brake follows its state 10 ms
- *                       late; enough on this machine, where Z does not sink with the servo off and the
- *                       brake open (user, 2026-12-09).
+ *                       once that drive has been in Operation enabled for PANEL_BRAKE_SERVO_MS.
+ *                       Off at once on EMG STOP; never forced from the IO monitor. The drive does not
+ *                       know of this brake (its own BRK output is not wired), so (user, 2026-12-13,
+ *                       after Z fell 4 mm at servo on with the brake opened 10 ms after Operation
+ *                       enabled, drive peak current 3 A):
+ *                       - servo on: the brake opens PANEL_BRAKE_SERVO_MS after Operation enabled
+ *                         (Leadshine's own brake output waits 250 ms, PA4.19); the axis takes no move
+ *                         until ECAT_BRAKE_ON_MS (ecat_axis.h). Meanwhile the panel watches the axis:
+ *                         moved more than PANEL_BRAKE_DRIFT_REV, the brake closes at once, the axis is
+ *                         switched off and alarm M202 says so (until its next servo on).
+ *                       - servo off: the drive holds still for ECAT_BRAKE_OFF_MS (job BRAKING) while
+ *                         the brake closes, then switches off.
+ *                       - the brake button (panel_brake_hold(), Manual and Teaching pages) is refused:
+ *                         the axis falls without its servo. CONFIG_PANEL_BRAKE_BY_HAND allows it again.
  *
  * IO board lost (CONFIG_PANEL_IOB_FAIL_LIMIT requests in a row without a valid reply): every input
- * reads as open, so EMG STOP and STOP are active: the machine is in emergency stop until the board
- * answers again (alarm M201). The board switches its outputs off by itself after
+ * reads as open, so EMG STOP and STOP are active: the machine is in emergency stop at once (not after
+ * the inputs' debounce), until the board answers again (alarm M201); a run ends in error, Reset. The board switches its outputs off by itself after
  * CONFIG_PANEL_IOB_WDT_MS without requests, the brake too (it closes).
  *
  * An NC input reads as pressed when not wired: on the bench, wire 24 V to IN0 (EMG STOP) and, if STOP
@@ -133,12 +141,18 @@ const char *panel_brake_axis(void);
  * Release the brake by hand, hold-to-run (the brake button of Manual and Teaching): call it about every
  * 100 ms while the operator holds the button; the brake closes PANEL_BRAKE_HOLD_MS after the last call,
  * and after PANEL_BRAKE_MAX_S held without a break. Core 0 (LVGL task).
- * @param why set to a static reason when refused (IO board not answering, emergency stop, a run in
- *            progress, held too long), "" otherwise; may be NULL
+ * @param why set to a static reason when refused (not allowed without CONFIG_PANEL_BRAKE_BY_HAND, IO
+ *            board not answering, emergency stop, a run in progress, held too long), "" otherwise; may be NULL
  * @return ESP_OK while released, ESP_ERR_INVALID_STATE when refused, ESP_ERR_NOT_SUPPORTED without a brake
  */
 esp_err_t panel_brake_hold(const char **why);
 #define PANEL_BRAKE_HOLD_MS 300
+/** Servo on: the brake opens after the drive has been in Operation enabled this long (panel.h).
+ *  0.5 s (user, 2026-12-13; was 1.5 s). */
+#define PANEL_BRAKE_SERVO_MS 500
+/** Servo on: the axis may move this much (motor revolutions) after the brake opened, before the panel
+ *  closes it again (0.025 rev = 0.1 mm on the 4 mm screw of Z). */
+#define PANEL_BRAKE_DRIFT_REV 0.025f
 #define PANEL_BRAKE_MAX_S   60
 
 /** Every lamp on for `ms` (wiring check); buzzer and solenoids are not touched. */

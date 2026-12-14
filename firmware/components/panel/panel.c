@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "board_pins.h"
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "ecat_axis.h"
 #include "esp_check.h"
@@ -125,6 +126,21 @@ static struct {
 } s_brk;
 static EXT_RAM_BSS_ATTR ecat_axes_status_t s_ax; /* panel task: the brake axis' servo state */
 
+/* Servo on of the brake axis (panel.h), panel task */
+static struct {
+    int64_t since;   /* in Operation enabled since, 0: off */
+    int64_t opened;  /* the brake opened for the servo then, 0: not yet */
+    int32_t pos_on;  /* axis position at servo on */
+    int32_t pos0;    /* axis position when it opened */
+    int32_t max;     /* largest distance from pos0 while watched */
+    bool watching;   /* the axis takes no move yet: it must stay at pos0 */
+    bool tripped;    /* it moved: brake closed, servo off asked, until the servo is off */
+    bool alarm;      /* M202 raised, until the next servo on */
+} s_hold;
+
+/* The brake opens, relay and IO board latency included, and is watched a while before the first move. */
+_Static_assert(PANEL_BRAKE_SERVO_MS + 300 <= ECAT_BRAKE_ON_MS, "brake opens too late for the first move");
+
 /* Contact closed: 24 V on the input. With the board lost every input reads as open. */
 static bool raw_closed(int i)
 {
@@ -194,7 +210,7 @@ static void lost_alarm(bool active, const char *why)
         .title = "IO board not answering",
         .source = src,
         .cause = cause,
-        .remedy = "Check the IO board power and its TX, RX and GND wires to header P6 (pins 25 and 30, TX to RX). "
+        .remedy = "Check the IO board power and its TX, RX and GND wires to header JP1 (pins 21 and 19, TX to RX). "
                   "Then Reset and ORG. Console: 'mio'.",
     };
     machine_alarm_update(&spec, active);
@@ -245,8 +261,14 @@ static void link_cycle(void)
         if (lost) {
             why = mbm_result_text(r);
             ESP_LOGE(TAG, "IO board not answering (%s): every input reads as open, emergency stop", why);
+            /* At once, not after the EMG input's debounce: a dropout shorter than that only pulsed the
+             * brake and the run went on (review, 2026-12-13). The run ends in error: Reset. */
+            inspect_emergency(true);
         } else {
             ESP_LOGI(TAG, "IO board answers again");
+            if (!s_p.active[PANEL_IN_EMG] && !raw_active(PANEL_IN_EMG)) {
+                inspect_emergency(false); /* back before EMG's debounce saw it open: nothing else releases it */
+            }
         }
         lost_alarm(lost, why);
     }
@@ -324,6 +346,11 @@ static void two_hand(void)
 /* Why the button may not release the brake now, NULL if it may. */
 static const char *brake_refusal(const inspect_view_t *v, bool link_ok)
 {
+#ifndef CONFIG_PANEL_BRAKE_BY_HAND
+    (void)v;
+    (void)link_ok;
+    return CONFIG_PANEL_BRAKE_AXIS " would fall without its servo. Servo on opens the brake";
+#endif
     if (!link_ok) {
         return "IO board not answering";
     }
@@ -336,17 +363,105 @@ static const char *brake_refusal(const inspect_view_t *v, bool link_ok)
     return NULL;
 }
 
-/* The brake's drive is in Operation enabled: the servo holds the axis. A bus in trouble counts as off. */
-static bool brake_servo_on(void)
+/* The brake's drive, NULL if the bus is not in OP or in trouble (counts as servo off). */
+static const ecat_axis_status_t *brake_axis(uint8_t *index)
 {
     ecat_axes_read(&s_ax);
-    for (int i = 0; s_ax.in_op && s_ax.bus_ok && i < s_ax.n_axes; i++) {
-        const ecat_axis_status_t *a = &s_ax.axis[i];
-        if (strcmp(a->name, CONFIG_PANEL_BRAKE_AXIS) == 0) {
-            return a->available && a->enabled;
+    for (uint8_t i = 0; s_ax.in_op && s_ax.bus_ok && i < s_ax.n_axes; i++) {
+        if (strcmp(s_ax.axis[i].name, CONFIG_PANEL_BRAKE_AXIS) == 0) {
+            *index = i;
+            return &s_ax.axis[i];
         }
     }
-    return false;
+    return NULL;
+}
+
+static void hold_alarm(bool active, int32_t moved, uint32_t per_rev)
+{
+    char src[64], cause[160];
+    snprintf(src, sizeof(src), "%s \xC2\xB7 brake OUT%d", CONFIG_PANEL_BRAKE_AXIS, CONFIG_PANEL_BRAKE_OUT);
+    snprintf(cause, sizeof(cause), "At servo on the axis moved %ld units (%.3f rev) after its brake opened: the "
+             "drive did not hold it. Brake closed, servo off.", (long)moved, (double)moved / per_rev);
+    const machine_alarm_spec_t spec = {
+        .code = "M202",
+        .sev = MACHINE_ALARM_ERROR,
+        .title = "Axis not held when the brake opened",
+        .source = src,
+        .cause = cause,
+        .remedy = "Keep clear below the axis, then Servo on again. If it happens every time: the drive does not "
+                  "hold the load (its peak current 0x2000, motor and encoder wiring). Console: 'mio'.",
+    };
+    machine_alarm_update(&spec, active);
+}
+
+/* Servo on of the brake axis: open the brake once the drive holds, then watch that the axis stays put
+ * until it may move (panel.h). @return true while the servo may hold the brake open */
+static bool brake_servo(int64_t now)
+{
+    uint8_t idx = 0;
+    const ecat_axis_status_t *a = brake_axis(&idx);
+    /* On for the brake: Operation enabled and not closing the brake for a servo off (job BRAKING) */
+    if (a == NULL || !a->available || !a->enabled || a->job == ECAT_JOB_BRAKING) {
+        if (s_hold.since) {
+            ESP_LOGI(TAG, "%s servo off%s", CONFIG_PANEL_BRAKE_AXIS, s_hold.tripped ? " (not held)" : "");
+        }
+        s_hold.since = 0;
+        s_hold.opened = 0;
+        s_hold.watching = false;
+        s_hold.tripped = false;
+        return false;
+    }
+    if (s_hold.since == 0) {
+        s_hold.since = now;
+        s_hold.pos_on = a->position;
+        if (s_hold.alarm) {
+            s_hold.alarm = false;
+            hold_alarm(false, 0, 1);
+        }
+        ESP_LOGI(TAG, "%s servo on at %ld: brake opens in %d ms", CONFIG_PANEL_BRAKE_AXIS, (long)a->position,
+                 PANEL_BRAKE_SERVO_MS);
+    }
+    if (s_hold.tripped) {
+        /* Still on behind the closed brake: the servo off did not get through (queue full), again */
+        const ecat_axis_cmd_t c = {.axis = idx, .code = ECAT_AXIS_DISABLE};
+        (void)ecat_axis_command(&c);
+        return false;
+    }
+    if (now - s_hold.since < PANEL_BRAKE_SERVO_MS * 1000LL) {
+        return false;
+    }
+    const uint32_t per_rev = a->units_per_rev ? a->units_per_rev : 10000;
+    if (s_hold.opened == 0) {
+        s_hold.opened = now;
+        s_hold.pos0 = a->position;
+        s_hold.max = 0;
+        s_hold.watching = a->job == ECAT_JOB_ENABLING;
+        ESP_LOGI(TAG, "%s brake opens at %ld (%+ld since servo on)", CONFIG_PANEL_BRAKE_AXIS, (long)a->position,
+                 (long)(a->position - s_hold.pos_on));
+    }
+    if (!s_hold.watching) {
+        return true;
+    }
+    const int64_t d = (int64_t)a->position - s_hold.pos0;
+    const int32_t moved = (int32_t)(d < 0 ? -d : d);
+    s_hold.max = moved > s_hold.max ? moved : s_hold.max;
+    if (moved > (int32_t)(per_rev * PANEL_BRAKE_DRIFT_REV)) {
+        s_hold.tripped = true;
+        s_hold.watching = false;
+        const ecat_axis_cmd_t c = {.axis = idx, .code = ECAT_AXIS_DISABLE};
+        const bool sent = ecat_axis_command(&c);
+        ESP_LOGW(TAG, "%s NOT held: moved %ld units %ld ms after the brake opened; brake closed, servo off%s",
+                 CONFIG_PANEL_BRAKE_AXIS, (long)d, (long)((now - s_hold.opened) / 1000), sent ? "" : " NOT SENT");
+        s_hold.alarm = true;
+        hold_alarm(true, (int32_t)d, per_rev);
+        return false;
+    }
+    if (a->job != ECAT_JOB_ENABLING) {
+        s_hold.watching = false;
+        ESP_LOGI(TAG, "%s held: at most %ld units from where the brake opened, over %ld ms",
+                 CONFIG_PANEL_BRAKE_AXIS, (long)s_hold.max, (long)((now - s_hold.opened) / 1000));
+    }
+    return true;
 }
 
 /* The brake output for this cycle (true = released), after inspect_view(&s_v). */
@@ -355,7 +470,7 @@ static bool brake_want(int64_t now)
     if (!HAS_BRAKE) {
         return false;
     }
-    const bool servo = brake_servo_on();
+    const bool servo = brake_servo(now);
     taskENTER_CRITICAL(&s_mux);
     const int64_t until = s_brk.until;
     taskEXIT_CRITICAL(&s_mux);
@@ -712,8 +827,13 @@ static int cmd_mio(int argc, char **argv)
                                                 : "");
     }
     if (HAS_BRAKE) {
-        printf("  BRAKE: holding brake of %s, released while its servo is on or the brake button is held\n",
-               CONFIG_PANEL_BRAKE_AXIS);
+#ifdef CONFIG_PANEL_BRAKE_BY_HAND
+        static const char *const button = "or while the brake button is held";
+#else
+        static const char *const button = "(the brake button is refused)";
+#endif
+        printf("  BRAKE: holding brake of %s, released %.1f s after its servo is on %s\n", CONFIG_PANEL_BRAKE_AXIS,
+               PANEL_BRAKE_SERVO_MS / 1000.0, button);
     }
     printf("  STOP is %s, watch sensor %s, buzzer %s\n  all inputs  IN15..0:  ", c.stop_nc ? "NC" : "NO",
            c.use_watch ? "needed for a start" : "not used", c.buzzer ? "on" : "off");
@@ -762,6 +882,9 @@ esp_err_t panel_start(void)
     ESP_RETURN_ON_ERROR(uart_param_config(IOB_PORT, &cfg), TAG, "UART config");
     ESP_RETURN_ON_ERROR(uart_set_pin(IOB_PORT, BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO, UART_PIN_NO_CHANGE,
                                      UART_PIN_NO_CHANGE), TAG, "UART pins");
+    /* RX idles high with the IO board unplugged too: the JC1060 has no pull-up on GPIO32 (the
+     * DEV-KIT had R50/R49). */
+    ESP_RETURN_ON_ERROR(gpio_set_pull_mode(BOARD_IOB_RX_GPIO, GPIO_PULLUP_ONLY), TAG, "RX pull-up");
     /* Hand received bytes over after 2 idle character times, not the default 10: the reply is
      * read about 0.2 ms after its last byte. */
     ESP_RETURN_ON_ERROR(uart_set_rx_timeout(IOB_PORT, 2), TAG, "UART rx timeout");

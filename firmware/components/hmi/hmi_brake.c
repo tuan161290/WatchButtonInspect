@@ -7,7 +7,9 @@
  * Hold-to-run, as the jog buttons: while the finger is on it panel_brake_hold() is called every
  * REFRESH_MS; let go, or slide off it (hmi_touch_slide_cancel), and the brake closes within
  * PANEL_BRAKE_HOLD_MS. The panel refuses it with no IO board, in an emergency stop, during a run and
- * after PANEL_BRAKE_MAX_S held: the reason goes to the page's message line.
+ * after PANEL_BRAKE_MAX_S held: the reason goes to the page's message line. On this machine it is
+ * refused always (user, 2026-12-13: Z falls without its servo; CONFIG_PANEL_BRAKE_BY_HAND), so the
+ * button only says so; it still shows whether the brake is applied or released by the servo.
  *
  * Shown on Manual (with the brake's axis selected) and in the header of Teaching.
  */
@@ -116,9 +118,9 @@ lv_obj_t *hmi_brake_button(lv_obj_t *parent, int32_t w, int32_t h, hmi_brake_say
     }
     b->say = say;
     lv_obj_t *btn = hmi_control(parent, w, h);
-    lv_obj_set_style_pad_hor(btn, 12, 0);
-    lv_obj_set_style_pad_column(btn, 6, 0);
-    b->icon = hmi_icon(btn, HMI_ICON_LOCK, 18, HMI_TEXT);
+    lv_obj_set_style_pad_hor(btn, HMI_S(12), 0);
+    lv_obj_set_style_pad_column(btn, HMI_S(6), 0);
+    b->icon = hmi_icon(btn, HMI_ICON_LOCK, HMI_S(18), HMI_TEXT);
     b->label = hmi_label(btn, "Release brake", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_set_user_data(btn, b);
     b->shown = SHOW_APPLIED;

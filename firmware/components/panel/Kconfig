@@ -54,4 +54,12 @@ menu "Machine IO board (panel)"
             Name of the drive in the accepted topology (Settings > EtherCAT), AX1 = first drive on
             the cable.
 
+    config PANEL_BRAKE_BY_HAND
+        bool "Brake button may open the brake with the servo off"
+        default n
+        help
+            The hold-to-run brake button of the Manual and Teaching pages opens the brake with the
+            servo off. Off on this machine (user, 2026-12-13): Z falls without its servo, so the
+            button only says why it does nothing. Servo on opens the brake by itself.
+
 endmenu

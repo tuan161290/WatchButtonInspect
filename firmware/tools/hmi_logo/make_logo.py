@@ -6,9 +6,9 @@ Python only (zlib), no Pillow. The white around the logo becomes transparent: a 
 border over near-white pixels in the mark, every near-white pixel below it (the counters of the letters
 too). The white bars inside the mark stay white. Each image is made at the size it is shown, by area
 averaging with premultiplied alpha, so LVGL draws it without scaling:
-    hmi_logo_small  the mark, 28 px high       title bar
-    hmi_logo_mark   the mark, 44 px high       Settings, machine card
-    hmi_logo_full   mark and name, 170 px high Settings > About
+    hmi_logo_small  the mark, 35 px high       title bar
+    hmi_logo_mark   the mark, 55 px high       Settings, machine card
+    hmi_logo_full   mark and name, 213 px high Settings > About
 """
 import os
 import struct
@@ -19,7 +19,8 @@ from collections import deque
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'components', 'hmi', 'hmi_logo.c'))
 WHITE_MIN = 225  # a pixel whose every channel is at least this is white
-SIZES = [('hmi_logo_small', 'mark', 28), ('hmi_logo_mark', 'mark', 44), ('hmi_logo_full', 'full', 170)]
+# 7" JC1060 (1024x600): the 4" sizes 28 / 44 / 170 times 1.25, as HMI_S scales the rest of the screen
+SIZES = [('hmi_logo_small', 'mark', 35), ('hmi_logo_mark', 'mark', 55), ('hmi_logo_full', 'full', 213)]
 
 
 def read_png(path):

@@ -523,17 +523,29 @@ static void test_recipe_edit(void)
     check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "Start behind safe is refused");
 }
 
+static bool homing_impact(void)
+{
+    return g_seq.st.state == INSPECT_ST_HOME_IMPACT;
+}
+
 static void test_home(void)
 {
     printf("Homing\n");
     check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_AXIS_OFF, "cycle refused while the servos are off");
+    uint32_t t0 = g_now;
     check(start(INSPECT_RUN_HOME, -1, false) == INSPECT_ERR_NONE, "homing starts with the servos off");
     check(start(INSPECT_RUN_HOME, -1, false) == INSPECT_ERR_BUSY, "a second start is refused while running");
+    check(run(60000, homing_impact) && g_now - t0 >= 3000 && g_now - t0 < 3100,
+          "it switched the servos on: Impact homes 3 s after the servo on, not before");
     check(run(60000, NULL) && g_seq.st.state == INSPECT_ST_IDLE && g_seq.st.done, "homing ends");
     check(g_ax[0].homed && g_ax[1].homed && g_ax[2].homed && g_ax[0].enabled && g_ax[1].enabled && g_ax[2].enabled,
           "all three axes are on and homed");
     check(g_home_order_bad == 0, "X and A homed only after Impact");
     check(at_load(), "Impact at safe, X and A at the load position");
+    t0 = g_now;
+    check(start(INSPECT_RUN_HOME, -1, false) == INSPECT_ERR_NONE && run(60000, homing_impact) && g_now - t0 < 100,
+          "servos on already: Impact homes at once");
+    check(run(60000, NULL) && g_seq.st.done && at_load(), "that homing ends too");
 }
 
 /* The force curve of point 0 at `ms` after the press started, on the way in (and at End) or back;

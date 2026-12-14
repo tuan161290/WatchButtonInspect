@@ -6,5 +6,5 @@ idf_component_register(
     SRCS "panel.c" "mb_master.c"
     INCLUDE_DIRS "include"
     REQUIRES esp_common
-    PRIV_REQUIRES board ecat inspect machine console esp_driver_uart esp_timer freertos log
+    PRIV_REQUIRES board ecat inspect machine console esp_driver_gpio esp_driver_uart esp_timer freertos log
 )

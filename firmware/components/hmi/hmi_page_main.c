@@ -7,14 +7,18 @@
  * the page only reads their state and starts runs. The title-bar state chip follows the sequence
  * on every page (hmi_inspect_tick(), called by the shell timer).
  *
- * v3 layout (Home, canvas mockup "v3", user 2026-12-07/08), top to bottom:
- *   - header: the recipe (watch model) combo, the counters OK, NG and the yield;
+ * Layout (user, 2026-12-14: canvas "Màn Home tối giản", the B + C mockup, the same as on the horizontal
+ * machine; until then v3 of 2026-12-07/08 with a header row of the recipe and the counters), top to bottom:
+ *   - top row: the InfoBar, then the counters OK (with the yield) and NG (with the total), large;
  *   - InfoBar: the state as Windows shows status. After a cycle the verdict, large (OK green, NG red,
  *     with the NG points and why); while running a progress ring with the point and the step; a
  *     caution (not homed, STOP on, ...) amber; ready white. Its second line the tact time (user,
  *     2026-12-06: counts while a cycle runs, then stays at the last cycle over all points that ended,
  *     inspect_status_t.tact_ms) or the step; the third what the last button did, the scanned QR
  *     code or the missing USB disk. On the right the live force;
+ *   - left of the cards the watch seen from the top (hmi_watch_img), small, under the recipe (watch
+ *     model) combo: a numbered dot on the key of each point (WATCH_MARKS: P1 the right side key,
+ *     P2 the left one), green OK, red NG, grey not yet; the point being pressed blinks in blue;
  *   - a card per enabled point (user, 2026-12-09: as many cards as points), with its chart, force (gf)
  *     against the Impact position in mm past the taught Start (user, 2026-12-09; from 2026-12-07 until
  *     then against time): from shortly before the force reaches the point's Contact force in to the
@@ -22,8 +26,8 @@
  *     presses (inspect_curve():
  *     pressing and standing at End in the accent colour, releasing in grey), each with its point and
  *     OK, NG or Now; the card of an NG point has a red stroke, the point being pressed an accent one;
- *   - the operator buttons ORG, Reset, Bypass sensor, Start and Stop (user, 2026-12-08: Start and
- *     Bypass sensor stay on the screen).
+ *   - the operator buttons ORG, Reset, Bypass sensor, Start and Stop, large (user, 2026-12-14, as on
+ *     the horizontal machine; 2026-12-08: Start and Bypass sensor stay on the screen).
  * The result of the last cycle stands until the next start. The cards share the width equally, at most
  * three on the screen: more points are shown in pages of the same size (4 points: 2 and 2; 5: 3 and 2,
  * the cards keep their width), which follow the cycle, and a short tap on a card shows the next page.
@@ -68,14 +72,27 @@
 
 #define POLL_MS     200
 #define N_CHARTS    3 /* cards on the screen at most; more points are shown in pages */
-#define BTN_H       HMI_BTN_H /* bottom row */
-#define HDR_H       40
-#define BAR_H       96 /* InfoBar */
-#define BAR_ICON    48
+#define TOP_H       HMI_S(100) /* InfoBar, OK and NG (as on the horizontal machine) */
+#define TILE_W      HMI_S(124) /* OK, NG */
+#define BOTTOM_H    HMI_S(90)  /* the operator buttons */
+#define SIDE_BTN_W  HMI_S(108) /* ORG, Reset, Bypass sensor; Start and Stop share the rest */
+#define RECIPE_H    HMI_S(36)
+#define BAR_ICON    HMI_S(48)
 #define MESSAGE_MS  6000 /* then the line shows the QR code or the missing disk again */
 #define NONE        "\xE2\x80\x94"
-#define CHART_PAD_B 15 /* under the plot: the position labels */
-#define SMALL_BTN_H 30 /* Test, Set Start on a card */
+#define CHART_PAD_B HMI_S(15) /* under the plot: the position labels */
+#define SMALL_BTN_H HMI_S(30) /* Test, Set Start on a card */
+#define PIC_W       HMI_S(186) /* card of the watch picture */
+#define MARK_D      HMI_S(22)  /* a point's dot on the picture */
+#define BLINK_MS    400        /* the point being pressed: on, off */
+
+/* Where the keys are on hmi_watch_img, as fractions of its width and height (user, 2026-12-14, marked on
+ * the watch picture): P1 the side key on the right, P2 the side key on the left. Points after these
+ * have no dot. */
+static const struct {
+    float x, y;
+} WATCH_MARKS[] = {{0.893f, 0.499f}, {0.115f, 0.512f}};
+#define N_MARKS (int)(sizeof(WATCH_MARKS) / sizeof(WATCH_MARKS[0]))
 
 typedef struct {
     lv_obj_t *card, *num; /* small charts only: the card (its stroke) and "P1" */
@@ -103,8 +120,10 @@ static EXT_RAM_BSS_ATTR int32_t s_xs[2][INSPECT_CURVE_BINS + 1], s_ys[2][INSPECT
 
 static EXT_RAM_BSS_ATTR struct {
     lv_obj_t *root;
-    lv_obj_t *recipe_btn, *recipe_cap, *recipe_label, *recipe_icon;
-    lv_obj_t *ok_value, *ng_value, *yield_value, *pages; /* header counters; "Points 1-3 of 5" */
+    lv_obj_t *recipe_btn, *recipe_label, *recipe_icon;
+    lv_obj_t *ok_value, *ng_value, *yield_value, *total_value, *pages; /* counters; "Points 1-3 of 5" */
+    lv_obj_t *mark[N_MARKS];      /* the dots on the watch picture */
+    uint32_t mark_color[N_MARKS]; /* drawn, 0: not yet */
     lv_obj_t *bar, *bar_icon, *bar_ring;    /* InfoBar: status icon or progress ring */
     lv_obj_t *big, *big_div;                /* the verdict, large, and the line after it */
     lv_obj_t *line1, *step_label, *message; /* its three lines */
@@ -208,6 +227,13 @@ void hmi_inspect_tick(void)
 
 /* ---- Actions ---- */
 
+static void show_text(const char *t, bool error)
+{
+    hmi_set_text(s_m.message, t);
+    s_m.msg_at = lv_tick_get() | 1;
+    lv_obj_set_style_text_color(s_m.message, HMI_C(error ? HMI_CRITICAL : HMI_TEXT_2), 0);
+}
+
 static void show_result(inspect_err_t err, const char *why, const char *started)
 {
     char t[128];
@@ -216,9 +242,7 @@ static void show_result(inspect_err_t err, const char *why, const char *started)
     } else {
         snprintf(t, sizeof(t), "%s%s%s", inspect_err_text(err), why && *why ? ": " : "", why ? why : "");
     }
-    hmi_set_text(s_m.message, t);
-    s_m.msg_at = lv_tick_get() | 1;
-    lv_obj_set_style_text_color(s_m.message, HMI_C(err == INSPECT_ERR_NONE ? HMI_TEXT_2 : HMI_CRITICAL), 0);
+    show_text(t, err != INSPECT_ERR_NONE);
 }
 
 static void run(uint8_t kind, int8_t point, const char *started)
@@ -261,8 +285,16 @@ static void home_cb(lv_event_t *e)
 static void reset_cb(lv_event_t *e)
 {
     (void)e;
-    inspect_reset();
-    show_result(INSPECT_ERR_NONE, NULL, "Reset. Home again if an axis lost its home.");
+    /* inspect_reset() does nothing then: say so (review, 2026-12-13) */
+    inspect_view(&s_v);
+    if (s_v.emergency) {
+        show_text("Reset refused: release the emergency stop first.", true);
+    } else if (s_v.seq.busy) {
+        show_text("Reset refused: a run is in progress. Press Stop first.", true);
+    } else {
+        inspect_reset();
+        show_result(INSPECT_ERR_NONE, NULL, "Reset. Home again if an axis lost its home.");
+    }
 }
 
 static void recipe_pick_cb(int index, void *user)
@@ -292,81 +324,135 @@ static void recipe_cb(lv_event_t *e)
 
 /* ---- Layout ---- */
 
-/* A counter of the header: caption and value */
-static lv_obj_t *counter(lv_obj_t *row, const char *caption, uint32_t color)
+/* OK or NG, large, in a card of its own; under it the yield or the total (as on the horizontal machine) */
+static void tile(lv_obj_t *row, const char *caption, uint32_t color, lv_obj_t **value, lv_obj_t **under)
 {
-    lv_obj_t *box = hmi_box(row, LV_FLEX_FLOW_ROW, 6);
-    lv_obj_set_flex_align(box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lv_obj_t *c = hmi_label(box, caption, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
-    lv_obj_set_style_pad_bottom(c, 3, 0); /* on the baseline of the value */
-    return hmi_label(box, "", HMI_FS_VALUE, HMI_SEMIBOLD, color);
+    lv_obj_t *t = hmi_card(row, HMI_S(6), HMI_S(14), 0);
+    lv_obj_set_size(t, TILE_W, LV_PCT(100));
+    lv_obj_set_flex_align(t, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    hmi_label(t, caption, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    *value = hmi_label(t, "", HMI_S(40), HMI_SEMIBOLD, color);
+    *under = hmi_label(t, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
 }
 
-static void divider(lv_obj_t *row, int32_t h)
+/* The watch picture under the recipe combo, left of the cards; a numbered dot on the key of each point */
+static void build_picture(lv_obj_t *row)
 {
-    lv_obj_t *d = hmi_box(row, -1, 0);
-    lv_obj_set_size(d, 1, h);
-    lv_obj_set_style_bg_color(d, HMI_C(HMI_STROKE_CTRL), 0);
-    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
-}
+    lv_obj_t *card = hmi_card(row, HMI_S(8), HMI_S(8), HMI_S(6));
+    lv_obj_set_size(card, PIC_W, LV_PCT(100));
 
-/* Header: the recipe combo, then the counters */
-static void build_header(lv_obj_t *row)
-{
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(row, 14, 0);
-    s_m.recipe_btn = hmi_control(row, LV_SIZE_CONTENT, HDR_H);
-    lv_obj_set_style_pad_left(s_m.recipe_btn, 12, 0);
-    lv_obj_set_style_pad_right(s_m.recipe_btn, 10, 0);
-    lv_obj_set_style_pad_column(s_m.recipe_btn, 10, 0);
-    s_m.recipe_cap = hmi_label(s_m.recipe_btn, "Recipe", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
-    s_m.recipe_label = hmi_label(s_m.recipe_btn, "", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT);
-    s_m.recipe_icon = hmi_icon(s_m.recipe_btn, HMI_ICON_CHEVRON_DOWN, 14, HMI_TEXT_2);
+    s_m.recipe_btn = hmi_control(card, LV_PCT(100), RECIPE_H);
+    lv_obj_set_style_pad_left(s_m.recipe_btn, HMI_S(10), 0);
+    lv_obj_set_style_pad_right(s_m.recipe_btn, HMI_S(8), 0);
+    lv_obj_set_style_pad_column(s_m.recipe_btn, HMI_S(6), 0);
+    s_m.recipe_label = hmi_label(s_m.recipe_btn, "", HMI_FS_CAPTION + HMI_S(1), HMI_SEMIBOLD, HMI_TEXT);
+    lv_obj_set_width(s_m.recipe_label, 0);
+    lv_obj_set_flex_grow(s_m.recipe_label, 1);
+    lv_label_set_long_mode(s_m.recipe_label, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(s_m.recipe_label, lv_font_get_line_height(hmi_font(HMI_FS_CAPTION + HMI_S(1), HMI_SEMIBOLD)));
+    s_m.recipe_icon = hmi_icon(s_m.recipe_btn, HMI_ICON_CHEVRON_DOWN, HMI_S(14), HMI_TEXT_2);
     lv_obj_add_event_cb(s_m.recipe_btn, recipe_cb, LV_EVENT_CLICKED, NULL);
 
-    s_m.pages = hmi_label(row, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_3);
-    hmi_spacer(row);
-    s_m.ok_value = counter(row, "OK", HMI_SUCCESS);
-    divider(row, 20);
-    s_m.ng_value = counter(row, "NG", HMI_CRITICAL);
-    divider(row, 20);
-    s_m.yield_value = counter(row, "Yield", HMI_TEXT);
+    lv_obj_t *area = hmi_box(card, -1, 0);
+    lv_obj_set_width(area, LV_PCT(100));
+    lv_obj_set_flex_grow(area, 1);
+    lv_obj_t *pic = hmi_box(area, -1, 0);
+    const int32_t w = hmi_watch_img.header.w, h = hmi_watch_img.header.h;
+    lv_obj_set_size(pic, w, h);
+    lv_obj_align(pic, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_overflow_visible(pic, true);
+    lv_obj_set_overflow_visible(area, true);
+    lv_image_set_src(lv_image_create(pic), &hmi_watch_img);
+    for (int i = 0; i < N_MARKS; i++) {
+        lv_obj_t *m = hmi_box(pic, -1, 0);
+        lv_obj_set_size(m, MARK_D, MARK_D);
+        lv_obj_set_pos(m, (int32_t)lroundf(WATCH_MARKS[i].x * (float)w) - MARK_D / 2,
+                       (int32_t)lroundf(WATCH_MARKS[i].y * (float)h) - MARK_D / 2);
+        lv_obj_set_style_radius(m, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(m, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(m, HMI_C(HMI_WHITE), 0);
+        lv_obj_set_style_border_width(m, HMI_S(2), 0);
+        char t[4];
+        snprintf(t, sizeof(t), "%d", i + 1);
+        lv_obj_center(hmi_label(m, t, HMI_S(13), HMI_SEMIBOLD, HMI_WHITE));
+        s_m.mark[i] = m;
+        lv_obj_set_hidden(m, true);
+    }
+    s_m.pages = hmi_label(area, "", HMI_S(13), HMI_REGULAR, HMI_TEXT_3);
+    lv_obj_align(s_m.pages, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+}
+
+/* The dot of each point on the picture: its result (as the tag of its card); the point being pressed
+ * blinks */
+static void marks_update(void)
+{
+    const inspect_status_t *st = &s_v.seq;
+    const bool on = (lv_tick_get() / BLINK_MS) % 2 == 0;
+    for (int i = 0; i < N_MARKS; i++) {
+        if (!s_m.mark[i]) {
+            continue;
+        }
+        const bool shown = i < s_r.n_points && s_r.pt[i].enabled;
+        lv_obj_set_hidden(s_m.mark[i], !shown);
+        if (!shown) {
+            continue;
+        }
+        const inspect_result_t *r = &st->res[i];
+        const bool cur = st->busy && st->point == i;
+        uint32_t c = HMI_RING; /* not pressed yet */
+        if (cur) {
+            c = HMI_ACCENT;
+        } else if (r->status == INSPECT_RES_FAILED ||
+                   (r->status == INSPECT_RES_DONE && r->verdict == INSPECT_V_NG)) {
+            c = HMI_CRITICAL;
+        } else if (r->status == INSPECT_RES_DONE && r->verdict == INSPECT_V_MEASURED) {
+            c = HMI_TEXT_2; /* Linear: measured, not judged */
+        } else if (r->status == INSPECT_RES_DONE) {
+            c = HMI_SUCCESS;
+        }
+        if (s_m.mark_color[i] != c + 1) {
+            s_m.mark_color[i] = c + 1;
+            lv_obj_set_style_bg_color(s_m.mark[i], HMI_C(c), 0);
+        }
+        lv_obj_set_style_opa(s_m.mark[i], cur && !on ? LV_OPA_20 : LV_OPA_COVER, 0);
+    }
 }
 
 /* InfoBar: status icon (or progress ring), the verdict large, three lines, the live force */
-static void build_bar(lv_obj_t *root)
+static void build_bar(lv_obj_t *row)
 {
-    s_m.bar = hmi_box(root, LV_FLEX_FLOW_ROW, 16);
-    lv_obj_set_size(s_m.bar, LV_PCT(100), BAR_H);
-    lv_obj_set_style_radius(s_m.bar, 8, 0);
+    s_m.bar = hmi_box(row, LV_FLEX_FLOW_ROW, HMI_S(14));
+    lv_obj_set_size(s_m.bar, 0, LV_PCT(100));
+    lv_obj_set_flex_grow(s_m.bar, 1);
+    lv_obj_set_style_radius(s_m.bar, HMI_S(8), 0);
     lv_obj_set_style_border_width(s_m.bar, 1, 0);
     lv_obj_set_style_bg_opa(s_m.bar, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_left(s_m.bar, 18, 0);
-    lv_obj_set_style_pad_right(s_m.bar, 20, 0);
+    lv_obj_set_style_pad_left(s_m.bar, HMI_S(16), 0);
+    lv_obj_set_style_pad_right(s_m.bar, HMI_S(16), 0);
     lv_obj_set_flex_align(s_m.bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     lv_obj_t *ib = hmi_box(s_m.bar, -1, 0);
     lv_obj_set_size(ib, BAR_ICON, BAR_ICON);
     s_m.bar_icon = hmi_icon(ib, HMI_ICON_INFO, BAR_ICON, HMI_TEXT_2);
     s_m.bar_ring = lv_arc_create(ib);
-    lv_obj_set_size(s_m.bar_ring, BAR_ICON - 4, BAR_ICON - 4);
+    lv_obj_set_size(s_m.bar_ring, BAR_ICON - HMI_S(4), BAR_ICON - HMI_S(4));
     lv_obj_center(s_m.bar_ring);
     lv_obj_set_clickable(s_m.bar_ring, false);
     lv_arc_set_bg_angles(s_m.bar_ring, 0, 360);
     lv_arc_set_rotation(s_m.bar_ring, 270);
     lv_arc_set_range(s_m.bar_ring, 0, 100);
-    lv_obj_set_style_arc_width(s_m.bar_ring, 4, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_m.bar_ring, HMI_S(4), LV_PART_MAIN);
     lv_obj_set_style_arc_color(s_m.bar_ring, HMI_C(0xC7DDF4), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(s_m.bar_ring, 4, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(s_m.bar_ring, HMI_S(4), LV_PART_INDICATOR);
     lv_obj_set_style_arc_color(s_m.bar_ring, HMI_C(HMI_ACCENT), LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(s_m.bar_ring, true, LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(s_m.bar_ring, LV_OPA_TRANSP, LV_PART_KNOB); /* a display, not a slider */
     lv_obj_set_style_pad_all(s_m.bar_ring, 0, LV_PART_KNOB);
     lv_obj_set_hidden(s_m.bar_ring, true);
 
-    s_m.big = hmi_label(s_m.bar, "", 44, HMI_SEMIBOLD, HMI_CRITICAL);
+    s_m.big = hmi_label(s_m.bar, "", HMI_S(44), HMI_SEMIBOLD, HMI_CRITICAL);
     s_m.big_div = hmi_box(s_m.bar, -1, 0);
-    lv_obj_set_size(s_m.big_div, 1, 56);
+    lv_obj_set_size(s_m.big_div, 1, HMI_S(56));
     lv_obj_set_style_bg_opa(s_m.big_div, LV_OPA_COVER, 0);
 
     lv_obj_t *lines = hmi_box(s_m.bar, LV_FLEX_FLOW_COLUMN, 1);
@@ -385,11 +471,11 @@ static void build_bar(lv_obj_t *root)
     lv_obj_t *f = hmi_box(s_m.bar, LV_FLEX_FLOW_COLUMN, 0);
     lv_obj_set_flex_align(f, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
     s_m.force_name = hmi_label(f, "Live force", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
-    lv_obj_t *v = hmi_box(f, LV_FLEX_FLOW_ROW, 4);
+    lv_obj_t *v = hmi_box(f, LV_FLEX_FLOW_ROW, HMI_S(4));
     lv_obj_set_flex_align(v, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    s_m.force_value = hmi_label(v, "", 34, HMI_SEMIBOLD, HMI_TEXT);
+    s_m.force_value = hmi_label(v, "", HMI_S(30), HMI_SEMIBOLD, HMI_TEXT);
     lv_obj_t *unit = hmi_label(v, "gf", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT_2);
-    lv_obj_set_style_pad_bottom(unit, 6, 0);
+    lv_obj_set_style_pad_bottom(unit, HMI_S(6), 0);
 }
 
 static void next_group_cb(lv_event_t *e)
@@ -577,7 +663,7 @@ static void set_cb(lv_event_t *e)
 static lv_obj_t *small_button(lv_obj_t *parent, const char *text, int32_t h, lv_event_cb_t cb, chart_t *c)
 {
     lv_obj_t *b = hmi_control(parent, LV_SIZE_CONTENT, h);
-    lv_obj_set_style_pad_hor(b, 10, 0); /* the name of the point keeps its room */
+    lv_obj_set_style_pad_hor(b, HMI_S(10), 0); /* the name of the point keeps its room */
     hmi_label(b, text, h < HMI_BTN_H ? HMI_FS_TEXT - 1 : HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, c);
     return b;
@@ -585,7 +671,7 @@ static lv_obj_t *small_button(lv_obj_t *parent, const char *text, int32_t h, lv_
 
 static lv_obj_t *corner_label(lv_obj_t *parent, lv_align_t align)
 {
-    lv_obj_t *l = hmi_label(parent, "", 13, HMI_REGULAR, HMI_TEXT_3);
+    lv_obj_t *l = hmi_label(parent, "", HMI_S(13), HMI_REGULAR, HMI_TEXT_3);
     lv_obj_align(l, align, 0, 0);
     return l;
 }
@@ -609,7 +695,7 @@ static void chart_body(lv_obj_t *card, chart_t *c, bool big)
     lv_obj_set_style_border_width(c->chart, 0, 0);
     lv_obj_set_style_line_color(c->chart, HMI_C(HMI_SUBTLE), 0); /* solid: a blended black goes pink */
     lv_obj_set_style_line_opa(c->chart, LV_OPA_COVER, 0);
-    lv_obj_set_style_line_width(c->chart, big ? 3 : 2, LV_PART_ITEMS);
+    lv_obj_set_style_line_width(c->chart, big ? HMI_S(3) : HMI_S(2), LV_PART_ITEMS);
     lv_obj_set_style_width(c->chart, 0, LV_PART_INDICATOR);
     lv_obj_set_style_height(c->chart, 0, LV_PART_INDICATOR);
     lv_obj_set_clickable(c->chart, false);
@@ -621,15 +707,15 @@ static void chart_body(lv_obj_t *card, chart_t *c, bool big)
     lv_chart_set_all_values(c->chart, c->release, LV_CHART_POINT_NONE);
     lv_chart_set_all_values(c->chart, c->press, LV_CHART_POINT_NONE);
     for (int i = 0; i < 2; i++) {
-        const int32_t d = big ? 11 : 9;
+        const int32_t d = big ? HMI_S(11) : HMI_S(9);
         c->mark[i] = hmi_box(area, -1, 0);
         lv_obj_set_size(c->mark[i], d, d);
         lv_obj_set_style_radius(c->mark[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_opa(c->mark[i], LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(c->mark[i], lv_color_white(), 0);
-        lv_obj_set_style_border_width(c->mark[i], 2, 0);
+        lv_obj_set_style_border_width(c->mark[i], HMI_S(2), 0);
         lv_obj_set_hidden(c->mark[i], true);
-        c->mark_label[i] = hmi_label(area, "", big ? HMI_FS_CAPTION : 13, HMI_SEMIBOLD, HMI_TEXT);
+        c->mark_label[i] = hmi_label(area, "", big ? HMI_FS_CAPTION : HMI_S(13), HMI_SEMIBOLD, HMI_TEXT);
         lv_obj_set_hidden(c->mark_label[i], true);
     }
     c->ymax = corner_label(area, LV_ALIGN_TOP_LEFT);
@@ -644,7 +730,7 @@ static void chart_body(lv_obj_t *card, chart_t *c, bool big)
 /* The card of a point in column `col` of the cards' grid */
 static void build_chart(lv_obj_t *row, chart_t *c, int col)
 {
-    lv_obj_t *card = hmi_card(row, 10, 12, 6);
+    lv_obj_t *card = hmi_card(row, HMI_S(10), HMI_S(12), HMI_S(6));
     c->card = card;
     c->look = -1;
     c->shown = -1;
@@ -653,7 +739,7 @@ static void build_chart(lv_obj_t *row, chart_t *c, int col)
     lv_obj_add_event_cb(card, next_group_cb, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(card, chart_hold_cb, LV_EVENT_LONG_PRESSED, c);
 
-    lv_obj_t *t = hmi_box(card, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_t *t = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_S(8));
     lv_obj_set_width(t, LV_PCT(100));
     lv_obj_set_flex_align(t, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     c->num = hmi_label(t, "", HMI_FS_TEXT - 1, HMI_SEMIBOLD, HMI_TEXT_2);
@@ -666,30 +752,37 @@ static void build_chart(lv_obj_t *row, chart_t *c, int col)
 
     chart_body(card, c, false);
 
-    lv_obj_t *srow = hmi_box(card, LV_FLEX_FLOW_ROW, 6);
+    lv_obj_t *srow = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_S(6));
     lv_obj_set_width(srow, LV_PCT(100));
     lv_obj_set_flex_align(srow, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    c->sum = hmi_label(srow, "", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT_2);
+    /* two lines: the cards are narrow beside the watch picture (as on the horizontal machine) */
+    c->sum = hmi_label(srow, "", HMI_FS_CAPTION + HMI_S(1), HMI_SEMIBOLD, HMI_TEXT_2);
     lv_obj_set_width(c->sum, 0);
     lv_obj_set_flex_grow(c->sum, 1);
     lv_label_set_long_mode(c->sum, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(c->sum, lv_font_get_line_height(hmi_font(HMI_FS_TEXT, HMI_SEMIBOLD)));
+    lv_obj_set_height(c->sum, 2 * lv_font_get_line_height(hmi_font(HMI_FS_CAPTION + HMI_S(1), HMI_SEMIBOLD)));
     c->set_btn = small_button(srow, "Set Start", SMALL_BTN_H, set_cb, c);
     c->set_label = lv_obj_get_child(c->set_btn, 0);
     lv_obj_set_flex_grow(c->set_btn, 1); /* in place of the summary */
     hmi_show(c->set_btn, false);
     c->test_btn = small_button(srow, "Test", SMALL_BTN_H, test_cb, c);
-    lv_obj_set_style_pad_hor(c->test_btn, 14, 0);
+    lv_obj_set_style_pad_hor(c->test_btn, HMI_S(14), 0);
 }
 
-/* Bottom row: a white button with an icon and a label */
+/* Bottom row: a white button, its icon over its label (two lines if need be) */
 static lv_obj_t *plain_button(lv_obj_t *row, const char *text, hmi_icon_t icon, lv_event_cb_t cb, lv_obj_t **icon_out,
                               lv_obj_t **label_out)
 {
-    lv_obj_t *b = hmi_control(row, LV_SIZE_CONTENT, BTN_H);
-    lv_obj_set_style_pad_hor(b, 16, 0);
-    lv_obj_t *i = hmi_icon(b, icon, 18, HMI_TEXT);
+    lv_obj_t *b = hmi_control(row, SIDE_BTN_W, BOTTOM_H);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(b, HMI_S(6), 0);
+    lv_obj_set_style_pad_row(b, HMI_S(4), 0);
+    lv_obj_t *i = hmi_icon(b, icon, HMI_S(24), HMI_TEXT);
     lv_obj_t *l = hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     if (icon_out) {
         *icon_out = i;
@@ -704,12 +797,12 @@ static lv_obj_t *plain_button(lv_obj_t *row, const char *text, hmi_icon_t icon, 
 static lv_obj_t *filled_button(lv_obj_t *row, const char *text, hmi_icon_t icon, uint32_t bg, lv_event_cb_t cb,
                                lv_obj_t **icon_out, lv_obj_t **label_out)
 {
-    lv_obj_t *b = hmi_filled_button(row, BTN_H, bg, 6);
+    lv_obj_t *b = hmi_filled_button(row, BOTTOM_H, bg, HMI_S(8));
     lv_obj_set_width(b, 0);
     lv_obj_set_flex_grow(b, 1);
-    lv_obj_set_style_pad_column(b, 8, 0);
-    lv_obj_t *i = hmi_icon(b, icon, 18, HMI_WHITE);
-    lv_obj_t *l = hmi_label(b, text, HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
+    lv_obj_set_style_pad_column(b, HMI_S(12), 0);
+    lv_obj_t *i = hmi_icon(b, icon, HMI_S(26), HMI_WHITE);
+    lv_obj_t *l = hmi_label(b, text, HMI_S(28), HMI_SEMIBOLD, HMI_WHITE);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     if (icon_out) {
         *icon_out = i;
@@ -764,7 +857,6 @@ static void busy_show(bool busy)
     hmi_icon_set_color(s_m.org_icon, busy ? HMI_TEXT_OFF : HMI_TEXT);
     lv_obj_set_style_text_color(s_m.org_label, HMI_C(busy ? HMI_TEXT_OFF : HMI_TEXT), 0);
     lv_obj_set_style_text_color(s_m.recipe_label, HMI_C(busy ? HMI_TEXT_OFF : HMI_TEXT), 0);
-    lv_obj_set_style_text_color(s_m.recipe_cap, HMI_C(busy ? HMI_TEXT_OFF : HMI_TEXT_2), 0);
     hmi_icon_set(s_m.recipe_icon, busy ? HMI_ICON_LOCK : HMI_ICON_CHEVRON_DOWN);
     hmi_icon_set_color(s_m.recipe_icon, busy ? HMI_TEXT_OFF : HMI_TEXT_2);
 }
@@ -788,12 +880,12 @@ static void build_bottom(lv_obj_t *row)
 {
     s_m.org_btn = plain_button(row, "ORG", HMI_ICON_HOME, home_cb, &s_m.org_icon, &s_m.org_label);
     s_m.homed_dot = hmi_box(s_m.org_icon, -1, 0); /* InfoBadge dot on the icon */
-    lv_obj_set_size(s_m.homed_dot, 10, 10);
-    lv_obj_align(s_m.homed_dot, LV_ALIGN_TOP_RIGHT, 3, -3);
+    lv_obj_set_size(s_m.homed_dot, HMI_S(10), HMI_S(10));
+    lv_obj_align(s_m.homed_dot, LV_ALIGN_TOP_RIGHT, HMI_S(3), -HMI_S(3));
     lv_obj_set_style_radius(s_m.homed_dot, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(s_m.homed_dot, HMI_C(HMI_SUCCESS), 0);
     lv_obj_set_style_bg_opa(s_m.homed_dot, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(s_m.homed_dot, 2, 0);
+    lv_obj_set_style_border_width(s_m.homed_dot, HMI_S(2), 0);
     lv_obj_set_style_border_color(s_m.homed_dot, HMI_C(HMI_WHITE), 0);
     lv_obj_set_overflow_visible(s_m.homed_dot, true);
     lv_obj_set_overflow_visible(s_m.org_icon, true);
@@ -942,8 +1034,8 @@ static void marks_draw(chart_t *c, const inspect_press_t *q, const inspect_resul
         lv_obj_update_layout(c->mark_label[i]);
         const int32_t lw = lv_obj_get_width(c->mark_label[i]), lh = lv_obj_get_height(c->mark_label[i]);
         /* A above its dot, B under it; to the left of the dot near the right edge */
-        int32_t lx = x + d / 2 + 3, ly = i ? y + d / 2 : y - d / 2 - lh;
-        lx = lx + lw > p->w ? x - d / 2 - 3 - lw : lx;
+        int32_t lx = x + d / 2 + HMI_S(3), ly = i ? y + d / 2 : y - d / 2 - lh;
+        lx = lx + lw > p->w ? x - d / 2 - HMI_S(3) - lw : lx;
         ly = ly < 0 ? 0 : ly + lh > p->h ? p->h - lh : ly;
         lv_obj_set_pos(c->mark_label[i], lx < 0 ? 0 : lx, ly);
     }
@@ -1018,7 +1110,7 @@ static void chart_draw(chart_t *c, const inspect_press_t *q, const inspect_resul
     snprintf(t, sizeof(t), "%.0f gf", (double)ymax);
     hmi_set_text(c->ymax, t);
     const bool pressing = !any && s_curve.bin_ms > 0.0f && s_v.seq.busy && s_v.seq.point == c->point; /* not yet touched */
-    hmi_set_text(c->empty, any ? "" : pressing ? "Pressing" : "Waiting for the press");
+    hmi_set_text(c->empty, any ? "" : pressing ? "Pressing" : c->big ? "Waiting for the press" : "Waiting");
     lv_obj_update_layout(c->chart);
     const plot_t p = {lv_obj_get_width(c->chart), lv_obj_get_height(c->chart) - CHART_PAD_B, v.from, span, ymax};
     marks_draw(c, q, r, &p, any && span > 0.0f && p.w > 0 && p.h > 0);
@@ -1069,9 +1161,9 @@ static void card_look(chart_t *c, int look)
     }
     c->look = (int8_t)look;
     lv_obj_set_style_border_color(c->card, HMI_C(look == 1 ? HMI_ACCENT : look == 2 ? HMI_CRITICAL : HMI_STROKE), 0);
-    lv_obj_set_style_border_width(c->card, look == 1 ? 2 : 1, 0);
-    lv_obj_set_style_pad_ver(c->card, look == 1 ? 9 : 10, 0);
-    lv_obj_set_style_pad_hor(c->card, look == 1 ? 11 : 12, 0);
+    lv_obj_set_style_border_width(c->card, look == 1 ? HMI_S(2) : 1, 0);
+    lv_obj_set_style_pad_ver(c->card, look == 1 ? HMI_S(9) : HMI_S(10), 0);
+    lv_obj_set_style_pad_hor(c->card, look == 1 ? HMI_S(11) : HMI_S(12), 0);
 }
 
 /* The cards in `cols` equal columns (one per point on the page); card k sits in column k. */
@@ -1274,14 +1366,14 @@ static void details_open(int point)
     s_dt.point = point;
     /* A large dialog: the point on white, the buttons on the grey footer */
     lv_obj_t *top, *row;
-    s_dt.ov = hmi_dialog(780, 466, &top, &row);
-    lv_obj_set_style_pad_row(top, 8, 0);
-    lv_obj_set_style_pad_hor(top, 20, 0);
-    lv_obj_set_style_pad_ver(top, 14, 0);
-    lv_obj_set_style_pad_hor(row, 20, 0);
-    lv_obj_set_style_pad_ver(row, 12, 0);
+    s_dt.ov = hmi_dialog(HMI_S(780), HMI_S(466), &top, &row);
+    lv_obj_set_style_pad_row(top, HMI_S(8), 0);
+    lv_obj_set_style_pad_hor(top, HMI_S(20), 0);
+    lv_obj_set_style_pad_ver(top, HMI_S(14), 0);
+    lv_obj_set_style_pad_hor(row, HMI_S(20), 0);
+    lv_obj_set_style_pad_ver(row, HMI_S(12), 0);
     chart_t *c = &s_dt.ch;
-    lv_obj_t *t = hmi_box(top, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_t *t = hmi_box(top, LV_FLEX_FLOW_ROW, HMI_S(8));
     lv_obj_set_width(t, LV_PCT(100));
     lv_obj_set_flex_align(t, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     c->num = hmi_label(t, "", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT_2);
@@ -1295,7 +1387,7 @@ static void details_open(int point)
     chart_body(top, c, true);
 
     /* Three values under the chart (details_modes) */
-    lv_obj_t *cells = hmi_box(top, LV_FLEX_FLOW_ROW, 6);
+    lv_obj_t *cells = hmi_box(top, LV_FLEX_FLOW_ROW, HMI_S(6));
     lv_obj_set_width(cells, LV_PCT(100));
     for (int i = 0; i < DT_CELLS; i++) {
         lv_obj_t *cell = hmi_box(cells, LV_FLEX_FLOW_COLUMN, 0);
@@ -1303,11 +1395,11 @@ static void details_open(int point)
         lv_obj_set_flex_grow(cell, 1);
         lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(cell, 6, 0);
-        lv_obj_set_style_pad_ver(cell, 4, 0);
+        lv_obj_set_style_radius(cell, HMI_S(6), 0);
+        lv_obj_set_style_pad_ver(cell, HMI_S(4), 0);
         s_dt.head[i] = hmi_label(cell, "", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2);
         s_dt.val[i] = hmi_label(cell, "", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
-        s_dt.lim[i] = hmi_label(cell, "", 13, HMI_REGULAR, HMI_TEXT_2);
+        s_dt.lim[i] = hmi_label(cell, "", HMI_S(13), HMI_REGULAR, HMI_TEXT_2);
         s_dt.cell[i] = cell;
     }
     s_dt.note = hmi_label(top, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
@@ -1315,12 +1407,12 @@ static void details_open(int point)
 
     c->set_btn = small_button(row, "Set Start", HMI_BTN_H, set_cb, c);
     c->set_label = lv_obj_get_child(c->set_btn, 0);
-    lv_obj_set_style_pad_hor(c->set_btn, 18, 0);
+    lv_obj_set_style_pad_hor(c->set_btn, HMI_S(18), 0);
     hmi_show(c->set_btn, false);
     c->test_btn = small_button(row, "Test", HMI_BTN_H, test_cb, c);
-    lv_obj_set_width(c->test_btn, 150);
-    lv_obj_t *b = hmi_filled_button(row, HMI_BTN_H, HMI_ACCENT, 6);
-    lv_obj_set_width(b, 150);
+    lv_obj_set_width(c->test_btn, HMI_S(150));
+    lv_obj_t *b = hmi_filled_button(row, HMI_BTN_H, HMI_ACCENT, HMI_S(6));
+    lv_obj_set_width(b, HMI_S(150));
     hmi_label(b, "Close", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
     lv_obj_add_event_cb(b, details_close_cb, LV_EVENT_CLICKED, NULL);
     details_update();
@@ -1567,17 +1659,21 @@ static void update(void)
         hmi_set_text(s_m.pages, "");
     }
 
-    /* Counters of the header */
+    marks_update();
+
+    /* Counters OK and NG; the yield and the total under them */
     snprintf(t, sizeof(t), "%lu", (unsigned long)s_res.ok);
     hmi_set_text(s_m.ok_value, t);
     snprintf(t, sizeof(t), "%lu", (unsigned long)s_res.ng);
     hmi_set_text(s_m.ng_value, t);
     if (s_res.ok + s_res.ng) {
-        snprintf(t, sizeof(t), "%.1f %%", 100.0 * s_res.ok / (double)(s_res.ok + s_res.ng));
+        snprintf(t, sizeof(t), "Yield %.1f %%", 100.0 * s_res.ok / (double)(s_res.ok + s_res.ng));
     } else {
-        snprintf(t, sizeof(t), NONE);
+        snprintf(t, sizeof(t), "Yield " NONE);
     }
     hmi_set_text(s_m.yield_value, t);
+    snprintf(t, sizeof(t), "Total %lu", (unsigned long)(s_res.ok + s_res.ng));
+    hmi_set_text(s_m.total_value, t);
 
     /* Line 3: what a button said, for a moment; else the missing disk, else the QR code */
     if (s_m.msg_at && (int32_t)(lv_tick_get() - s_m.msg_at) > MESSAGE_MS) {
@@ -1644,26 +1740,30 @@ void hmi_page_main_create(lv_obj_t *page)
     memset(&s_m, 0, sizeof(s_m));
     s_m.bar_shown = -1;
     s_m.bar_glyph = -1;
-    s_m.root = hmi_box(page, LV_FLEX_FLOW_COLUMN, 10);
+    s_m.root = hmi_box(page, LV_FLEX_FLOW_COLUMN, HMI_GAP);
     lv_obj_set_size(s_m.root, LV_PCT(100), LV_PCT(100));
     lv_obj_add_event_cb(s_m.root, deleted_cb, LV_EVENT_DELETE, NULL);
 
-    lv_obj_t *header = hmi_box(s_m.root, LV_FLEX_FLOW_ROW, HMI_GAP);
-    lv_obj_set_size(header, LV_PCT(100), HDR_H);
-    build_header(header);
+    lv_obj_t *top = hmi_box(s_m.root, LV_FLEX_FLOW_ROW, HMI_GAP);
+    lv_obj_set_size(top, LV_PCT(100), TOP_H);
+    build_bar(top);
+    tile(top, "OK", HMI_SUCCESS, &s_m.ok_value, &s_m.yield_value);
+    tile(top, "NG", HMI_CRITICAL, &s_m.ng_value, &s_m.total_value);
 
-    build_bar(s_m.root);
-
-    s_m.charts = hmi_box(s_m.root, -1, 0); /* a grid: update() gives it one column per card */
-    lv_obj_set_style_pad_column(s_m.charts, 12, 0);
-    lv_obj_set_width(s_m.charts, LV_PCT(100));
+    lv_obj_t *mid = hmi_box(s_m.root, LV_FLEX_FLOW_ROW, HMI_GAP); /* the watch picture, then the cards */
+    lv_obj_set_width(mid, LV_PCT(100));
+    lv_obj_set_flex_grow(mid, 1);
+    build_picture(mid);
+    s_m.charts = hmi_box(mid, -1, 0); /* a grid: update() gives it one column per card */
+    lv_obj_set_style_pad_column(s_m.charts, HMI_GAP, 0);
+    lv_obj_set_size(s_m.charts, 0, LV_PCT(100));
     lv_obj_set_flex_grow(s_m.charts, 1);
     for (int k = 0; k < N_CHARTS; k++) {
         build_chart(s_m.charts, &s_m.ch[k], k);
     }
 
     lv_obj_t *bottom = hmi_box(s_m.root, LV_FLEX_FLOW_ROW, HMI_GAP);
-    lv_obj_set_size(bottom, LV_PCT(100), BTN_H);
+    lv_obj_set_size(bottom, LV_PCT(100), BOTTOM_H);
     build_bottom(bottom);
 
     update();

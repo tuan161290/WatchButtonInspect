@@ -1,8 +1,9 @@
 # Copy of the EthercatHMI `hmi` component (D:/Projects/EthercatHMI, commit 85de0ae of 2026-11-03),
 # changed for this machine:
-#   - 800x480 landscape on the portrait 480x800 panel of the 4-DSI-TOUCH-A (hmi.c, hmi_screenshot.c);
-#   - shell, tokens and every page sized for bare-handed use on the 4" screen: 64 px controls,
-#     22 px body text (hmi_internal.h, hmi_shell.c, hmi_page_*.c, hmi_widgets.c dialogs);
+#   - shell, tokens and every page sized for bare-handed use on the 4" screen (800x480; v3: 54 px
+#     controls, 18 px body text; hmi_internal.h, hmi_shell.c, hmi_page_*.c, hmi_widgets.c dialogs);
+#   - 2026-12-13: on the 7" JC1060P470C (1024x600, landscape, no rotation) every one of those sizes
+#     goes through HMI_S() (hmi_internal.h), x 600/480 = 1.25: 68 px controls, 23 px body text;
 #   - v3 (2026-12-08): Windows 11 Fluent look, Selawik text and Fluent UI System Icons from fonts
 #     (hmi_theme.c, hmi_icon.c, tools/hmi_icons/make_fonts.py), shell as the canvas mockup "v3";
 #   - rail Home, Results, Teaching, Manual, Alarms, Settings; the IO monitor is under Settings;
@@ -18,8 +19,8 @@
 # A fix in EthercatHMI's hmi does not reach this copy by itself: carry it over by hand.
 # Check layout changes with tools/hmi_sim (python sim_build.py run).
 idf_component_register(
-    SRCS "hmi.c" "hmi_axis.c" "hmi_brake.c" "hmi_cpu.c" "hmi_display.c" "hmi_flip.c" "hmi_icon.c" "hmi_logo.c" "hmi_lv_mem.c"
-         "hmi_page_alarms.c" "hmi_page_ethercat.c" "hmi_page_info.c" "hmi_page_io.c" "hmi_page_loadcell.c" "hmi_page_result.c" "hmi_page_main.c" "hmi_page_manual.c" "hmi_page_results.c"
+    SRCS "hmi.c" "hmi_axis.c" "hmi_brake.c" "hmi_cpu.c" "hmi_display.c" "hmi_flip.c" "hmi_icon.c" "hmi_logo.c" "hmi_watch_img.c" "hmi_lv_mem.c"
+         "hmi_page_alarms.c" "hmi_page_ethercat.c" "hmi_page_info.c" "hmi_page_io.c" "hmi_page_loadcell.c" "hmi_page_result.c" "hmi_page_main.c" "hmi_page_manual.c" "hmi_page_press.c" "hmi_page_results.c"
          "hmi_page_servo.c" "hmi_page_settings.c" "hmi_page_teach.c"
          "hmi_screenshot.c" "hmi_shell.c" "hmi_theme.c" "hmi_timers.c" "hmi_touchlog.c" "hmi_widgets.c"
     INCLUDE_DIRS "include"

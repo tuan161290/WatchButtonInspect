@@ -29,6 +29,25 @@ extern "C" {
 
 #define ECAT_MAX_AXES        16
 #define ECAT_JOG_DEADMAN_MS  300 /*!< Continuous jog stops unless the command is repeated within this time */
+/*
+ * Axis with a holding brake (user, 2026-12-13): the drive named by CONFIG_PANEL_BRAKE_AXIS, whose brake
+ * relay the panel drives (panel.h). The drive does not know of that brake, so its servo on and off
+ * wait for it:
+ *   - servo on: job ENABLING goes on for ECAT_BRAKE_ON_MS after Operation enabled (status busy, moves
+ *     refused). The panel opens the brake PANEL_BRAKE_SERVO_MS after Operation enabled, once the drive
+ *     holds the axis, and checks that the axis stays put until the job ends. Opened 10 ms after
+ *     Operation enabled, Z fell 4 mm and the drive tripped on Err180.
+ *   - servo off (ECAT_AXIS_DISABLE): job BRAKING, the drive holds still for ECAT_BRAKE_OFF_MS while
+ *     the panel closes the brake, then switches off. Leadshine's own brake output waits 250 ms
+ *     (PA4.20). Quick stop (EMG), STOP while switching on and leaving OP do the same (review,
+ *     2026-12-13): a CiA quick stop let the drive drop the axis before its brake gripped. Servo on
+ *     again during BRAKING keeps halt set, so the drive does not resume its old target. Only a
+ *     drive fault, Operation enabled lost and a bus error switch off at once: the drive is no
+ *     longer holding then.
+ * The other axes switch on and off as before.
+ */
+#define ECAT_BRAKE_ON_MS  1000 /* brake opens at 0.5 s, watched 0.5 s (user, 2026-12-13; was 2000) */
+#define ECAT_BRAKE_OFF_MS 300
 
 typedef enum {
     ECAT_AXIS_ENABLE,     /*!< Servo on */
@@ -74,6 +93,7 @@ typedef enum {
     ECAT_JOB_HOMING,
     ECAT_JOB_STOPPING,
     ECAT_JOB_QUICK_STOP,
+    ECAT_JOB_BRAKING, /*!< Servo off of an axis with a brake: holding still while the brake closes */
 } ecat_axis_job_t;
 
 typedef enum {
@@ -128,7 +148,9 @@ typedef struct {
     bool available;
     bool enabled;            /*!< Operation enabled */
     bool homed;              /*!< Homed since the bus went to OP */
-    bool busy;               /*!< A motion runs (job MOVING/JOGGING/HOMING/STOPPING) */
+    bool busy;               /*!< A motion runs (job MOVING/JOGGING/HOMING/STOPPING), or the servo on
+                                  of an axis with a brake waits for it (ENABLING in Operation enabled) */
+    bool brake;              /*!< Has the holding brake of the panel (CONFIG_PANEL_BRAKE_AXIS) */
     uint8_t cia_state;       /*!< ecat_cia_state_t */
     uint8_t job;             /*!< ecat_axis_job_t */
     uint8_t error;           /*!< ecat_axis_err_t of the last command or event */

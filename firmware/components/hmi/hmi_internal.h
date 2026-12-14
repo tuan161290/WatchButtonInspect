@@ -6,6 +6,7 @@
 
 #include <stdbool.h>
 #include <time.h>
+#include "board_display.h"
 #include "hmi.h"
 #include "lvgl.h"
 #include "machine_params.h"
@@ -44,14 +45,28 @@
 
 #define HMI_C(hex) lv_color_hex(hex)
 
+/* ---- Scale of the layout (7" JC1060 display, 2026-12-13) ----
+ * Every size of the HMI is written as it was drawn for the 4" display (800 x 480) and goes through
+ * HMI_S(), which turns it into pixels of this display: x 1.25 on the 7" 1024 x 600 (600 / 480, so
+ * the pages keep their height; the 24 px of width left over go to whatever fills the width), x 1 on
+ * the 4". On the 7" (about 6.6 px/mm against 9.2) everything then looks about 1.75 times as large,
+ * with the same layout: the user wanted the pages as they are, only larger. Rounded half away from
+ * zero; 1 px lines stay 1 px. */
+#define HMI_SCALE_NUM BOARD_LCD_V_RES
+#define HMI_SCALE_DEN 480
+#define HMI_S(px)                                                                                              \
+    ((px) >= 0 ? ((px) * HMI_SCALE_NUM + HMI_SCALE_DEN / 2) / HMI_SCALE_DEN                                    \
+               : -((-(px)) * HMI_SCALE_NUM + HMI_SCALE_DEN / 2) / HMI_SCALE_DEN)
+
 /* ---- Geometry of the shell (v3 mockup, canvas page "v3") ---- */
-#define HMI_TITLE_H   44
-#define HMI_RAIL_W    76
-#define HMI_HEADER_H  44  /* page header row (title, caption, actions) */
-#define HMI_GAP       8   /* between the cards of a page */
-#define HMI_PAGE_PAD_H 14 /* content layer padding, left and right */
-#define HMI_PAGE_PAD_V 10 /* top and bottom */
-/* Page area inside the content layer (1 px stroke on its top and left) and its padding: 695 x 415 */
+#define HMI_TITLE_H   HMI_S(44)
+#define HMI_RAIL_W    HMI_S(76)
+#define HMI_HEADER_H  HMI_S(44) /* page header row (title, caption, actions) */
+#define HMI_GAP       HMI_S(8)  /* between the cards of a page */
+#define HMI_PAGE_PAD_H HMI_S(14) /* content layer padding, left and right */
+#define HMI_PAGE_PAD_V HMI_S(10) /* top and bottom */
+/* Page area inside the content layer (1 px stroke on its top and left) and its padding: 695 x 415 on
+ * the 4", 892 x 518 on the 7" */
 #define HMI_PAGE_W    (BOARD_LCD_H_RES - HMI_RAIL_W - 1 - 2 * HMI_PAGE_PAD_H)
 #define HMI_PAGE_H    (BOARD_LCD_V_RES - HMI_TITLE_H - 1 - 2 * HMI_PAGE_PAD_V)
 
@@ -59,17 +74,18 @@
  * The 4-DSI-TOUCH-A shows 800 px on 87 mm (about 9.2 px/mm, 233 ppi). v3 started at the Windows type
  * ramp x 1.1 (15 px text, 46 px buttons); on the machine the user found the text small ("Chu hoi nho,
  * tang co chu va nut len", 2026-12-08), so it is x 1.2 more: 18 px text, 54 px buttons (5.9 mm). The
- * 2026-11-26 layout had 22 px and 64 px. Use these instead of literal sizes. */
-#define HMI_FS_CAPTION 15 /* captions, units, table headers, tags */
-#define HMI_FS_TEXT    18 /* body, buttons, list rows, values in fields */
-#define HMI_FS_STRONG  20 /* card titles, emphasised lines */
-#define HMI_FS_VALUE   24 /* dialog titles, counters, the selected item */
-#define HMI_TITLE_PX   28 /* page titles */
-#define HMI_FS_KPI     36 /* large values: an axis position */
-#define HMI_FS_HERO    42 /* the live force */
-#define HMI_BTN_H      54 /* buttons, fields, SelectorBars */
-#define HMI_HDR_BTN_H  42 /* buttons in a page header or a card title row */
-#define HMI_ICON_BTN   20 /* icon inside a button */
+ * 2026-11-26 layout had 22 px and 64 px. Use these instead of literal sizes. On the 7" display HMI_S()
+ * makes them 23 px text and 68 px buttons (about 3.5 mm and 10 mm). */
+#define HMI_FS_CAPTION HMI_S(15) /* captions, units, table headers, tags */
+#define HMI_FS_TEXT    HMI_S(18) /* body, buttons, list rows, values in fields */
+#define HMI_FS_STRONG  HMI_S(20) /* card titles, emphasised lines */
+#define HMI_FS_VALUE   HMI_S(24) /* dialog titles, counters, the selected item */
+#define HMI_TITLE_PX   HMI_S(28) /* page titles */
+#define HMI_FS_KPI     HMI_S(36) /* large values: an axis position */
+#define HMI_FS_HERO    HMI_S(42) /* the live force */
+#define HMI_BTN_H      HMI_S(54) /* buttons, fields, SelectorBars */
+#define HMI_HDR_BTN_H  HMI_S(42) /* buttons in a page header or a card title row */
+#define HMI_ICON_BTN   HMI_S(20) /* icon inside a button */
 
 /* Machine state chip of the title bar. */
 typedef enum {
@@ -365,6 +381,10 @@ lv_obj_t *hmi_brake_button(lv_obj_t *parent, int32_t w, int32_t h, hmi_brake_say
 /** Company logo (user, 2026-12-08: HOYEON), ARGB8888 at the size shown (hmi_logo.c, made by
  *  tools/hmi_logo/make_logo.py): the mark 28 px high (title bar), 44 px (Settings), mark and name 170 px (About). */
 extern const lv_image_dsc_t hmi_logo_small, hmi_logo_mark, hmi_logo_full;
+/** The watch seen from the top (user, 2026-12-14, as on the horizontal machine), RGB565 171 x 174 on the
+ *  7" (hmi_watch_img.c, made by tools/hmi_watch/make_watch.py): Home marks its keys with the result of
+ *  their point. */
+extern const lv_image_dsc_t hmi_watch_img;
 
 /** The Timers dialog (title bar): the fixed waits of the cycle in the machine setup (hmi_timers.c). */
 void hmi_timers_open(void);
@@ -390,6 +410,7 @@ typedef enum {
     HMI_SET_IO, /* IO monitor (hmi_page_io.c), off the rail on the 4" layout */
     HMI_SET_LOADCELL, /* Load cell: live reading and calibration (hmi_page_loadcell.c) */
     HMI_SET_RESULT, /* Results: USB flash disk, QR scanner, clock, counter (hmi_page_result.c) */
+    HMI_SET_PRESS,  /* Impact press: standby of every point, the Timers (hmi_page_press.c) */
     HMI_SET_COUNT,
 } hmi_settings_sub_t;
 
@@ -409,6 +430,8 @@ void hmi_servo_create(lv_obj_t *root, lv_obj_t *head);
 void hmi_loadcell_create(lv_obj_t *root, lv_obj_t *head);
 /** Settings > Results and USB (hmi_page_result.c). */
 void hmi_result_create(lv_obj_t *root, lv_obj_t *head);
+/** Settings > Impact press: standby, the Timers (hmi_page_press.c). */
+void hmi_press_create(lv_obj_t *root, lv_obj_t *head);
 
 /** Settings > About: memory, firmware, chip, uptime (hmi_page_info.c). */
 void hmi_info_create(lv_obj_t *root, lv_obj_t *head);
@@ -451,8 +474,17 @@ double hmi_speed_to_rpm(const hmi_scale_t *s, double speed);
 double hmi_pos_limit(const hmi_scale_t *s);
 
 /**
+ * Why the screen may not send this axis command now, NULL if it may (review, 2026-12-13):
+ *   - while a run is in progress the run owns the axes: only Stop and jog release go;
+ *   - with the emergency stop on nothing switches on or moves: servo off, reset and Stop go.
+ */
+const char *hmi_axis_refusal(uint8_t code, int8_t dir);
+/** True while a run (cycle, homing, go-to...) is in progress: settings that change it are refused. */
+bool hmi_run_in_progress(void);
+/**
  * Queue a command for axis `index` (speed in motor rpm). The speed is limited to the axis' Max
- * speed and the ramps follow its Acc/Dec times (Settings > Servo). @return false if the queue is full
+ * speed and the ramps follow its Acc/Dec times (Settings > Servo).
+ * @return false if refused (hmi_axis_refusal()) or the queue is full
  */
 bool hmi_axis_cmd(int index, const char *name, uint32_t upr, uint8_t code, int8_t dir, int32_t position, double rpm);
 /** Tell the axis its new units per revolution after Pulse/Rev was written to the drive. */

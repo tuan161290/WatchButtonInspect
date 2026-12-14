@@ -4,12 +4,13 @@
  * LVGL runs in the esp_lvgl_port task pinned to core 0 with one software draw unit, so nothing
  * of the HMI runs on core 1 (EthercatHMI CLAUDE.md, architecture rules).
  *
- * The panel is portrait (480 x 800) and the HMI landscape (800 x 480): LVGL renders strips of
- * 800 x DRAW_BUF_LINES into internal RAM and the PPA turns each strip into a DPI frame buffer in
- * PSRAM. With CONFIG_BOARD_LCD_DOUBLE_FB (default) hmi_flip.c does it into the buffer that is not
- * on screen and swaps the two at the frame boundary (no tearing); without it esp_lvgl_port turns
- * the strip into its own buffer (CONFIG_LVGL_PORT_ENABLE_PPA) and the CPU copies that into the one
- * frame buffer. The touch points are turned by the board component.
+ * LVGL renders strips of BOARD_LCD_H_RES x DRAW_BUF_LINES into internal RAM and the PPA puts each
+ * strip into a DPI frame buffer in PSRAM, turned by BOARD_LCD_ROTATION_DEG (the 7" JC1060 panel is
+ * landscape like the HMI: 0; the 4" panel of the DEV-KIT was portrait: 90). With
+ * CONFIG_BOARD_LCD_DOUBLE_FB (default) hmi_flip.c does it into the buffer that is not on screen and
+ * swaps the two at the frame boundary (no tearing); without it esp_lvgl_port turns the strip into
+ * its own buffer (CONFIG_LVGL_PORT_ENABLE_PPA) and the CPU copies that into the one frame buffer.
+ * The touch points are turned by the board component.
  */
 
 #include <stdatomic.h>
@@ -24,7 +25,37 @@
 
 static const char *TAG = "hmi";
 
-#define DRAW_BUF_LINES         40 /* x 800 px x 2 B = 64 KB, plus as much for the PPA output */
+/* ---- Touch read ---- */
+
+static esp_lcd_touch_handle_t s_touch;
+static uint32_t s_touch_errors;
+
+/* LVGL task, every touch read. Replaces the LVGL port's read, which aborts on any error
+ * (ESP_ERROR_CHECK): one I2C glitch on the bus the GT911 shares would reboot the controller in the
+ * middle of a cycle (review, 2026-12-13). A failed read is a released finger, so a held jog stops. */
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    esp_lcd_touch_point_data_t pt[1] = {0};
+    uint8_t n = 0;
+    if (esp_lcd_touch_read_data(s_touch) != ESP_OK || esp_lcd_touch_get_data(s_touch, pt, &n, 1) != ESP_OK) {
+        if (s_touch_errors++ % 100 == 0) {
+            ESP_LOGW(TAG, "touch read failed (%lu so far): read as released", (unsigned long)s_touch_errors);
+        }
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
+    if (n > 0) {
+        data->point.x = pt[0].x;
+        data->point.y = pt[0].y;
+        data->state = LV_INDEV_STATE_PRESSED;
+    } else {
+        data->state = LV_INDEV_STATE_RELEASED;
+    }
+}
+
+/* 64 KB of internal DMA RAM as on the 4" display (40 lines of 800 px): 32 lines of 1024 px. */
+#define DRAW_BUF_LINES         (64 * 1024 / (BOARD_LCD_H_RES * 2))
 #define LVGL_TASK_STACK        12288
 #define FIRST_FRAME_TIMEOUT_MS 2000
 
@@ -160,6 +191,10 @@ esp_err_t hmi_start(const hmi_config_t *cfg)
     }
     hmi_theme_init();
     hmi_shell_create();
+    if (indev) {
+        s_touch = touch;
+        lv_indev_set_read_cb(indev, touch_read); /* before the wrappers below take it over */
+    }
     hmi_touchlog_start(indev);
     hmi_touch_slide_cancel(indev);
     hmi_screen_start(indev);

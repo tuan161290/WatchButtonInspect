@@ -16,6 +16,9 @@
 
 #define CMD_LATENCY_MS     5      /* a queued command shows in the axis status within this time */
 #define ENABLE_TIMEOUT_MS  5000
+#define HOME_SERVO_MS      3000   /* ORG that switched a servo on homes this long after the servo on: Z
+                                     stands a while with its brake open first, as All on, wait, All ORG on
+                                     Manual did without trouble (user, 2026-12-13) */
 #define HOME_TIMEOUT_MS    130000 /* above the axis layer's own homing time-out (120 s) */
 #define STOP_TIMEOUT_MS    6000   /* above the axis layer's stop time-out (5 s) */
 #define MOVE_MARGIN_MS     3000
@@ -827,15 +830,19 @@ static void st_prepare(inspect_seq_t *s, const inspect_in_t *in)
     const bool home = s->st.run == INSPECT_RUN_HOME;
     if (!s->entered) {
         s->entered = true;
+        s->switched_on = false;
         for (int ax = 0; ax < INSPECT_AX_COUNT; ax++) {
             /* An old error (a jog time-out, a refused command) would look like a failed move. */
             if (in->ax[ax].error && !s->port.clear(s->port.ctx, ax)) {
                 fail(s, in, INSPECT_ERR_COMMAND, ax);
                 return;
             }
-            if (home && !in->ax[ax].enabled && !s->port.enable(s->port.ctx, ax)) {
-                fail(s, in, INSPECT_ERR_COMMAND, ax);
-                return;
+            if (home && !in->ax[ax].enabled) {
+                if (!s->port.enable(s->port.ctx, ax)) {
+                    fail(s, in, INSPECT_ERR_COMMAND, ax);
+                    return;
+                }
+                s->switched_on = true;
             }
         }
         return;
@@ -857,7 +864,7 @@ static void st_prepare(inspect_seq_t *s, const inspect_in_t *in)
             }
         }
     }
-    if (all_on) {
+    if (all_on && !(s->switched_on && since(s, s->t_state) < HOME_SERVO_MS)) {
         go(s, home ? INSPECT_ST_HOME_IMPACT : s->st.run == INSPECT_RUN_CYCLE ? INSPECT_ST_CLAMP : INSPECT_ST_FIRST_TARE);
     }
 }

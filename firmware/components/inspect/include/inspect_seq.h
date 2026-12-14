@@ -350,6 +350,7 @@ typedef struct {
     uint32_t t_state;
     uint32_t t_run;
     bool entered;        /*!< Entry action of the state done */
+    bool switched_on;    /*!< PREPARE of a homing switched a servo on: wait HOME_SERVO_MS (.c) */
     bool stop_req;
     bool tared;          /*!< The force was zeroed in this run: the collision check is live */
     bool sent_tare;

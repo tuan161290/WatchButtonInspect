@@ -8,10 +8,11 @@
  * the repo (unverified).
  *
  * Screen timeouts: the backlight dims (CONFIG_HMI_DIM_LEVEL % of the brightness) and then switches
- * off after the set times without a touch. The touch that lights a dimmed or dark screen again is
- * not passed on to LVGL (it reads as released until the finger lifts), so it cannot press whatever
- * is under it. A new unacknowledged alarm lights it too. Without a touch controller the screen
- * never dims.
+ * off after the set times without a touch. The touch that lights a dark screen again is not passed
+ * on to LVGL (it reads as released until the finger lifts), so it cannot press whatever is under it;
+ * on a dimmed screen, still readable, the touch goes through. A new unacknowledged alarm lights it
+ * too, and it never dims while a run is in progress. Without a touch controller the screen never
+ * dims.
  *
  * While the screen is off the UI is suspended: every LVGL timer (page polls, title bar, touch log,
  * animations) is paused except the screen timer and the touch read timer. Nothing invalidates, so
@@ -294,6 +295,10 @@ static void screen_timer_cb(lv_timer_t *t)
         return;
     }
     alarm_check();
+    if (hmi_run_in_progress()) {
+        wake(); /* never dim or dark while the machine runs: Stop must be seen and hit (review, 2026-12-13) */
+        return;
+    }
     const uint32_t idle_ms = lv_tick_elaps(s_activity);
     hmi_screen_t want = HMI_SCREEN_ON;
     if (s_cur.off_s && idle_ms >= s_cur.off_s * 1000u) {
@@ -306,8 +311,9 @@ static void screen_timer_cb(lv_timer_t *t)
     }
 }
 
-/* LVGL task, every touch read: a touch restarts the countdown. The touch that lights a dimmed or
- * dark screen reads as released until the finger lifts, so LVGL never sees it. */
+/* LVGL task, every touch read: a touch restarts the countdown. The touch that lights a dark screen
+ * reads as released until the finger lifts, so LVGL never sees it. A dimmed screen is still readable:
+ * its touch lights it and goes through (review, 2026-12-13: the first tap on Stop was lost). */
 static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     s_touch_read(indev, data);
@@ -316,8 +322,10 @@ static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
         return;
     }
     s_activity = lv_tick_get();
-    if (s_screen != HMI_SCREEN_ON) {
+    if (s_screen == HMI_SCREEN_OFF) {
         s_swallow = true;
+    }
+    if (s_screen != HMI_SCREEN_ON) {
         (void)screen_set(HMI_SCREEN_ON);
     }
     if (s_swallow) {

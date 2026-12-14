@@ -117,8 +117,8 @@ void hmi_screenshot_print(void)
     /* The LVGL lock keeps the frame still; DMA2D wrote it, so drop stale cache lines first. */
     lvgl_port_lock(0);
     const esp_err_t sync = esp_cache_msync(fb, n * 2, ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_TYPE_DATA);
-    /* The frame buffer is the portrait panel: turn it back to what the HMI drew (inverse of
-     * esp_lvgl_port's lvgl_port_rotate_area()). */
+    /* The frame buffer is the panel as wired: turn it back to what the HMI drew (inverse of
+     * esp_lvgl_port's lvgl_port_rotate_area()). The JC1060's panel is not turned (0 deg). */
     const uint16_t *src = fb;
     const int nw = BOARD_LCD_NATIVE_H_RES, nh = BOARD_LCD_NATIVE_V_RES;
     for (int y = 0; y < BOARD_LCD_V_RES; y++) {

@@ -86,6 +86,13 @@ typedef struct {
     uint32_t pvel, pacc, pdec;
 } axis_t;
 
+/* The axis with the panel's holding brake (ecat_axis.h), NULL without one */
+#if defined(CONFIG_PANEL_BRAKE_OUT) && CONFIG_PANEL_BRAKE_OUT >= 0 && defined(CONFIG_PANEL_BRAKE_AXIS)
+#define BRAKE_AXIS CONFIG_PANEL_BRAKE_AXIS
+#else
+#define BRAKE_AXIS NULL
+#endif
+
 static axis_t s_ax[ECAT_MAX_AXES];
 static uint8_t s_n;
 static bool s_in_op;
@@ -204,6 +211,26 @@ static void switch_off(axis_t *a, uint8_t err)
     end_job(a, err);
 }
 
+/* The brake axis with its servo holding: a servo off must wait for the brake (ecat_axis.h). */
+static bool brake_holds(const axis_t *a, uint8_t st)
+{
+    return a->st.brake && a->power && st == ECAT_CIA_OP_ENABLED;
+}
+
+/* Brake axis: hold still with the servo on while the panel closes the brake, then switch off
+ * (job BRAKING). Used by servo off, quick stop, STOP while switching on and leaving OP. */
+static void brake_hold(axis_t *a, int64_t now)
+{
+    if (a->st.job == ECAT_JOB_BRAKING) {
+        return;
+    }
+    move_close(a, ECAT_MOVE_HALTED);
+    a->halt = true;
+    a->tvel = 0;
+    a->setpoint = false;
+    start_job(a, ECAT_JOB_BRAKING, now);
+}
+
 static void set_profile(axis_t *a, const ecat_axis_cmd_t *c)
 {
     a->pvel = c->velocity ? c->velocity : 1;
@@ -259,14 +286,22 @@ static void apply_cmd(axis_t *a, const ecat_axis_cmd_t *c, int64_t now)
             a->st.error = ECAT_AXERR_FAULT;
             break;
         }
-        if (!(a->power && enabled)) {
+        if (!(a->power && enabled) || a->st.job == ECAT_JOB_BRAKING) {
+            /* During BRAKING the drive is still on with its old PP target: halt stays set, so it
+             * does not resume that move; the next move sends a new set-point. */
+            a->halt = a->st.job == ECAT_JOB_BRAKING && a->power && enabled;
             a->power = true;
-            start_job(a, ECAT_JOB_ENABLING, now);
+            start_job(a, ECAT_JOB_ENABLING, now); /* during BRAKING: waits for the brake again */
         }
         a->st.error = ECAT_AXERR_NONE;
         break;
     case ECAT_AXIS_DISABLE:
-        switch_off(a, ECAT_AXERR_NONE);
+        if (brake_holds(a, st)) {
+            brake_hold(a, now); /* hold still while the brake closes, then switch off (ecat_axis.h) */
+            a->st.error = ECAT_AXERR_NONE;
+        } else {
+            switch_off(a, ECAT_AXERR_NONE);
+        }
         break;
     case ECAT_AXIS_RESET:
         a->st.error = ECAT_AXERR_NONE;
@@ -280,12 +315,18 @@ static void apply_cmd(axis_t *a, const ecat_axis_cmd_t *c, int64_t now)
     case ECAT_AXIS_STOP:
         if (is_motion(a->st.job)) {
             halt_now(a, now, ECAT_AXERR_NONE);
+        } else if (a->st.job == ECAT_JOB_ENABLING && brake_holds(a, st)) {
+            brake_hold(a, now); /* the brake may be open already */
         } else if (a->st.job == ECAT_JOB_ENABLING) {
             switch_off(a, ECAT_AXERR_NONE);
         }
         break;
     case ECAT_AXIS_QUICK_STOP:
-        if (enabled) {
+        if (brake_holds(a, st)) {
+            /* EMG: a CiA quick stop would let the drive drop the axis before its brake grips */
+            brake_hold(a, now);
+            a->st.error = ECAT_AXERR_NONE;
+        } else if (enabled) {
             a->setpoint = false;
             start_job(a, ECAT_JOB_QUICK_STOP, now);
             a->st.error = ECAT_AXERR_NONE;
@@ -351,10 +392,24 @@ static void run_job(axis_t *a, uint16_t sw, int64_t now)
 
     switch (a->st.job) {
     case ECAT_JOB_ENABLING:
-        if (st == ECAT_CIA_OP_ENABLED) {
+        if (a->phase == 0) {
+            if (st == ECAT_CIA_OP_ENABLED && a->st.brake) {
+                next_phase(a, now); /* the panel opens the brake meanwhile (ecat_axis.h) */
+            } else if (st == ECAT_CIA_OP_ENABLED) {
+                end_job(a, ECAT_AXERR_NONE);
+            } else if (dt > ENABLE_TIMEOUT_US) {
+                switch_off(a, ECAT_AXERR_ENABLE_TIMEOUT);
+            }
+        } else if (st != ECAT_CIA_OP_ENABLED) {
+            switch_off(a, ECAT_AXERR_DROPPED);
+        } else if (dt >= ECAT_BRAKE_ON_MS * 1000LL) {
             end_job(a, ECAT_AXERR_NONE);
-        } else if (dt > ENABLE_TIMEOUT_US) {
-            switch_off(a, ECAT_AXERR_ENABLE_TIMEOUT);
+        }
+        break;
+
+    case ECAT_JOB_BRAKING:
+        if (st != ECAT_CIA_OP_ENABLED || dt >= ECAT_BRAKE_OFF_MS * 1000LL) {
+            switch_off(a, a->st.error);
         }
         break;
 
@@ -535,7 +590,11 @@ static void axis_update(axis_t *a, int64_t now)
     if (s_shutdown) {
         if (is_motion(a->st.job)) {
             halt_now(a, now, ECAT_AXERR_NONE);
-        } else if (a->st.job != ECAT_JOB_STOPPING) {
+        } else if (a->st.job == ECAT_JOB_STOPPING || a->st.job == ECAT_JOB_BRAKING) {
+            /* wait: stopping, or the brake axis holding while its brake closes */
+        } else if (brake_holds(a, st)) {
+            brake_hold(a, now);
+        } else {
             switch_off(a, a->st.error);
         }
     }
@@ -560,7 +619,8 @@ static void axis_output(axis_t *a)
     const uint16_t cw = controlword(a, st);
     a->st.controlword = cw;
     a->st.enabled = st == ECAT_CIA_OP_ENABLED;
-    a->st.busy = is_motion(a->st.job) || a->st.job == ECAT_JOB_STOPPING;
+    a->st.busy = is_motion(a->st.job) || a->st.job == ECAT_JOB_STOPPING ||
+                 (a->st.job == ECAT_JOB_ENABLING && a->phase > 0);
 
     ecat_drive_out_t *out = a->out;
     out->controlword = cw;
@@ -613,6 +673,7 @@ void ecat_axes_bind(struct ecx_context *ctx, const ecat_topology_t *bus)
         }
         axis_t *a = &s_ax[s_n++];
         strlcpy(a->st.name, s->name, sizeof(a->st.name));
+        a->st.brake = BRAKE_AXIS != NULL && strcmp(s->name, BRAKE_AXIS ? BRAKE_AXIS : "") == 0;
         a->st.slave = s->position;
         a->st.kind = s->kind;
         const ecat_drive_info_t *info = ecat_drive_info(s->position);
@@ -792,6 +853,7 @@ const char *ecat_axis_job_text(uint8_t job)
     case ECAT_JOB_HOMING:     return "Homing";
     case ECAT_JOB_STOPPING:   return "Stopping";
     case ECAT_JOB_QUICK_STOP: return "Quick stop";
+    case ECAT_JOB_BRAKING:    return "Closing brake";
     case ECAT_JOB_IDLE:
     default:                  return "Idle";
     }
@@ -1114,6 +1176,71 @@ int ecat_axis_selftest(void)
     sim_cmd(ECAT_AXIS_QUICK_STOP, 0, 0, 0);
     check(sim_run_until_idle(&d, 100) && !a->st.enabled && !a->power && a->st.error == ECAT_AXERR_NONE,
           "quick stop ends with the servo off");
+
+    /* The axis with the panel's holding brake (ecat_axis.h) */
+    a->st.brake = true;
+    sim_cmd(ECAT_AXIS_ENABLE, 0, 0, 0);
+    sim_run(&d, 20, true);
+    check(a->st.enabled && a->st.busy && a->st.job == ECAT_JOB_ENABLING, "brake axis: servo on waits for the brake");
+    sim_cmd(ECAT_AXIS_MOVE_ABS, 0, 1000, 100000);
+    sim_run(&d, 3, true);
+    check(a->st.error == ECAT_AXERR_NOT_ENABLED && d.pos == 0, "brake axis: move refused while waiting");
+    check(!sim_run_until_idle(&d, ECAT_BRAKE_ON_MS - 40), "brake axis: still waiting before ECAT_BRAKE_ON_MS");
+    check(sim_run_until_idle(&d, 100) && a->st.enabled && !a->st.busy && a->st.error == ECAT_AXERR_NONE,
+          "brake axis: servo on");
+    sim_cmd(ECAT_AXIS_MOVE_ABS, 0, 1000, 100000);
+    check(sim_run_until_idle(&d, 300) && a->st.position == 1000, "brake axis: moves after the wait");
+    sim_cmd(ECAT_AXIS_DISABLE, 0, 0, 0);
+    sim_run(&d, 3, true);
+    check(a->st.enabled && a->st.job == ECAT_JOB_BRAKING, "brake axis: servo off holds still first");
+    check(!sim_run_until_idle(&d, ECAT_BRAKE_OFF_MS - 40) && a->st.enabled, "brake axis: holding while the brake closes");
+    check(sim_run_until_idle(&d, 100) && !a->power && a->st.error == ECAT_AXERR_NONE, "brake axis: then servo off");
+    sim_run(&d, 20, true);
+    check(!a->st.enabled && a->st.position == 1000, "brake axis: off where it stood");
+    sim_cmd(ECAT_AXIS_ENABLE, 0, 0, 0);
+    sim_run(&d, 20, true);
+    sim_cmd(ECAT_AXIS_DISABLE, 0, 0, 0);
+    sim_run(&d, 3, true);
+    check(a->st.job == ECAT_JOB_BRAKING, "brake axis: servo off while waiting for the brake");
+    sim_cmd(ECAT_AXIS_ENABLE, 0, 0, 0);
+    sim_run(&d, 3, true);
+    check(a->st.job == ECAT_JOB_ENABLING && a->power, "brake axis: servo on again while braking waits again");
+    check(sim_run_until_idle(&d, ECAT_BRAKE_ON_MS + 100) && a->st.enabled, "brake axis: on after the wait");
+    d.inject_drop = true;
+    sim_run(&d, 20, true);
+    check(a->st.error == ECAT_AXERR_DROPPED && !a->st.enabled, "brake axis: dropped by the drive, stays off");
+    sim_cmd(ECAT_AXIS_ENABLE, 0, 0, 0);
+    sim_run(&d, 20, true);
+    d.inject_drop = true;
+    sim_run(&d, 20, true);
+    check(a->st.error == ECAT_AXERR_DROPPED && !a->st.enabled, "brake axis: dropped while waiting, stays off");
+    /* Quick stop (EMG), STOP while switching on and leaving OP hold for the brake too (review, 2026-12-13) */
+    sim_cmd(ECAT_AXIS_ENABLE, 0, 0, 0);
+    sim_run(&d, 20, true);
+    sim_cmd(ECAT_AXIS_QUICK_STOP, 0, 0, 0);
+    sim_run(&d, 3, true);
+    check(a->st.enabled && a->st.job == ECAT_JOB_BRAKING, "brake axis: quick stop holds while the brake closes");
+    check(sim_run_until_idle(&d, ECAT_BRAKE_OFF_MS + 100) && !a->power, "brake axis: quick stop, then servo off");
+    sim_run(&d, 20, true);
+    check(!a->st.enabled, "brake axis: off after the quick stop");
+    sim_cmd(ECAT_AXIS_ENABLE, 0, 0, 0);
+    sim_run(&d, 20, true);
+    sim_cmd(ECAT_AXIS_STOP, 0, 0, 0);
+    sim_run(&d, 3, true);
+    check(a->st.enabled && a->st.job == ECAT_JOB_BRAKING, "brake axis: STOP while waiting holds for the brake");
+    sim_cmd(ECAT_AXIS_ENABLE, 0, 0, 0);
+    sim_run(&d, 3, true);
+    check(a->st.job == ECAT_JOB_ENABLING && a->halt, "brake axis: servo on while braking keeps halt");
+    check(sim_run_until_idle(&d, ECAT_BRAKE_ON_MS + 100) && a->st.enabled, "brake axis: on again");
+    sim_cmd(ECAT_AXIS_MOVE_ABS, 0, 2000, 100000);
+    check(sim_run_until_idle(&d, 300) && a->st.position == 2000, "brake axis: a new move clears the halt");
+    s_shutdown = true;
+    sim_run(&d, 3, true);
+    check(a->st.enabled && a->st.job == ECAT_JOB_BRAKING, "brake axis: leaving OP holds for the brake");
+    check(sim_run_until_idle(&d, ECAT_BRAKE_OFF_MS + 100) && !a->power, "brake axis: leaving OP, then servo off");
+    s_shutdown = false;
+    sim_run(&d, 20, true);
+    check(!a->st.enabled, "brake axis: off after leaving OP");
 
     memset(s_ax, 0, sizeof(s_ax));
     s_n = 0;

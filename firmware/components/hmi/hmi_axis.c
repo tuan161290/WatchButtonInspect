@@ -10,6 +10,7 @@
 
 #include "ecat_axis.h"
 #include "hmi_internal.h"
+#include "inspect.h"
 #include "machine_params.h"
 
 #define UNITS_MAX 2147483000.0
@@ -82,8 +83,34 @@ double hmi_pos_limit(const hmi_scale_t *s)
     return UNITS_MAX / s->units_per_pos;
 }
 
+const char *hmi_axis_refusal(uint8_t code, int8_t dir)
+{
+    if (code == ECAT_AXIS_STOP || code == ECAT_AXIS_SET_SCALE || (code == ECAT_AXIS_JOG && dir == 0)) {
+        return NULL;
+    }
+    static inspect_view_t v; /* LVGL task only */
+    inspect_view(&v);
+    if (v.seq.busy) {
+        return "Not while a run is in progress: press Stop first";
+    }
+    if (v.emergency && code != ECAT_AXIS_DISABLE && code != ECAT_AXIS_RESET) {
+        return "Release the emergency stop first";
+    }
+    return NULL;
+}
+
+bool hmi_run_in_progress(void)
+{
+    static inspect_view_t v; /* LVGL task only */
+    inspect_view(&v);
+    return v.seq.busy;
+}
+
 bool hmi_axis_cmd(int index, const char *name, uint32_t upr, uint8_t code, int8_t dir, int32_t position, double rpm)
 {
+    if (hmi_axis_refusal(code, dir) != NULL) {
+        return false;
+    }
     machine_axis_cfg_t cfg;
     machine_axis_get(name, &cfg);
     if (rpm > cfg.max_rpm) {
