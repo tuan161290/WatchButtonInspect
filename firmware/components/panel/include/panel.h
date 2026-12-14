@@ -109,6 +109,25 @@ void panel_cfg_get(panel_cfg_t *out);
 /** Set and store. ESP_ERR_INVALID_STATE while a run is in progress. */
 esp_err_t panel_cfg_set(const panel_cfg_t *cfg);
 
+/** Why the START buttons last started nothing (the user, 2026-12-14: the HMI says what is missing). */
+typedef enum {
+    PANEL_REFUSED_NONE,
+    PANEL_REFUSED_TWO_HAND, /*!< the two START buttons not pressed together */
+    PANEL_REFUSED_STOP,     /*!< STOP or EMG STOP active */
+    PANEL_REFUSED_FORCED,   /*!< outputs forced from the IO monitor */
+    PANEL_REFUSED_RUN,      /*!< inspect_run() refused the cycle: `err`, `why` */
+} panel_refused_t;
+
+typedef struct {
+    uint32_t seq; /*!< counts the refusals since start-up, 0: none */
+    uint8_t kind; /*!< panel_refused_t */
+    uint8_t err;  /*!< inspect_err_t of PANEL_REFUSED_RUN */
+    char why[96]; /*!< inspect_run()'s detail, "" if none */
+} panel_refusal_t;
+
+/** The last start the START buttons refused. */
+void panel_last_refusal(panel_refusal_t *out);
+
 /** Every lamp on for `ms` (wiring check); buzzer and solenoids are not touched. */
 void panel_lamp_test(unsigned ms);
 

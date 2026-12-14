@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "board_pins.h"
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_check.h"
 #include "esp_attr.h"
@@ -156,7 +157,7 @@ static void lost_alarm(bool active, const char *why)
         .title = "IO board not answering",
         .source = src,
         .cause = cause,
-        .remedy = "Check the IO board power and its TX, RX and GND wires to header P6 (pins 25 and 30, TX to RX). "
+        .remedy = "Check the IO board power and its TX, RX and GND wires to header JP1 (pins 21 and 19, TX to RX). "
                   "Then Reset and ORG. Console: 'mio'.",
     };
     machine_alarm_update(&spec, active);
@@ -241,6 +242,27 @@ static void on_edge(int i, bool active)
     }
 }
 
+/* The last refused start, read by the HMI (panel_last_refusal) */
+static portMUX_TYPE s_ref_lock = portMUX_INITIALIZER_UNLOCKED;
+static panel_refusal_t s_ref;
+
+static void refused(panel_refused_t kind, inspect_err_t err, const char *why)
+{
+    taskENTER_CRITICAL(&s_ref_lock);
+    s_ref.seq++;
+    s_ref.kind = (uint8_t)kind;
+    s_ref.err = (uint8_t)err;
+    strlcpy(s_ref.why, why ? why : "", sizeof(s_ref.why));
+    taskEXIT_CRITICAL(&s_ref_lock);
+}
+
+void panel_last_refusal(panel_refusal_t *out)
+{
+    taskENTER_CRITICAL(&s_ref_lock);
+    *out = s_ref;
+    taskEXIT_CRITICAL(&s_ref_lock);
+}
+
 static void two_hand(void)
 {
     const bool a = s_p.active[PANEL_IN_START_L], b = s_p.active[PANEL_IN_START_R];
@@ -256,14 +278,17 @@ static void two_hand(void)
     if (gap > TWO_HAND_US) {
         ESP_LOGW(TAG, "two-hand start refused: %lld ms between the two START buttons (max %d)", gap / 1000,
                  TWO_HAND_US / 1000);
+        refused(PANEL_REFUSED_TWO_HAND, INSPECT_ERR_NONE, NULL);
         return;
     }
     if (s_p.active[PANEL_IN_STOP] || s_p.active[PANEL_IN_EMG]) {
         ESP_LOGW(TAG, "start refused: STOP or EMG STOP is active%s", s_link.ok ? "" : " (IO board not answering)");
+        refused(PANEL_REFUSED_STOP, INSPECT_ERR_NONE, NULL);
         return;
     }
     if (s_p.force) {
         ESP_LOGW(TAG, "start refused: outputs are forced (IO monitor)");
+        refused(PANEL_REFUSED_FORCED, INSPECT_ERR_NONE, NULL);
         return;
     }
     const inspect_request_t rq = {.run = INSPECT_RUN_CYCLE, .point = -1};
@@ -271,6 +296,7 @@ static void two_hand(void)
     const inspect_err_t err = inspect_run(&rq, &why);
     if (err != INSPECT_ERR_NONE) {
         ESP_LOGW(TAG, "start refused: %s%s%s", inspect_err_text(err), *why ? ": " : "", why);
+        refused(PANEL_REFUSED_RUN, err, why);
         beep(2, 80);
     } else {
         ESP_LOGI(TAG, "cycle started from the buttons");
@@ -570,6 +596,9 @@ esp_err_t panel_start(void)
     ESP_RETURN_ON_ERROR(uart_param_config(IOB_PORT, &cfg), TAG, "UART config");
     ESP_RETURN_ON_ERROR(uart_set_pin(IOB_PORT, BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO, UART_PIN_NO_CHANGE,
                                      UART_PIN_NO_CHANGE), TAG, "UART pins");
+    /* RX idles high with the IO board unplugged too: the JC1060 has no pull-up on GPIO32 (the
+     * DEV-KIT had R50/R49). */
+    ESP_RETURN_ON_ERROR(gpio_set_pull_mode(BOARD_IOB_RX_GPIO, GPIO_PULLUP_ONLY), TAG, "RX pull-up");
     /* Hand received bytes over after 2 idle character times, not the default 10: the reply is
      * read about 0.2 ms after its last byte. */
     ESP_RETURN_ON_ERROR(uart_set_rx_timeout(IOB_PORT, 2), TAG, "UART rx timeout");

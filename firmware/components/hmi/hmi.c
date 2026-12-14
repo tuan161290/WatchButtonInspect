@@ -4,12 +4,13 @@
  * LVGL runs in the esp_lvgl_port task pinned to core 0 with one software draw unit, so nothing
  * of the HMI runs on core 1 (EthercatHMI CLAUDE.md, architecture rules).
  *
- * The panel is portrait (480 x 800) and the HMI landscape (800 x 480): LVGL renders strips of
- * 800 x DRAW_BUF_LINES into internal RAM and the PPA turns each strip into a DPI frame buffer in
- * PSRAM. With CONFIG_BOARD_LCD_DOUBLE_FB (default) hmi_flip.c does it into the buffer that is not
- * on screen and swaps the two at the frame boundary (no tearing); without it esp_lvgl_port turns
- * the strip into its own buffer (CONFIG_LVGL_PORT_ENABLE_PPA) and the CPU copies that into the one
- * frame buffer. The touch points are turned by the board component.
+ * LVGL renders strips of BOARD_LCD_H_RES x DRAW_BUF_LINES into internal RAM and the PPA puts each
+ * strip into a DPI frame buffer in PSRAM, turned by BOARD_LCD_ROTATION_DEG (the 7" JC1060 panel is
+ * landscape like the HMI: 0; the 4" panel of the DEV-KIT was portrait: 90). With
+ * CONFIG_BOARD_LCD_DOUBLE_FB (default) hmi_flip.c does it into the buffer that is not on screen and
+ * swaps the two at the frame boundary (no tearing); without it esp_lvgl_port turns the strip into
+ * its own buffer (CONFIG_LVGL_PORT_ENABLE_PPA) and the CPU copies that into the one frame buffer.
+ * The touch points are turned by the board component.
  */
 
 #include <stdatomic.h>
@@ -24,7 +25,8 @@
 
 static const char *TAG = "hmi";
 
-#define DRAW_BUF_LINES         40 /* x 800 px x 2 B = 64 KB, plus as much for the PPA output */
+/* 64 KB of internal DMA RAM as on the 4" display (40 lines of 800 px): 32 lines of 1024 px. */
+#define DRAW_BUF_LINES         (64 * 1024 / (BOARD_LCD_H_RES * 2))
 #define LVGL_TASK_STACK        12288
 #define FIRST_FRAME_TIMEOUT_MS 2000
 

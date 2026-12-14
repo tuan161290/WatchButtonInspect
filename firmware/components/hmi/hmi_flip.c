@@ -23,7 +23,8 @@
  *      was on screen until then; the wait is done at the start of the next frame, so LVGL timers
  *      run meanwhile.
  * The PPA mapping of the strips is the one of esp_lvgl_port 2.9.0 (common/ppa/lcd_ppa.c), which
- * showed the picture the right way up on the 4" and 4.3" glasses.
+ * showed the picture the right way up on the 4" and 4.3" glasses (portrait, turned 90 or 270 deg).
+ * The 7" panel of the JC1060 is landscape like the HMI: its strips go in unturned (0 deg).
  *
  * PPA that never finishes (machine, 2026-12-05: the screen froze three times while axes were jogged;
  * a JTAG snapshot showed taskLVGL in ppa_do_operation() waiting forever for the transaction's
@@ -53,8 +54,8 @@
 
 static const char *TAG = "hmi_flip";
 
-#define FB_W        BOARD_LCD_NATIVE_H_RES /* 480: the panel is portrait */
-#define FB_H        BOARD_LCD_NATIVE_V_RES /* 800 */
+#define FB_W        BOARD_LCD_NATIVE_H_RES /* the panel as wired: 1024 on the 7" (480 on the portrait 4") */
+#define FB_H        BOARD_LCD_NATIVE_V_RES /* 600 (800) */
 #define FB_BYTES    (FB_W * FB_H * 2)
 #define DIRTY_MAX   32
 #define SWAP_WAIT_MS 100 /* a frame takes 16.7 ms at 60 Hz */
@@ -154,11 +155,14 @@ static inline void fb_written(const uint8_t *fb, int y0, int x, int w, int rows)
     }
 }
 
-/* LVGL area (landscape 800 x 480) to frame buffer coordinates (portrait 480 x 800). */
+/* LVGL area (the HMI's landscape coordinates) to frame buffer coordinates (the panel as wired). */
 static rect_t to_fb(lv_display_t *disp, const lv_area_t *a)
 {
     const int w = a->x2 - a->x1 + 1;
     const int h = a->y2 - a->y1 + 1;
+    if (lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_0) {
+        return (rect_t){(int16_t)a->x1, (int16_t)a->y1, (int16_t)w, (int16_t)h};
+    }
     if (lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270) {
         return (rect_t){(int16_t)(lv_display_get_vertical_resolution(disp) - a->y2 - 1), (int16_t)a->x1, (int16_t)h,
                         (int16_t)w};
@@ -195,6 +199,13 @@ static void cpu_strip(lv_display_t *disp, const rect_t *r, int w, int h, const u
 {
     const uint16_t *src = (const uint16_t *)px;
     uint16_t *fb = (uint16_t *)s_f.back;
+    if (lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_0) {
+        for (int j = 0; j < h; j++) {
+            memcpy(fb + (size_t)(r->y + j) * FB_W + (size_t)r->x, src + (size_t)j * (size_t)w, (size_t)w * 2);
+        }
+        fb_written(s_f.back, r->y, r->x, r->w, r->h);
+        return;
+    }
     const bool r270 = lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270;
     for (int j = 0; j < h; j++) {
         const uint16_t *row = src + (size_t)j * (size_t)w;
@@ -278,15 +289,17 @@ static void flip_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
         taskEXIT_CRITICAL(&s_st_mux);
     }
 
-    /* Landscape strip (LVGL coordinates) to its place in the portrait buffer. */
+    /* Strip (LVGL coordinates) to its place in the frame buffer, turned as the panel is. */
     const int w = area->x2 - area->x1 + 1;
     const int h = area->y2 - area->y1 + 1;
     const rect_t r = to_fb(disp, area);
+    const lv_display_rotation_t rot = lv_display_get_rotation(disp);
     ppa_srm_oper_config_t op = {
         .in = {.buffer = px, .pic_w = w, .pic_h = h, .block_w = w, .block_h = h},
         .out = {.block_offset_x = r.x, .block_offset_y = r.y},
-        .rotation_angle = lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270 ? PPA_SRM_ROTATION_ANGLE_270
-                                                                                   : PPA_SRM_ROTATION_ANGLE_90,
+        .rotation_angle = rot == LV_DISPLAY_ROTATION_0     ? PPA_SRM_ROTATION_ANGLE_0
+                          : rot == LV_DISPLAY_ROTATION_270 ? PPA_SRM_ROTATION_ANGLE_270
+                                                           : PPA_SRM_ROTATION_ANGLE_90,
     };
     if (!ppa_run(&op)) {
         cpu_strip(disp, &r, w, h, px);

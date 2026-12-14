@@ -137,8 +137,14 @@ size_t chartlink_pt_line(char *buf, size_t n, int i, const inspect_recipe_t *r, 
     /* method (inspect_mode_t: 0 Click, 1 Linear), the most past the contact and the click settings */
     put(&o, ",\"mode\":%u,\"stroke\":", (unsigned)q->mode);
     num_d(&o, q->stroke_mm, true);
-    put(&o, ",\"cmax\":");
-    num(&o, q->click_max_pct);
+    /* cmin: OK at this click ratio or above; fmin / fmax: range of the top A, 0 not judged (2026-12-13; until
+       then cmax: OK below it) */
+    put(&o, ",\"cmin\":");
+    num(&o, q->click_min_pct);
+    put(&o, ",\"fmin\":");
+    num(&o, q->force_min_gf);
+    put(&o, ",\"fmax\":");
+    num(&o, q->force_max_gf);
     put(&o, ",\"cdrop\":");
     num(&o, q->click_drop_gf);
     put(&o, ",\"crise\":");

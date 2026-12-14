@@ -106,6 +106,7 @@ static bool scene(const char *name)
                                             {"teach_press_linear", "teach", "TOP", "Press"},
                                             {"teach_ready", "teach", "Ready", NULL},
                                             {"teach_ready_teach", "teach", "Ready", "Teach"},
+                                            {"teach_edit_p1", "teach", "HOME", "Edit"},
                                             {"teach_hold", "teach", "Hold watch", NULL},
                                             {"teach_speed", "teach", "Ready", "Speed"},
                                             {"teach_step", "teach", "Step", NULL},
@@ -113,7 +114,9 @@ static bool scene(const char *name)
                                             {"jog_all_off", "jog", "All off", NULL},
                                             {"main_bypass", "main", "Bypass sensor", NULL},
                                             {"main_test", "main", "Test", NULL},
-                                            {"main_test_set", "main", "Set Start -0.246", NULL},
+                                            {"settings_rename", "settings", "Rename", NULL},
+                                            {"main_start", "main", "Start", NULL}, /* with SIM_NOWATCH: refused */
+                                            {"main_test_set", "main", "Set Start\n-0.246 mm", NULL},
                                             {"results_ng", "results", "NG 7", NULL},
                                             {"results_detail", "results", "128", NULL},
                                             {"results_ng_detail", "results", "NG 7", "128"},
@@ -152,6 +155,15 @@ static bool scene(const char *name)
         pump(500);
         click_text(lv_screen_active(), "HOME");
         pump(300);
+        return true;
+    }
+    if (strcmp(name, "main_norail") == 0) {
+        /* The rail hidden by the menu button of the title bar: Home takes the full width */
+        hmi_open_page("main");
+        pump(300);
+        hmi_shell_set_rail(false);
+        pump(2000);
+        report_overflow(lv_screen_active(), name);
         return true;
     }
     if (strcmp(name, "main_details") == 0) {
@@ -234,9 +246,10 @@ int main(int argc, char **argv)
         const char *name = argc > 2 ? argv[i + 2] : all[i];
         if (scene(name)) {
             shot(dir, name);
+            hmi_shell_set_rail(true); /* main_norail hid it */
             /* close a dialog the scene opened with its own button, so the page forgets it */
-            if (!click_text(lv_layer_top(), "Cancel")) {
-                click_text(lv_layer_top(), "Close");
+            if (!click_text(lv_layer_top(), "Cancel") && !click_text(lv_layer_top(), "Close")) {
+                click_text(lv_layer_top(), "OK"); /* a message (main_start) */
             }
             pump(100);
             continue;

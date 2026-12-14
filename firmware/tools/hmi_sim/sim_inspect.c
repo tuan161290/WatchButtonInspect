@@ -39,9 +39,18 @@ static void init(void)
         inspect_press_set_mode(&s_r.pt[i].press, i == 2 ? INSPECT_MODE_LINEAR : INSPECT_MODE_CLICK);
     }
     s_r.pt[3].enabled = 0;
-    if (getenv("SIM_CLICK") && strcmp(getenv("SIM_CLICK"), "ok") == 0) { /* HOME's click OK below 45 % */
-        s_r.pt[0].press.click_max_pct = 45.0f;
-    }
+    /* HOME's click (35-45 %) NG unless SIM_CLICK=ok: OK from 45 %, else from 30 % */
+    const bool ck_ok = getenv("SIM_CLICK") && strcmp(getenv("SIM_CLICK"), "ok") == 0;
+    s_r.pt[0].press.click_min_pct = ck_ok ? 30.0f : 45.0f;
+    /* BACK as a Side key on a small scale: the Max Force band on its chart */
+    s_r.pt[1].press.force_min_gf = 150.0f;
+    s_r.pt[1].press.force_max_gf = 210.0f;
+    /* Clear far 8 mm, Clear near 9.5 mm (1 mm behind the standby of HOME), HOME to BACK by Clear near */
+    s_m.use_clear = 1;
+    s_m.clear_impact = 8000;
+    s_m.use_near = 1;
+    s_m.near_impact = 9500;
+    inspect_near_set(&s_r, 0, true);
 }
 
 /* Where the Click press of the tactile button stops: the force 20 gf (Rise after B) over B */
@@ -92,7 +101,9 @@ void inspect_view(inspect_view_t *out)
     r->click_b_mm = 0.31f;
     r->click_pct = 100.0f * (r->click_a_gf - r->click_b_gf) / r->click_a_gf;
     r->peak_gf = r->click_a_gf;
-    r->verdict = r->click_pct < q->click_max_pct ? INSPECT_V_OK : INSPECT_V_NG;
+    r->verdict = r->click_pct >= q->click_min_pct ? INSPECT_V_OK : INSPECT_V_NG;
+    r->ms = 14200;          /* P1 took 14.2 s (with the clamp and the first tare) */
+    st->res[1].ms = 6300;   /* P2 at 6.3 s, being pressed */
     st->n_ok = 121;
     st->n_ng = 7;
     if (getenv("SIM_NG")) { /* the cycle ended NG, idle */
@@ -194,7 +205,7 @@ inspect_err_t inspect_run(const inspect_request_t *rq, const char **why)
     if (why) {
         *why = "";
     }
-    return INSPECT_ERR_NONE;
+    return getenv("SIM_NOWATCH") ? INSPECT_ERR_NO_WATCH : INSPECT_ERR_NONE; /* scene main_start */
 }
 
 void inspect_stop(void)
@@ -222,6 +233,12 @@ esp_err_t inspect_recipe_select(uint8_t slot)
 {
     (void)slot;
     return ESP_OK;
+}
+
+const char *inspect_check(const inspect_recipe_t *r, const inspect_machine_t *m, int point, int *bad_point)
+{
+    const char *why = inspect_recipe_check(r, m, point, bad_point);
+    return why ? why : inspect_clear_check(r, m, 1000.0, point, bad_point);
 }
 
 void inspect_machine_get(inspect_machine_t *out)
@@ -314,6 +331,11 @@ void panel_status(panel_status_t *out)
         out->out[o] = s_force ? s_forced[o] : outs[o];
     }
     out->force = s_force;
+}
+
+void panel_last_refusal(panel_refusal_t *out)
+{
+    memset(out, 0, sizeof(*out));
 }
 
 esp_err_t panel_force_mode(bool on)
@@ -510,11 +532,11 @@ bool result_hist_get(uint32_t i, result_rec_t *out)
         }
         o->click = true;
         o->a_gf = 180.0f + noise;
-        o->b_gf = (ng && p == 0 ? 105.0f : 128.0f) - noise;
+        o->b_gf = (ng && p == 0 ? 128.0f : 105.0f) - noise;
         o->pct = 100.0f * (o->a_gf - o->b_gf) / o->a_gf;
         o->peak_gf = o->a_gf;
         o->travel_mm = (float)(CLICK_END_MM - 0.008);
-        o->verdict = o->pct < q->click_max_pct ? INSPECT_V_OK : INSPECT_V_NG;
+        o->verdict = o->pct >= q->click_min_pct ? INSPECT_V_OK : INSPECT_V_NG;
     }
     return true;
 }

@@ -131,6 +131,13 @@ bool inspect_curve(int point, inspect_curve_t *out);
  */
 void inspect_axis_scale(int role, double *units_per_pos, const char **unit);
 
+/**
+ * What a run of `point` (-1: every enabled point) would refuse about recipe `r` on machine `m`:
+ * inspect_recipe_check(), then inspect_clear_check() with the Impact scale of Settings > Servo.
+ * @return NULL, or the reason; `bad_point` (may be NULL) as inspect_recipe_check()
+ */
+const char *inspect_check(const inspect_recipe_t *r, const inspect_machine_t *m, int point, int *bad_point);
+
 /* ---- Data. Changes are saved at once; a run in progress keeps the data it started with. ---- */
 
 void inspect_recipe_get(inspect_recipe_t *out);
