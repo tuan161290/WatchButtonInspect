@@ -56,7 +56,9 @@ void app_main(void)
     ESP_ERROR_CHECK(inspect_start());
     /* Buttons, lamps, buzzer, clamp and fix; reads the E-stop at once. */
     ESP_ERROR_CHECK(panel_start());
-    /* Without the USB host or the scanner the machine still runs. */
+    /* Without the USB host or the scanner the machine still runs. The history in flash erases only
+     * while the bus has no process data (start-up). */
+    result_flash_guard(app_flash_erase_begin, app_flash_erase_end, app_bus_pdo);
     const esp_err_t res = result_start();
     if (res != ESP_OK) {
         ESP_LOGE(TAG, "results not started completely (%s)", esp_err_to_name(res));

@@ -11,6 +11,10 @@
  *   power off) and are written when a disk is there; alarm W301 says so.
  * - The file is opened, written and closed for every line, so a disk pulled out between two watches
  *   has everything. Eject first all the same: it makes sure nothing is being written.
+ * - Every finished cycle over all points also goes into the history in the machine's flash
+ *   (result_log.h, partition "reslog"), saving on or off. result_copy() writes it to the flash disk
+ *   as the same files, in the folder HISTORY (user, 2026-12-15: the customer copies the history now
+ *   and then). The newest RESULT_HIST_MAX of it are the Results page after a start-up.
  *
  * Core 0 only. Nothing here blocks on the disk except the task of this component.
  */
@@ -41,6 +45,13 @@ typedef enum {
     RESULT_DISK_EJECTED, /*!< May be pulled out */
 } result_disk_t;
 
+typedef enum {
+    RESULT_COPY_IDLE,
+    RESULT_COPY_RUNNING,
+    RESULT_COPY_DONE,
+    RESULT_COPY_FAILED,
+} result_copy_t;
+
 typedef struct {
     uint8_t disk;        /*!< result_disk_t */
     bool write_error;    /*!< The last write failed (full, write protected, pulled out): tried again */
@@ -51,6 +62,19 @@ typedef struct {
     uint32_t lost;       /*!< Lines dropped since start-up: more than RESULT_WAIT_MAX were waiting */
     char qr[RESULT_QR_LEN]; /*!< Code for the next cycle, "" none */
     uint32_t total, ok, ng; /*!< Counter (stored): watches since it was reset. total has those without limits too */
+    /* History in the machine's flash */
+    bool hist_ok;        /*!< The partition "reslog" is there and in use */
+    bool hist_full;      /*!< No erased room: watches wait in memory, the oldest are erased at the next start-up */
+    uint8_t hist_used_pct;
+    uint32_t hist_count;   /*!< Watches in it */
+    uint32_t hist_new;     /*!< Not copied to a flash disk yet ("Copy new") */
+    uint32_t hist_waiting; /*!< In memory, not in it yet */
+    uint32_t hist_lost;    /*!< Dropped since start-up: more waited than fit in memory */
+    struct tm hist_first, hist_last; /*!< Its oldest and newest watch; tm_year 0: none, or no clock */
+    uint8_t copy;          /*!< result_copy_t */
+    bool copy_all;         /*!< The last copy was "all" */
+    uint32_t copy_done, copy_total;
+    char copy_why[64];     /*!< RESULT_COPY_FAILED: why */
 } result_status_t;
 
 /** Load the settings, register with inspect.h, start the scanner and the USB host. After inspect_start(). */
@@ -69,6 +93,16 @@ void result_qr_set(const char *qr);
 void result_eject(void);
 
 void result_counter_reset(void);
+
+/**
+ * Copy the history to the flash disk, folder HISTORY: `all` every watch in it (files written anew),
+ * else those not copied yet (appended). Runs in the results task; result_status() shows how far.
+ */
+void result_copy(bool all);
+
+/** Flash erases of the history: allowed only while erase_begin() says so (app_core.h); pdo(): pause
+ *  between page programs. Before result_start(). NULL: never erased, always paced. */
+void result_flash_guard(bool (*erase_begin)(void), void (*erase_end)(void), bool (*pdo)(void));
 
 /** Saving is on and there is no usable disk. */
 bool result_disk_missing(const result_cfg_t *cfg, const result_status_t *st);

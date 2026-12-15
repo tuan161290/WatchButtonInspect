@@ -37,7 +37,9 @@
 #define HMI_CONTROL       0xFFFFFF /* control fill (Windows #FBFBFB, which shows pink here) */
 #define HMI_PRESSED       0xEFEFEF /* pressed control */
 #define HMI_SUBTLE        0xE7E7E7 /* selected rail item, subtle fills (Windows #E9E9E9) */
-#define HMI_STROKE        0xE7E7E7 /* card and layer stroke (Windows #E5E5E5) */
+#define HMI_STROKE        0xBFBFBF /* card and layer stroke (Windows #E5E5E5; darker since 2026-12-15) */
+#define HMI_PAGE_BG       0xCFCFCF /* under the cards of a page: darker than the cards so each area stands out
+                                      (user, 2026-12-15, twice); was HMI_LAYER */
 #define HMI_STROKE_CTRL   0xDCDCDC /* control stroke */
 #define HMI_STROKE_ELEV   0xCCCCCC /* darker bottom edge of a control */
 #define HMI_ELEV_OPA      41       /* black at 16 %: darker bottom edge of a control */
@@ -346,11 +348,17 @@ void hmi_shell_set_rail(bool shown);
 bool hmi_shell_rail_shown(void);
 
 /** Longest machine name (Settings), in bytes. */
-#define HMI_MACHINE_NAME_MAX 32
+#define HMI_MACHINE_NAME_MAX 64 /* 2026-12-15, was 32 */
 /** The machine name of the title bar: the one set in Settings, else CONFIG_HMI_MACHINE_NAME. */
 const char *hmi_machine_name(void);
 /** Keep `name` (1..HMI_MACHINE_NAME_MAX bytes) in the machine store and show it in the title bar. */
 esp_err_t hmi_machine_name_set(const char *name);
+
+/** The password that opens the locked menu (rail): HMI_MENU_PW_MIN..HMI_MENU_PW_MAX characters, kept in
+ *  the machine store. */
+#define HMI_MENU_PW_MIN 4
+#define HMI_MENU_PW_MAX 15
+esp_err_t hmi_menu_password_set(const char *pw);
 
 /** Machine mode/state shown in the title-bar chips. */
 void hmi_shell_set_machine(bool auto_mode, bool running);

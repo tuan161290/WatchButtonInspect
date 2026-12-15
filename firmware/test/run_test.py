@@ -4,6 +4,7 @@
     mb_test   the Modbus link to the IO board: the master of components/panel against the slave
               of stm32/io_board
     result_test  the result file's lines and the scanner input (components/result)
+    reslog_test  the watch history in the machine's flash (components/result/result_log.c)
     chart_test the lines of the chart link to the web page on a PC (components/chartlink)
     axis_test the CiA402 axis layer (components/ecat/ecat_axis.c) against its simulated drive
     log_test  seq_test again with the run log (components/inspect/inspect_log.c) following it;
@@ -39,6 +40,9 @@ TESTS = [
      [PANEL, os.path.join(IO_BOARD, "Inc")]),
     ("result_test", [os.path.join(HERE, "result_test.c"), os.path.join(RESULT, "result_csv.c"),
                      os.path.join(INSPECT, "inspect_recipe.c")],
+     [os.path.join(RESULT, "include"), os.path.join(INSPECT, "include")]),
+    ("reslog_test", [os.path.join(HERE, "reslog_test.c"), os.path.join(RESULT, "result_log.c"),
+                     os.path.join(RESULT, "result_csv.c"), os.path.join(INSPECT, "inspect_recipe.c")],
      [os.path.join(RESULT, "include"), os.path.join(INSPECT, "include")]),
     ("chart_test", [os.path.join(HERE, "chart_test.c"), os.path.join(CHARTLINK, "chartlink_fmt.c"),
                     os.path.join(INSPECT, "inspect_recipe.c")],

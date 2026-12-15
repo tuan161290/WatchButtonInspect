@@ -462,6 +462,24 @@ void result_status(result_status_t *out)
     *out = (result_status_t){.disk = no_disk ? RESULT_DISK_NONE : RESULT_DISK_OK, .total_mb = 29800, .free_mb = 29120,
                              .file = "20261204_Watch_7_44mm.csv", .written = 128, .waiting = no_disk ? 3 : 0,
                              .qr = "R9XT70A1B2C3", .total = 128, .ok = 121, .ng = 7};
+    /* the history in flash: SIM_COPY=1 a copy running, 2 done */
+    out->hist_ok = true;
+    out->hist_count = 8432;
+    out->hist_new = 1250;
+    out->hist_used_pct = 13;
+    out->hist_first = (struct tm){.tm_year = 126, .tm_mon = 10, .tm_mday = 18};
+    out->hist_last = (struct tm){.tm_year = 126, .tm_mon = 11, .tm_mday = 15};
+    const char *copy = getenv("SIM_COPY");
+    if (copy) {
+        out->copy = copy[0] == '1' ? RESULT_COPY_RUNNING : RESULT_COPY_DONE;
+        out->copy_done = copy[0] == '1' ? 600 : 1250;
+        out->copy_total = 1250;
+    }
+}
+
+void result_copy(bool all)
+{
+    (void)all;
 }
 
 void result_cfg_get(result_cfg_t *out)

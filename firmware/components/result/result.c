@@ -1,8 +1,8 @@
 /*
  * Results of the tested watches (result.h).
  *
- * Tasks, all on core 0: "result" owns the disk (mount, write, eject), the stored counter and the
- * alarms; "res_usb" runs the USB Host Library and the driver's own "USB MSC" task its transfers;
+ * Tasks, all on core 0: "result" owns the disk (mount, write, eject), the history in flash
+ * (result_log.h: append, erase, copy to the disk), the stored counter and the alarms; "res_usb" runs the USB Host Library and the driver's own "USB MSC" task its transfers;
  * "res_qr" reads the scanner. The hooks run in the inspection task and only copy.
  */
 
@@ -19,6 +19,8 @@
 #include "esp_console.h"
 #include "esp_intr_alloc.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "esp_partition.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
@@ -31,6 +33,7 @@
 #include "machine_lock.h"
 #include "machine_store.h"
 #include "result.h"
+#include "result_log.h"
 #include "sdkconfig.h"
 #include "usb/msc_host.h"
 #include "usb/msc_host_vfs.h"
@@ -49,6 +52,16 @@ static const char *TAG = "result";
 #define CNT_SLOW_US    300000000 /* log nearly full: store the counter every 5 min only */
 #define FREE_EVERY     20        /* lines between two looks at the free space */
 #define QR_GAP_MS      500       /* bytes without LF are dropped after this pause */
+#define KEY_CPOS       "res_cpos" /* where "Copy new" goes on */
+#define CPOS_VERSION   1
+#define LOG_SUBTYPE    0x41      /* partitions.csv: reslog */
+#define LOG_FREE       128       /* sectors kept erased ahead (512 KB, about 4000 watches) */
+#define LOG_ERASE_PASS 16        /* sector erases in one pass of the task (about 50 ms each) */
+#define LOG_PACE_MS    2         /* pause after each page program while the bus has process data */
+#define LOG_PAGE       256
+#define HIST_DIR       MNT "/HISTORY"
+#define COPY_FILES     128       /* files a "Copy all" writes anew; more are appended to */
+#define COPY_STEP      50        /* watches between two progress reports */
 
 typedef struct {
     uint16_t version;
@@ -62,7 +75,7 @@ typedef struct {
 } cnt_blob_t;
 
 typedef struct {
-    enum { EV_CONNECT, EV_GONE, EV_EJECT, EV_WAKE } id;
+    enum { EV_CONNECT, EV_GONE, EV_EJECT, EV_WAKE, EV_COPY_NEW, EV_COPY_ALL } id;
     uint8_t addr;
     msc_host_device_handle_t dev;
 } event_t;
@@ -81,6 +94,11 @@ static uint32_t s_qr_seq;  /* +1 with every code */
 static uint32_t s_run_seq; /* the code the running cycle started with */
 static char s_run_qr[RESULT_QR_LEN];
 static bool s_cnt_dirty;
+static EXT_RAM_BSS_ATTR result_rec_t s_logq[RESULT_WAIT_MAX]; /* waiting for the history in flash */
+static uint32_t s_lhead;
+static bool (*s_erase_begin)(void);
+static void (*s_erase_end)(void);
+static bool (*s_pdo)(void);
 
 /* Task "result" only */
 static msc_host_device_handle_t s_dev;
@@ -92,6 +110,22 @@ static char s_hdr[128];      /* last header in it */
 static bool s_cut;           /* its last line has no end (power cut while writing) */
 static int64_t s_retry_at;
 static int64_t s_cnt_saved;
+/* History in flash: task "result" only, after result_start() */
+static const esp_partition_t *s_part;
+static const uint8_t *s_map;
+static esp_partition_mmap_handle_t s_map_h;
+static EXT_RAM_BSS_ATTR result_log_t s_log;
+static uint32_t *s_lseq;
+static uint16_t *s_lcnt;
+static result_log_pos_t s_cpos; /* the first watch not copied yet */
+static bool s_lsum;             /* the summary in s_st is to be made again */
+static EXT_RAM_BSS_ATTR uint8_t s_pay[RESULT_LOG_PAYLOAD_MAX];
+static EXT_RAM_BSS_ATTR result_rec_t s_lrec;
+static FILE *s_cf;              /* copy: the file being written */
+static char s_cpath[80], s_chdr[128];
+static bool s_ccut;
+static EXT_RAM_BSS_ATTR char s_cnew[COPY_FILES][80]; /* copy all: files written anew so far */
+static int s_n_cnew;
 
 /* The inspection task (a run finished) and the LVGL task take it: whoever holds it runs at a fixed
  * priority (machine_lock.h, 2026-12-14). */
@@ -143,6 +177,15 @@ static void finished(void *ctx, const inspect_recipe_t *recipe, const inspect_st
     result_rec_points(r, recipe, st);
     r->counter = s_st.total;
     r->seq = ++s_hist_seq;
+    if (s_st.hist_ok) {
+        if (s_st.hist_waiting == RESULT_WAIT_MAX) {
+            s_lhead = (s_lhead + 1) % RESULT_WAIT_MAX;
+            s_st.hist_waiting--;
+            s_st.hist_lost++;
+        }
+        s_logq[(s_lhead + s_st.hist_waiting) % RESULT_WAIT_MAX] = *r;
+        s_st.hist_waiting++;
+    }
     if (s_cfg.save_usb) {
         if (s_st.waiting == RESULT_WAIT_MAX) {
             s_head = (s_head + 1) % RESULT_WAIT_MAX;
@@ -421,6 +464,379 @@ static void write_waiting(void)
     }
 }
 
+/* ---- History in flash (task "result") ---- */
+
+static bool log_read(void *ctx, uint32_t off, void *buf, uint32_t len)
+{
+    (void)ctx;
+    if (s_map) {
+        memcpy(buf, s_map + off, len);
+        return true;
+    }
+    return esp_partition_read(s_part, off, buf, len) == ESP_OK;
+}
+
+/* One flash page per program; while the bus has process data a pause after each, so that the 1 ms
+ * cycle runs between the stalls (as machine_store.c) */
+static bool log_write(void *ctx, uint32_t off, const void *buf, uint32_t len)
+{
+    (void)ctx;
+    const uint8_t *p = buf;
+    while (len > 0) {
+        uint32_t n = LOG_PAGE - off % LOG_PAGE;
+        n = n > len ? len : n;
+        if (esp_partition_write(s_part, off, p, n) != ESP_OK) {
+            return false;
+        }
+        off += n;
+        p += n;
+        len -= n;
+        if (s_pdo == NULL || s_pdo()) {
+            vTaskDelay(pdMS_TO_TICKS(LOG_PACE_MS));
+        }
+    }
+    return true;
+}
+
+static bool log_erase(void *ctx, uint32_t off)
+{
+    (void)ctx;
+    return esp_partition_erase_range(s_part, off, RESULT_LOG_SECTOR) == ESP_OK;
+}
+
+static void cpos_save(void)
+{
+    const uint32_t b[3] = {CPOS_VERSION, s_cpos.seq, s_cpos.off};
+    (void)machine_store_save(KEY_CPOS, b, sizeof(b));
+}
+
+/* The newest record: the last one of the sector being written */
+static bool log_last(result_rec_t *out)
+{
+    if (s_log.cur == s_log.n_sec) {
+        return false;
+    }
+    result_log_pos_t pos = {.seq = s_log.seq[s_log.cur], .off = RESULT_LOG_HDR};
+    bool any = false;
+    uint32_t n;
+    while ((n = result_log_next(&s_log, &pos, NULL, s_pay, sizeof(s_pay))) != 0) {
+        any = result_log_decode(s_pay, n, out) || any;
+    }
+    return any;
+}
+
+/* Count, not copied yet, room, oldest and newest into s_st */
+static void log_summary(void)
+{
+    s_lsum = false;
+    uint32_t used = 0;
+    for (uint32_t i = 0; i < s_log.n_sec; i++) {
+        used += s_lseq[i] != 0;
+    }
+    const uint32_t fresh = result_log_count_from(&s_log, s_cpos);
+    struct tm first = {0}, last = {0};
+    result_log_pos_t pos;
+    uint32_t n;
+    if (result_log_first(&s_log, &pos) && (n = result_log_next(&s_log, &pos, NULL, s_pay, sizeof(s_pay))) != 0 &&
+        result_log_decode(s_pay, n, &s_lrec)) {
+        first = s_lrec.local;
+    }
+    if (log_last(&s_lrec)) {
+        last = s_lrec.local;
+    }
+    lock();
+    s_st.hist_count = s_log.records;
+    s_st.hist_new = fresh;
+    s_st.hist_used_pct = (uint8_t)(used * 100u / s_log.n_sec);
+    s_st.hist_first = first;
+    s_st.hist_last = last;
+    unlock();
+}
+
+/* The newest RESULT_HIST_MAX watches of the history: the Results page after a start-up */
+static void log_load_recent(void)
+{
+    if (s_log.cur == s_log.n_sec) {
+        return;
+    }
+    uint32_t seq = s_log.seq[s_log.cur], have = s_log.count[s_log.cur];
+    while (have < RESULT_HIST_MAX) { /* sector by sector back */
+        uint32_t best = s_log.n_sec;
+        for (uint32_t i = 0; i < s_log.n_sec; i++) {
+            const uint32_t q = s_lseq[i];
+            if (q != 0 && q != RESULT_LOG_DIRTY && q < seq && (best == s_log.n_sec || q > s_lseq[best])) {
+                best = i;
+            }
+        }
+        if (best == s_log.n_sec) {
+            break;
+        }
+        seq = s_lseq[best];
+        have += s_lcnt[best];
+    }
+    result_log_pos_t pos = {.seq = seq, .off = RESULT_LOG_HDR};
+    uint32_t n;
+    while ((n = result_log_next(&s_log, &pos, NULL, s_pay, sizeof(s_pay))) != 0) {
+        if (result_log_decode(s_pay, n, &s_lrec)) {
+            lock();
+            s_lrec.seq = ++s_hist_seq;
+            s_hist[(s_lrec.seq - 1) % RESULT_HIST_MAX] = s_lrec;
+            unlock();
+        }
+    }
+}
+
+static void log_open(void)
+{
+    s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)LOG_SUBTYPE, "reslog");
+    if (s_part == NULL) {
+        ESP_LOGW(TAG, "no partition \"reslog\": no history in flash (flash the partition table)");
+        return;
+    }
+    const uint32_t n_sec = (uint32_t)(s_part->size / RESULT_LOG_SECTOR);
+    s_lseq = heap_caps_calloc(n_sec, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    s_lcnt = heap_caps_calloc(n_sec, sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    if (s_lseq == NULL || s_lcnt == NULL) {
+        ESP_LOGE(TAG, "history: no memory");
+        return;
+    }
+    const void *map = NULL;
+    if (esp_partition_mmap(s_part, 0, s_part->size, ESP_PARTITION_MMAP_DATA, &map, &s_map_h) == ESP_OK) {
+        s_map = map;
+    } else {
+        ESP_LOGW(TAG, "history: not mapped, read through the flash driver");
+    }
+    const int64_t t0 = esp_timer_get_time();
+    static const result_log_io_t io = {.read = log_read, .write = log_write, .erase = log_erase};
+    result_log_init(&s_log, &io, n_sec, s_lseq, s_lcnt);
+    uint32_t b[3];
+    if (machine_store_load(KEY_CPOS, b, sizeof(b)) == ESP_OK && b[0] == CPOS_VERSION) {
+        s_cpos = (result_log_pos_t){.seq = b[1], .off = b[2]};
+    } else {
+        s_cpos = (result_log_pos_t){.seq = 0, .off = RESULT_LOG_HDR}; /* nothing copied yet */
+    }
+    log_load_recent();
+    lock();
+    s_st.hist_ok = true;
+    unlock();
+    log_summary();
+    ESP_LOGI(TAG, "history: %" PRIu32 " watches, %" PRIu32 " not copied, %u %% used, %" PRIu32
+             " sectors erased ahead (%" PRId64 " ms)", s_log.records, s_st.hist_new, s_st.hist_used_pct,
+             result_log_free_ahead(&s_log), (esp_timer_get_time() - t0) / 1000);
+}
+
+/* What waits in memory into the flash */
+static void log_write_waiting(void)
+{
+    for (;;) {
+        lock();
+        const bool any = s_st.hist_ok && s_st.hist_waiting > 0;
+        const uint32_t lost = s_st.hist_lost;
+        if (any) {
+            s_lrec = s_logq[s_lhead];
+        }
+        unlock();
+        if (!any) {
+            return;
+        }
+        const uint32_t n = result_log_encode(&s_lrec, s_pay, sizeof(s_pay));
+        const result_log_err_t e = n ? result_log_append(&s_log, s_pay, n) : RESULT_LOG_BIG;
+        lock();
+        s_st.hist_full = e == RESULT_LOG_FULL;
+        if ((e == RESULT_LOG_OK || e == RESULT_LOG_BIG) && lost == s_st.hist_lost) {
+            s_lhead = (s_lhead + 1) % RESULT_WAIT_MAX;
+            s_st.hist_waiting--;
+        }
+        if (e == RESULT_LOG_OK) {
+            s_st.hist_count = s_log.records;
+            s_st.hist_new++;
+            s_st.hist_last = s_lrec.local;
+            if (s_st.hist_first.tm_year == 0 && s_log.records == 1) {
+                s_st.hist_first = s_lrec.local;
+            }
+        }
+        unlock();
+        if (e == RESULT_LOG_BIG) {
+            ESP_LOGE(TAG, "history: a watch did not fit a record; dropped");
+        } else if (e != RESULT_LOG_OK) {
+            if (e == RESULT_LOG_IO) {
+                ESP_LOGE(TAG, "history: flash write failed; the next sector is tried");
+            }
+            return;
+        }
+    }
+}
+
+/* Erase old sectors while the bus has no process data (start-up): never in SAFE-OP or OP */
+static void log_erase_ahead(void)
+{
+    if (s_erase_begin == NULL || s_erase_end == NULL) {
+        return;
+    }
+    for (int i = 0; i < LOG_ERASE_PASS; i++) {
+        if (result_log_free_ahead(&s_log) >= LOG_FREE || !s_erase_begin()) {
+            return;
+        }
+        const bool did = result_log_erase_next(&s_log, LOG_FREE);
+        s_erase_end();
+        if (!did) {
+            return;
+        }
+        s_lsum = true;
+    }
+}
+
+static void copy_status(uint8_t state, uint32_t done, uint32_t total, const char *why)
+{
+    lock();
+    s_st.copy = state;
+    s_st.copy_done = done;
+    s_st.copy_total = total;
+    snprintf(s_st.copy_why, sizeof(s_st.copy_why), "%s", why ? why : "");
+    unlock();
+}
+
+static bool copy_close(void)
+{
+    if (s_cf == NULL) {
+        return true;
+    }
+    bool ok = fflush(s_cf) == 0;
+    ok = fsync(fileno(s_cf)) == 0 && ok;
+    ok = fclose(s_cf) == 0 && ok;
+    s_cf = NULL;
+    return ok;
+}
+
+/* Open `path` to go on writing: anew the first time a "Copy all" comes to it, else appended */
+static bool copy_open(const char *path, bool all)
+{
+    bool fresh = false;
+    if (all) {
+        const char *name = path + strlen(HIST_DIR) + 1;
+        int i = 0;
+        while (i < s_n_cnew && strcmp(s_cnew[i], name) != 0) {
+            i++;
+        }
+        if (i == s_n_cnew && s_n_cnew < COPY_FILES) {
+            snprintf(s_cnew[s_n_cnew++], sizeof(s_cnew[0]), "%s", name);
+            fresh = true;
+        }
+    }
+    s_chdr[0] = '\0';
+    s_ccut = false;
+    if (!fresh) {
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            if (fgets(s_chdr, sizeof(s_chdr), f) == NULL) {
+                s_chdr[0] = '\0';
+            }
+            if (fseek(f, -1, SEEK_END) == 0) {
+                s_ccut = fgetc(f) != '\n';
+            }
+            fclose(f);
+        }
+    }
+    s_cf = fopen(path, fresh ? "wb" : "ab");
+    snprintf(s_cpath, sizeof(s_cpath), "%s", s_cf ? path : "");
+    return s_cf != NULL;
+}
+
+/* The history into the folder HISTORY of the flash disk, one file per day and model as on the disk */
+static void copy_run(bool all)
+{
+    lock();
+    s_st.copy_all = all;
+    unlock();
+    if (!s_st.hist_ok) {
+        copy_status(RESULT_COPY_FAILED, 0, 0, "No history on this machine");
+        return;
+    }
+    if (s_vfs == NULL) {
+        copy_status(RESULT_COPY_FAILED, 0, 0, "No flash disk");
+        return;
+    }
+    log_write_waiting();
+    const result_log_pos_t from = all ? (result_log_pos_t){.seq = 0, .off = RESULT_LOG_HDR} : s_cpos;
+    const result_log_pos_t stop = result_log_end(&s_log);
+    const uint32_t total = result_log_count_from(&s_log, from);
+    copy_status(RESULT_COPY_RUNNING, 0, total, NULL);
+    if (mkdir(HIST_DIR, 0777) != 0 && errno != EEXIST) {
+        ESP_LOGE(TAG, "copy: mkdir %s: %s", HIST_DIR, strerror(errno));
+        copy_status(RESULT_COPY_FAILED, 0, total, "Cannot make the folder HISTORY (write protected?)");
+        return;
+    }
+    ESP_LOGI(TAG, "copy %s: %" PRIu32 " watches to %s", all ? "all" : "new", total, HIST_DIR);
+    s_n_cnew = 0;
+    s_cpath[0] = '\0';
+    result_log_pos_t pos = from;
+    uint32_t done = 0, n;
+    const char *why = NULL;
+    for (;;) {
+        const result_log_pos_t here = pos;
+        n = result_log_next(&s_log, &pos, &stop, s_pay, sizeof(s_pay));
+        if (n == 0) {
+            break;
+        }
+        if (!result_log_decode(s_pay, n, &s_lrec)) {
+            continue;
+        }
+        char path[80] = HIST_DIR "/", hdr[128];
+        const size_t at = strlen(path);
+        if (result_csv_name(&s_lrec, path + at, sizeof(path) - at) == 0 ||
+            result_csv_header(&s_lrec, hdr, sizeof(hdr)) == 0) {
+            continue;
+        }
+        if (strcmp(path, s_cpath) != 0) {
+            const bool had = s_cpath[0] != '\0';
+            if (!copy_close()) {
+                why = "Writing to the flash disk failed (full, or pulled out?)";
+                break;
+            }
+            if (had && !all) {
+                s_cpos = here; /* what is closed is on the disk */
+                cpos_save();
+            }
+            if (!copy_open(path, all)) {
+                ESP_LOGE(TAG, "copy: open %s: %s", path, strerror(errno));
+                why = "Cannot write a file on the flash disk";
+                break;
+            }
+        }
+        size_t k = 0;
+        if (s_ccut) {
+            k += (size_t)snprintf(s_line, sizeof(s_line), "\r\n");
+        }
+        if (strcmp(hdr, s_chdr) != 0) {
+            k += (size_t)snprintf(s_line + k, sizeof(s_line) - k, "%s", hdr);
+        }
+        const size_t len = result_csv_line(&s_lrec, s_line + k, sizeof(s_line) - k);
+        if (len == 0 || fwrite(s_line, 1, k + len, s_cf) != k + len) {
+            why = "Writing to the flash disk failed (full, or pulled out?)";
+            break;
+        }
+        s_ccut = false;
+        snprintf(s_chdr, sizeof(s_chdr), "%s", hdr);
+        if (++done % COPY_STEP == 0) {
+            copy_status(RESULT_COPY_RUNNING, done, total, NULL);
+            log_write_waiting(); /* watches tested meanwhile */
+        }
+    }
+    if (!copy_close() && why == NULL) {
+        why = "Writing to the flash disk failed (full, or pulled out?)";
+    }
+    if (why == NULL) {
+        s_cpos = stop;
+        cpos_save();
+    }
+    s_cpath[0] = '\0';
+    s_path[0] = '\0'; /* the disk changed under the live file's look */
+    disk_free_space();
+    log_summary();
+    copy_status(why ? RESULT_COPY_FAILED : RESULT_COPY_DONE, done, total, why);
+    ESP_LOGI(TAG, "copy: %" PRIu32 " of %" PRIu32 " watches%s%s", done, total, why ? ": " : "", why ? why : "");
+}
+
 /* ---- Counter and alarms (task "result") ---- */
 
 /* Every save appends 64 bytes to the machine store, whose flash is only erased while EtherCAT is
@@ -479,11 +895,27 @@ static void alarms(void)
         .remedy = "Set the clock in Settings > Results and USB.",
     };
     machine_alarm_update(&clock, cfg.save_usb && !machine_clock_valid());
+    char hcause[MACHINE_ALARM_CAUSE_LEN];
+    snprintf(hcause, sizeof(hcause), "No erased room left in the machine's history. %" PRIu32
+             " result(s) wait in memory and are lost at power off.", st.hist_waiting);
+    const machine_alarm_spec_t full = {
+        .code = "W304", .sev = MACHINE_ALARM_WARNING, .title = "History is full", .source = "History",
+        .cause = hcause, .remedy = "Copy the history to a flash disk (Settings > Results and USB), then switch the "
+                                   "machine off and on: the oldest watches are erased at start-up.",
+    };
+    machine_alarm_update(&full, st.hist_ok && st.hist_full);
+    const machine_alarm_spec_t hlost = {
+        .code = "W305", .sev = MACHINE_ALARM_WARNING, .title = "Results missing in the history", .source = "History",
+        .cause = "More results waited for room in the history than fit in memory; the oldest were dropped.",
+        .remedy = "Switch the machine off and on to free room. The dropped results cannot be recovered.",
+    };
+    machine_alarm_update(&hlost, st.hist_lost > 0);
 }
 
 static void result_task(void *arg)
 {
     (void)arg;
+    log_open();
     for (;;) {
         event_t e = {.id = EV_WAKE};
         (void)xQueueReceive(s_q, &e, pdMS_TO_TICKS(TICK_MS));
@@ -496,6 +928,15 @@ static void result_task(void *arg)
             write_waiting();
             disk_release(RESULT_DISK_EJECTED);
             ESP_LOGI(TAG, "USB disk ejected");
+        } else if (e.id == EV_COPY_NEW || e.id == EV_COPY_ALL) {
+            copy_run(e.id == EV_COPY_ALL);
+        }
+        if (s_st.hist_ok) {
+            log_erase_ahead();
+            log_write_waiting();
+            if (s_lsum) {
+                log_summary();
+            }
         }
         write_waiting();
         counter_store();
@@ -549,6 +990,21 @@ void result_eject(void)
     if (s_q) {
         (void)xQueueSend(s_q, &e, 0);
     }
+}
+
+void result_copy(bool all)
+{
+    const event_t e = {.id = all ? EV_COPY_ALL : EV_COPY_NEW};
+    if (s_q && xQueueSend(s_q, &e, 0) == pdTRUE) {
+        copy_status(RESULT_COPY_RUNNING, 0, 0, NULL); /* shown at once; the task counts */
+    }
+}
+
+void result_flash_guard(bool (*erase_begin)(void), void (*erase_end)(void), bool (*pdo)(void))
+{
+    s_erase_begin = erase_begin;
+    s_erase_end = erase_end;
+    s_pdo = pdo;
 }
 
 void result_counter_reset(void)
@@ -609,6 +1065,9 @@ static int cmd_res(int argc, char **argv)
         vTaskDelay(pdMS_TO_TICKS(1000));
     } else if (strcmp(op, "reset") == 0) {
         result_counter_reset();
+    } else if (strcmp(op, "copy") == 0 && argc == 3 && (strcmp(argv[2], "new") == 0 || strcmp(argv[2], "all") == 0)) {
+        result_copy(argv[2][0] == 'a');
+        vTaskDelay(pdMS_TO_TICKS(500));
     } else if (strcmp(op, "clock") == 0 && argc == 4 && sscanf(argv[2], "%d-%d-%d", &y, &mo, &d) == 3 &&
                sscanf(argv[3], "%d:%d:%d", &h, &mi, &s) >= 2) {
         const struct tm tm = {.tm_year = y - 1900, .tm_mon = mo - 1, .tm_mday = d, .tm_hour = h, .tm_min = mi, .tm_sec = s};
@@ -647,6 +1106,7 @@ static int cmd_res(int argc, char **argv)
                "res qr [text]                code for the next cycle, as if scanned (none: clear it)\n"
                "res test                     write a made-up line (TEST) to the disk\n"
                "res eject | reset            release the disk | counter to 0\n"
+               "res copy new|all             the history in flash to the disk, folder HISTORY\n"
                "res clock YYYY-MM-DD HH:MM[:SS]\n");
         return 1;
     }
@@ -666,6 +1126,18 @@ static int cmd_res(int argc, char **argv)
         strftime(t, sizeof(t), "%Y-%m-%d %H:%M:%S", &tm);
     }
     printf("Counter %" PRIu32 " (OK %" PRIu32 ", NG %" PRIu32 ") | clock %s\n", st.total, st.ok, st.ng, t);
+    if (!st.hist_ok) {
+        printf("History: none (no partition \"reslog\")\n");
+    } else {
+        printf("History: %" PRIu32 " watches, %" PRIu32 " not copied, %u %% used, %" PRIu32 " waiting, %" PRIu32
+               " lost%s | %04d-%02d-%02d .. %04d-%02d-%02d\n", st.hist_count, st.hist_new, st.hist_used_pct,
+               st.hist_waiting, st.hist_lost, st.hist_full ? ", FULL" : "", st.hist_first.tm_year + 1900,
+               st.hist_first.tm_mon + 1, st.hist_first.tm_mday, st.hist_last.tm_year + 1900, st.hist_last.tm_mon + 1,
+               st.hist_last.tm_mday);
+    }
+    static const char *const copy[] = {"idle", "running", "done", "FAILED"};
+    printf("Copy (%s): %s, %" PRIu32 " of %" PRIu32 "%s%s\n", st.copy_all ? "all" : "new", copy[st.copy & 3],
+           st.copy_done, st.copy_total, st.copy_why[0] ? ": " : "", st.copy_why);
     return 0;
 }
 #endif
@@ -690,7 +1162,7 @@ esp_err_t result_start(void)
     ESP_RETURN_ON_FALSE(s_q && s_lock, ESP_ERR_NO_MEM, TAG, "queue");
     static const inspect_hooks_t hooks = {.may_start = may_start, .finished = finished};
     inspect_hooks_register(&hooks);
-    ESP_RETURN_ON_FALSE(xTaskCreatePinnedToCore(result_task, "result", 6144, NULL, 3, NULL, 0) == pdPASS, ESP_ERR_NO_MEM,
+    ESP_RETURN_ON_FALSE(xTaskCreatePinnedToCore(result_task, "result", 8192, NULL, 3, NULL, 0) == pdPASS, ESP_ERR_NO_MEM,
                         TAG, "task");
     ESP_RETURN_ON_FALSE(xTaskCreatePinnedToCore(usb_task, "res_usb", 4096, NULL, 4, NULL, 0) == pdPASS, ESP_ERR_NO_MEM,
                         TAG, "task");

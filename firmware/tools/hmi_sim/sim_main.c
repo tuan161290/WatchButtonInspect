@@ -9,7 +9,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <stdlib.h>
 #include "hmi_internal.h"
+#include "machine_store.h"
 
 #define W BOARD_LCD_H_RES
 #define H BOARD_LCD_V_RES
@@ -115,6 +117,8 @@ static bool scene(const char *name)
                                             {"main_bypass", "main", "Bypass sensor", NULL},
                                             {"main_test", "main", "Test", NULL},
                                             {"settings_rename", "settings", "Rename", NULL},
+                                            {"settings_password", "settings", "Password", NULL},
+                                            {"main_reset_count", "main", "Reset\ncount", NULL},
                                             {"main_start", "main", "Start", NULL}, /* with SIM_NOWATCH: refused */
                                             {"main_test_set", "main", "Set Start\n-0.246 mm", NULL},
                                             {"results_ng", "results", "NG 7", NULL},
@@ -162,6 +166,15 @@ static bool scene(const char *name)
         hmi_open_page("main");
         pump(300);
         hmi_shell_set_rail(false);
+        pump(2000);
+        report_overflow(lv_screen_active(), name);
+        return true;
+    }
+    if (strcmp(name, "main_rail") == 0) {
+        /* The menu opened with its password (it starts locked, hidden) */
+        hmi_open_page("main");
+        pump(300);
+        hmi_shell_set_rail(true);
         pump(2000);
         report_overflow(lv_screen_active(), name);
         return true;
@@ -238,7 +251,18 @@ int main(int argc, char **argv)
     const hmi_config_t cfg = {.brightness = 80};
     hmi_display_init(d, &cfg);
     hmi_theme_init();
+    if (getenv("SIM_NAME_V1")) { /* a name kept by the firmware before 2026-12-15 (32 characters at most) */
+        struct {
+            uint8_t version;
+            char name[33];
+        } b1 = {.version = 1};
+        snprintf(b1.name, sizeof(b1.name), "%s", getenv("SIM_NAME_V1"));
+        machine_store_save("hmi_name", &b1, sizeof(b1));
+    }
     hmi_shell_create();
+    if (getenv("SIM_NAME")) { /* set as Rename does */
+        hmi_machine_name_set(getenv("SIM_NAME"));
+    }
     pump(500);
 
     const int n = argc > 2 ? argc - 2 : (int)(sizeof(all) / sizeof(all[0]));

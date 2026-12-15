@@ -112,6 +112,9 @@ void hmi_screen_wake(void);
  */
 bool hmi_open_page(const char *name);
 
+/** Back to the menu password of the firmware (1324), for a forgotten one (console 'menupw reset'). */
+esp_err_t hmi_menu_password_reset(void);
+
 /** CPU load and LVGL frame rate over the last second (hmi_cpu.c). */
 typedef struct {
     uint8_t load[2]; /*!< Busy share of core 0 and core 1, % (time outside the idle task) */

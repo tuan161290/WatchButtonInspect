@@ -4,7 +4,9 @@
  *   the company logo, its mark over its name, in the top-left corner over the rail (the user's boss,
  *   2026-12-14); while the rail is hidden a smaller one at the left of the title bar;
  *   title bar 800x44 on Mica, kept to what is needed (user, 2026-12-13): the menu button, which hides
- *   and shows the rail (the user's boss, 2026-12-14; a dot on it while hidden and alarms are listed),
+ *   and shows the rail (the user's boss, 2026-12-14; a dot on it while hidden and alarms are listed);
+ *   since 2026-12-15 the rail is locked (user): hidden at start, the menu button asks a password to
+ *   show it, and it hides again on Home, on the menu button, or after LOCK_IDLE_MS without a touch;
  *   the machine name (user, 2026-12-14: set in Settings, kept in the machine store; the X, Y and A
  *   positions of 2026-12-07 were taken off then) and the date and time (user, 2026-12-08: always
  *   shown, "Set clock" in amber until it is set; a tap sets it). The machine state pill (Home shows the state), the Timers button (now in
@@ -34,6 +36,10 @@
 #define LAYER_RADIUS  HMI_S(8)
 #define LOGO_TOP      HMI_S(5)  /* the corner logo, from the top of the screen */
 #define MENU_BTN      HMI_S(36) /* the menu button, square */
+#define LOCK_IDLE_MS  (5 * 60 * 1000) /* the open menu locks again after this long without a touch */
+#define PW_KEY        "hmi_pw"
+#define PW_VERSION    1
+#define PW_DEFAULT    "1324" /* user, 2026-12-15 */
 
 typedef struct {
     lv_obj_t *obj;
@@ -58,7 +64,7 @@ static nav_item_t s_nav[HMI_PAGE_COUNT];
 static lv_obj_t *s_badge, *s_badge_label; /* alarm count on the Alarms item */
 static lv_obj_t *s_page_area;
 static lv_obj_t *s_rail, *s_corner_logo, *s_brand, *s_bar_logo, *s_menu_dot;
-static bool s_rail_shown = true;
+static bool s_rail_shown; /* the rail is locked (hidden) until the password is given */
 static hmi_page_t s_page = HMI_PAGE_COUNT + 1; /* none yet */
 static lv_obj_t *s_date, *s_clock;
 static int s_clock_set = -1; /* what s_clock shows: 1 the time, 0 "Set clock", -1 nothing yet */
@@ -66,13 +72,24 @@ static bool s_auto, s_running;
 
 /* The machine name in the title bar; set in Settings, kept in the machine store */
 #define NAME_KEY     "hmi_name"
-#define NAME_VERSION 1
+#define NAME_VERSION 2 /* 2026-12-15: up to 64 characters; version 1 held 32 */
 typedef struct {
     uint8_t version;
     char name[HMI_MACHINE_NAME_MAX + 1];
 } name_blob_t;
+typedef struct {
+    uint8_t version;
+    char name[33];
+} name_blob_v1_t;
 static char s_name_text[HMI_MACHINE_NAME_MAX + 1];
 static lv_obj_t *s_name;
+
+/* The password of the menu, kept in the machine store; PW_DEFAULT until it is changed */
+typedef struct {
+    uint8_t version;
+    char pw[HMI_MENU_PW_MAX + 1];
+} pw_blob_t;
+static char s_pw[HMI_MENU_PW_MAX + 1];
 
 /* ---- Title bar ---- */
 
@@ -136,15 +153,53 @@ static void update_badge(void)
 static void shell_timer_cb(lv_timer_t *t)
 {
     (void)t;
+    if (s_rail_shown && lv_display_get_inactive_time(NULL) > LOCK_IDLE_MS) { /* nobody there: lock again */
+        hmi_shell_set_rail(false);
+        hmi_shell_show(HMI_PAGE_MAIN);
+    }
     update_clock();
     update_badge();
     hmi_inspect_tick();
 }
 
+static const char *menu_password(void)
+{
+    if (s_pw[0] == '\0') {
+        pw_blob_t b;
+        if (machine_store_load(PW_KEY, &b, sizeof(b)) == ESP_OK && b.version == PW_VERSION) {
+            b.pw[HMI_MENU_PW_MAX] = '\0';
+            strlcpy(s_pw, b.pw, sizeof(s_pw));
+        }
+        if (s_pw[0] == '\0') {
+            strlcpy(s_pw, PW_DEFAULT, sizeof(s_pw));
+        }
+    }
+    return s_pw;
+}
+
+static void unlock_cb(const char *text, void *user)
+{
+    (void)user;
+    if (text == NULL) {
+        return; /* Cancel */
+    }
+    if (strcmp(text, menu_password()) != 0) {
+        hmi_confirm("Wrong password", "The menu stays locked.", "OK", false, NULL, NULL);
+        return;
+    }
+    hmi_shell_set_rail(true);
+}
+
+/* Shown: hide (lock) the rail. Hidden: show it after the password */
 static void menu_cb(lv_event_t *e)
 {
     (void)e;
-    hmi_shell_set_rail(!s_rail_shown);
+    if (s_rail_shown) {
+        hmi_shell_set_rail(false);
+        return;
+    }
+    hmi_text_input("Menu locked", "Enter the password to open the menu", "", true, 1, HMI_MENU_PW_MAX, unlock_cb,
+                   NULL);
 }
 
 /* The menu button: three bars (Fluent's "navigation" icon is not in the icon font), a dot for alarms */
@@ -175,6 +230,38 @@ static void menu_button_create(lv_obj_t *bar)
     lv_obj_set_hidden(s_menu_dot, true);
 }
 
+/* The machine name in the title bar: one line at the full size if it fits, else two lines, a size smaller
+ * when two at the full size do not fit in the bar; what still does not fit ends in dots (2026-12-15: names
+ * up to 64 characters) */
+static void name_fit(void)
+{
+    if (s_name == NULL) {
+        return;
+    }
+    static const struct {
+        int px, lines;
+    } k[] = {{NAME_PX, 1}, {NAME_PX, 2}, {HMI_S(14), 2}, {HMI_S(12), 2}};
+    const int n = (int)(sizeof(k) / sizeof(k[0]));
+    lv_label_set_long_mode(s_name, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_height(s_name, LV_SIZE_CONTENT);
+    int32_t h = 0;
+    for (int i = 0; i < n; i++) {
+        const lv_font_t *font = hmi_font(k[i].px, HMI_SEMIBOLD);
+        const int32_t need = lv_font_get_line_height(font) * k[i].lines;
+        if (need > HMI_TITLE_H) {
+            continue; /* two lines of this size are taller than the bar */
+        }
+        lv_obj_set_style_text_font(s_name, font, 0);
+        h = need;
+        lv_obj_update_layout(s_name);
+        if (lv_obj_get_height(s_name) <= need) {
+            break;
+        }
+    }
+    lv_label_set_long_mode(s_name, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(s_name, h);
+}
+
 /* Left of the title bar: the room of the corner logo over the rail, or the small logo while the rail is
  * hidden */
 static void brand_place(void)
@@ -182,6 +269,7 @@ static void brand_place(void)
     lv_obj_set_hidden(s_corner_logo, !s_rail_shown);
     lv_obj_set_hidden(s_bar_logo, s_rail_shown);
     lv_obj_set_width(s_brand, s_rail_shown ? HMI_RAIL_W : LV_SIZE_CONTENT);
+    name_fit(); /* the room for the name changes with it */
 }
 
 static void title_bar_create(lv_obj_t *scr)
@@ -203,12 +291,11 @@ static void title_bar_create(lv_obj_t *scr)
     brand_place();
     menu_button_create(bar);
 
-    /* The name takes what the rest leaves, cut with dots */
+    /* The name takes what the rest leaves: name_fit() sizes it once the clock is in */
     s_name = hmi_label(bar, hmi_machine_name(), NAME_PX, HMI_SEMIBOLD, HMI_TEXT);
     lv_obj_set_width(s_name, 0);
     lv_obj_set_flex_grow(s_name, 1);
-    lv_label_set_long_mode(s_name, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(s_name, lv_font_get_line_height(hmi_font(NAME_PX, HMI_SEMIBOLD)));
+    lv_obj_set_style_text_line_space(s_name, 0, 0);
 
     /* The clock, the full height of the bar to be easy to tap */
     lv_obj_t *clock = hmi_box(bar, LV_FLEX_FLOW_ROW, HMI_S(10));
@@ -219,13 +306,18 @@ static void title_bar_create(lv_obj_t *scr)
     s_date = hmi_label(clock, "", DATE_PX, HMI_REGULAR, HMI_TEXT_2);
     s_clock = hmi_label(clock, "", HMI_S(18), HMI_SEMIBOLD, HMI_TEXT);
     lv_obj_add_event_cb(clock, clock_cb, LV_EVENT_CLICKED, NULL);
+    name_fit();
 }
 
 /* ---- Navigation rail ---- */
 
 static void nav_clicked_cb(lv_event_t *e)
 {
-    hmi_shell_show((hmi_page_t)(uintptr_t)lv_event_get_user_data(e));
+    const hmi_page_t page = (hmi_page_t)(uintptr_t)lv_event_get_user_data(e);
+    if (page == HMI_PAGE_MAIN) { /* back to production: the menu locks again */
+        hmi_shell_set_rail(false);
+    }
+    hmi_shell_show(page);
 }
 
 static void nav_item_create(nav_item_t *it, lv_obj_t *rail, hmi_page_t page)
@@ -286,6 +378,7 @@ static void rail_create(lv_obj_t *scr)
 {
     lv_obj_t *rail = hmi_box(scr, LV_FLEX_FLOW_COLUMN, HMI_S(2));
     s_rail = rail;
+    lv_obj_set_hidden(rail, !s_rail_shown);
     lv_obj_set_pos(rail, 0, HMI_TITLE_H);
     lv_obj_set_size(rail, HMI_RAIL_W, BOARD_LCD_V_RES - HMI_TITLE_H);
     /* the items start under the corner logo */
@@ -306,15 +399,38 @@ const char *hmi_machine_name(void)
 {
     if (s_name_text[0] == '\0') { /* first use: the stored name, else the one built in */
         name_blob_t b;
+        name_blob_v1_t b1;
         if (machine_store_load(NAME_KEY, &b, sizeof(b)) == ESP_OK && b.version == NAME_VERSION) {
             b.name[HMI_MACHINE_NAME_MAX] = '\0';
             strlcpy(s_name_text, b.name, sizeof(s_name_text));
+        } else if (machine_store_load(NAME_KEY, &b1, sizeof(b1)) == ESP_OK && b1.version == 1) {
+            b1.name[sizeof(b1.name) - 1] = '\0';
+            strlcpy(s_name_text, b1.name, sizeof(s_name_text));
         }
         if (s_name_text[0] == '\0') {
             strlcpy(s_name_text, CONFIG_HMI_MACHINE_NAME, sizeof(s_name_text));
         }
     }
     return s_name_text;
+}
+
+esp_err_t hmi_menu_password_set(const char *pw)
+{
+    if (pw == NULL || strlen(pw) < HMI_MENU_PW_MIN || strlen(pw) > HMI_MENU_PW_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    pw_blob_t b = {.version = PW_VERSION};
+    strlcpy(b.pw, pw, sizeof(b.pw));
+    const esp_err_t err = machine_store_save(PW_KEY, &b, sizeof(b));
+    if (err == ESP_OK) {
+        strlcpy(s_pw, pw, sizeof(s_pw));
+    }
+    return err;
+}
+
+esp_err_t hmi_menu_password_reset(void)
+{
+    return hmi_menu_password_set(PW_DEFAULT);
 }
 
 esp_err_t hmi_machine_name_set(const char *name)
@@ -329,6 +445,7 @@ esp_err_t hmi_machine_name_set(const char *name)
         strlcpy(s_name_text, name, sizeof(s_name_text));
         if (s_name) {
             hmi_set_text(s_name, s_name_text);
+            name_fit();
         }
     }
     return err;
@@ -504,7 +621,7 @@ void hmi_shell_create(void)
      * corner is round; the padding makes up for that. */
     s_page_area = hmi_box(scr, LV_FLEX_FLOW_COLUMN, HMI_GAP);
     page_area_place();
-    lv_obj_set_style_bg_color(s_page_area, HMI_C(HMI_LAYER), 0);
+    lv_obj_set_style_bg_color(s_page_area, HMI_C(HMI_PAGE_BG), 0);
     lv_obj_set_style_bg_opa(s_page_area, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_page_area, LAYER_RADIUS, 0);
     lv_obj_set_style_border_width(s_page_area, 1, 0);

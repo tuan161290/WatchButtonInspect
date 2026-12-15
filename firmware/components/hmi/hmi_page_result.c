@@ -2,6 +2,8 @@
  * Settings > Results and USB (components/result; user, 2026-12-04). Left: save the results to the USB flash
  * disk, QR code required, the scanner's baud rate and the code it sent last. Right: the disk (state,
  * free space, results waiting, Eject), the clock and the counter. Everything is stored at once.
+ * Under them the history in the machine's flash (user, 2026-12-15): how many watches, from when to when,
+ * how full, and Copy new / Copy all to the flash disk, folder HISTORY.
  */
 
 #include <stdio.h>
@@ -25,6 +27,7 @@ static struct {
     lv_obj_t *baud, *qr;
     lv_obj_t *tag, *disk, *wait;
     lv_obj_t *clock, *count, *count_sub;
+    lv_obj_t *hist, *hist_sub, *copy_new, *copy_all;
     lv_timer_t *poll;
 } s_p;
 
@@ -104,6 +107,11 @@ static void reset_confirm_cb(bool ok, void *user)
     }
 }
 
+static void copy_cb(lv_event_t *e)
+{
+    result_copy(lv_event_get_user_data(e) != NULL);
+}
+
 static void reset_cb(lv_event_t *e)
 {
     (void)e;
@@ -141,12 +149,76 @@ static lv_obj_t *two_lines(lv_obj_t *r, const char *name, const char *sub, lv_ob
     return s;
 }
 
-static lv_obj_t *button(lv_obj_t *r, const char *text, lv_event_cb_t cb)
+static lv_obj_t *button_ud(lv_obj_t *r, const char *text, lv_event_cb_t cb, void *user)
 {
     lv_obj_t *b = hmi_control(r, BTN_W, HMI_HDR_BTN_H + HMI_S(2));
     lv_obj_t *l = hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
     return l;
+}
+
+static lv_obj_t *button(lv_obj_t *r, const char *text, lv_event_cb_t cb)
+{
+    return button_ud(r, text, cb, NULL);
+}
+
+/* A Copy button: dimmed and not tappable without a disk or while a copy runs */
+static void copy_enable(lv_obj_t *label, bool on)
+{
+    lv_obj_t *b = lv_obj_get_parent(label);
+    if (lv_obj_is_clickable(b) == on) {
+        return;
+    }
+    lv_obj_set_clickable(b, on);
+    lv_obj_set_style_opa(b, on ? LV_OPA_COVER : LV_OPA_40, 0);
+}
+
+/* "15/12/2026", or a dash without a date */
+static void day_text(const struct tm *tm, char *t, size_t n)
+{
+    if (tm->tm_year == 0) {
+        snprintf(t, n, NONE);
+    } else {
+        snprintf(t, n, "%02d/%02d/%04d", tm->tm_mday, tm->tm_mon + 1, tm->tm_year + 1900);
+    }
+}
+
+static void history_update(void)
+{
+    char t[160], a[40], b[40];
+    if (!s_st.hist_ok) {
+        hmi_set_text(s_p.hist, "History on this machine");
+        hmi_set_text(s_p.hist_sub, "Not available: the firmware was flashed without its partition table");
+        copy_enable(s_p.copy_new, false);
+        copy_enable(s_p.copy_all, false);
+        return;
+    }
+    snprintf(t, sizeof(t), "History on this machine: %lu watches", (unsigned long)s_st.hist_count);
+    hmi_set_text(s_p.hist, t);
+    uint32_t color = HMI_TEXT_2;
+    if (s_st.copy == RESULT_COPY_RUNNING) {
+        snprintf(t, sizeof(t), "Copying to the flash disk: %lu of %lu watches...", (unsigned long)s_st.copy_done,
+                 (unsigned long)s_st.copy_total);
+        color = HMI_ACCENT;
+    } else if (s_st.copy == RESULT_COPY_FAILED) {
+        snprintf(t, sizeof(t), "Copy failed after %lu watches: %s", (unsigned long)s_st.copy_done, s_st.copy_why);
+        color = HMI_CRITICAL;
+    } else if (s_st.copy == RESULT_COPY_DONE && s_st.disk == RESULT_DISK_OK) {
+        snprintf(t, sizeof(t), "Copied %lu watches to the folder HISTORY. Eject the disk, then pull it out.",
+                 (unsigned long)s_st.copy_done);
+        color = HMI_SUCCESS;
+    } else {
+        day_text(&s_st.hist_first, a, sizeof(a));
+        day_text(&s_st.hist_last, b, sizeof(b));
+        snprintf(t, sizeof(t), "%s to %s \xC2\xB7 %u %% of the room used \xC2\xB7 %lu not copied yet%s", a, b,
+                 s_st.hist_used_pct, (unsigned long)s_st.hist_new, s_st.hist_full ? " \xC2\xB7 FULL" : "");
+        color = s_st.hist_full ? HMI_CRITICAL : HMI_TEXT_2;
+    }
+    hmi_set_text(s_p.hist_sub, t);
+    lv_obj_set_style_text_color(s_p.hist_sub, HMI_C(color), 0);
+    const bool can = s_st.disk == RESULT_DISK_OK && s_st.copy != RESULT_COPY_RUNNING;
+    copy_enable(s_p.copy_new, can && s_st.hist_new > 0);
+    copy_enable(s_p.copy_all, can && s_st.hist_count > 0);
 }
 
 static lv_obj_t *switch_row(lv_obj_t *card, const char *name, const char *sub, bool need)
@@ -217,6 +289,7 @@ static void update(void)
     hmi_set_text(s_p.count, t);
     snprintf(t, sizeof(t), "OK %lu \xC2\xB7 NG %lu", (unsigned long)s_st.ok, (unsigned long)s_st.ng);
     hmi_set_text(s_p.count_sub, t);
+    history_update();
 }
 
 static void poll_cb(lv_timer_t *t)
@@ -237,10 +310,13 @@ static void deleted_cb(lv_event_t *e)
 void hmi_result_create(lv_obj_t *root, lv_obj_t *head)
 {
     (void)head;
-    lv_obj_t *body = hmi_box(root, LV_FLEX_FLOW_ROW, HMI_S(12));
+    lv_obj_t *page = hmi_box(root, LV_FLEX_FLOW_COLUMN, HMI_S(12));
+    lv_obj_set_width(page, LV_PCT(100));
+    lv_obj_set_flex_grow(page, 1);
+    lv_obj_add_event_cb(page, deleted_cb, LV_EVENT_DELETE, NULL);
+    lv_obj_t *body = hmi_box(page, LV_FLEX_FLOW_ROW, HMI_S(12));
     lv_obj_set_width(body, LV_PCT(100));
     lv_obj_set_flex_grow(body, 1);
-    lv_obj_add_event_cb(body, deleted_cb, LV_EVENT_DELETE, NULL);
 
     lv_obj_t *c = half(body);
     s_p.save = switch_row(c, "Save to USB", "One CSV file per day, model", false);
@@ -266,6 +342,15 @@ void hmi_result_create(lv_obj_t *root, lv_obj_t *head)
     r = row(c, true);
     s_p.count_sub = two_lines(r, "", "", &s_p.count);
     button(r, "Reset", reset_cb);
+
+    /* The history in flash, across the page */
+    c = hmi_card(page, HMI_S(4), HMI_S(16), 0);
+    lv_obj_set_width(c, LV_PCT(100));
+    r = row(c, false);
+    s_p.hist_sub = two_lines(r, "", "", &s_p.hist);
+    lv_obj_set_style_text_font(s_p.hist, hmi_font(HMI_FS_TEXT, HMI_SEMIBOLD), 0);
+    s_p.copy_new = button_ud(r, "Copy new", copy_cb, NULL);
+    s_p.copy_all = button_ud(r, "Copy all", copy_cb, (void *)1);
 
     update();
     s_p.poll = lv_timer_create(poll_cb, POLL_MS, NULL);

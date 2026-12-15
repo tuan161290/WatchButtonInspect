@@ -380,7 +380,8 @@ static void dt_fill(void)
     cell(h, DT_NAME, "Point", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
     cell(h, DT_RES, "Result", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
     cell(h, DT_MODE, "Method", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
-    static const char *const heads[] = {"A, gf", "B, gf", "(A\xE2\x88\x92" "B)/A", "Peak, gf", "Travel, mm"};
+    /* "Click Rate": (A - B) / A, named as on Home (user, 2026-12-15) */
+    static const char *const heads[] = {"A, gf", "B, gf", "Click Rate", "Peak, gf", "Travel, mm"};
     for (size_t k = 0; k < sizeof(heads) / sizeof(heads[0]); k++) {
         lv_obj_t *c = cell(h, 0, heads[k], HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
         lv_obj_set_style_text_align(c, LV_TEXT_ALIGN_CENTER, 0);

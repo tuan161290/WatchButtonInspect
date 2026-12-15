@@ -110,10 +110,16 @@
 
 /* Where the buttons are on hmi_watch_img, as fractions of its width and height (found from the teal of
  * the buttons in watch_top.png). This vertical machine presses two points (user, 2026-12-14): P1 the
- * right side key, P2 the left one. Points after these have no dot. */
+ * right side key, P2 the left one. Points after these have no dot. Since 2026-12-15 (user, as on the
+ * horizontal machine) the dot sits beside its button, to the side sx by MARK_OFF_X (sy x MARK_OFF_Y up or
+ * down), so the button stays in sight, and the OK or NG of the point is shown further out on the side sx:
+ * both keys are on the edge of the watch, so each dot goes outwards. */
 static const struct {
     float x, y;
-} WATCH_MARKS[] = {{0.893f, 0.499f}, {0.115f, 0.512f}};
+    int8_t sx, sy;
+} WATCH_MARKS[] = {{0.893f, 0.499f, 1, 0}, {0.115f, 0.512f, -1, 0}};
+#define MARK_OFF_X HMI_S(34) /* sideways: there is no room above and under the picture */
+#define MARK_OFF_Y HMI_S(12)
 #define N_MARKS (int)(sizeof(WATCH_MARKS) / sizeof(WATCH_MARKS[0]))
 
 typedef struct {
@@ -146,6 +152,8 @@ static EXT_RAM_BSS_ATTR struct {
     lv_obj_t *ok_value, *ng_value, *ok_share, *ng_share, *total_value, *total_under, *pages; /* "Points 1-3 of 5" */
     lv_obj_t *tact_value, *tact_under;
     lv_obj_t *mark[N_MARKS], *mark_num[N_MARKS]; /* the dots on the watch picture */
+    lv_obj_t *mark_tag[N_MARKS];                 /* OK or NG beside a dot */
+    int8_t mark_res[N_MARKS];                    /* what mark_tag shows: 0 none, 1 OK, 2 NG; -1 not yet */
     uint32_t mark_color[N_MARKS];                /* drawn, 0: not yet */
     lv_obj_t *bar; /* the state */
     lv_obj_t *big;     /* OK or NG, large; else a dash */
@@ -463,18 +471,23 @@ static void build_picture(lv_obj_t *row)
     lv_obj_t *area = hmi_box(card, -1, 0);
     lv_obj_set_width(area, LV_PCT(100));
     lv_obj_set_flex_grow(area, 1);
+    /* the picture in the middle of a box as wide as the card: the dots and their OK or NG beside it
+     * stay inside the box (overflow drawing was cut at the picture's edges) */
     lv_obj_t *pic = hmi_box(area, -1, 0);
     const int32_t w = hmi_watch_img.header.w, h = hmi_watch_img.header.h;
-    lv_obj_set_size(pic, w, h);
+    const int32_t x0 = (PIC_W - 2 * PIC_PAD - w) / 2; /* the picture's left edge in the box */
+    lv_obj_set_size(pic, LV_PCT(100), h);
     lv_obj_align(pic, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_overflow_visible(pic, true);
     lv_obj_set_overflow_visible(area, true);
-    lv_image_set_src(lv_image_create(pic), &hmi_watch_img);
+    lv_obj_t *img = lv_image_create(pic);
+    lv_image_set_src(img, &hmi_watch_img);
+    lv_obj_set_pos(img, x0, 0);
     for (int i = 0; i < N_MARKS; i++) {
         lv_obj_t *m = hmi_box(pic, -1, 0);
         lv_obj_set_size(m, MARK_D, MARK_D);
-        lv_obj_set_pos(m, (int32_t)lroundf(WATCH_MARKS[i].x * (float)w) - MARK_D / 2,
-                       (int32_t)lroundf(WATCH_MARKS[i].y * (float)h) - MARK_D / 2);
+        lv_obj_set_pos(m, x0 + (int32_t)lroundf(WATCH_MARKS[i].x * (float)w) - MARK_D / 2 + WATCH_MARKS[i].sx * MARK_OFF_X,
+                       (int32_t)lroundf(WATCH_MARKS[i].y * (float)h) - MARK_D / 2 + WATCH_MARKS[i].sy * MARK_OFF_Y);
         lv_obj_set_style_radius(m, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_opa(m, LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(m, HMI_C(HMI_WHITE), 0);
@@ -485,6 +498,9 @@ static void build_picture(lv_obj_t *row)
         lv_obj_center(s_m.mark_num[i]);
         s_m.mark[i] = m;
         lv_obj_set_hidden(m, true);
+        s_m.mark_tag[i] = hmi_badge(pic);
+        lv_obj_set_hidden(s_m.mark_tag[i], true);
+        s_m.mark_res[i] = -1;
     }
     s_m.pages = hmi_label(area, "", SMALL_PX, HMI_REGULAR, HMI_TEXT_3);
     lv_obj_align(s_m.pages, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
@@ -501,11 +517,36 @@ static void marks_update(void)
         }
         const bool shown = i < s_r.n_points && s_r.pt[i].enabled;
         lv_obj_set_hidden(s_m.mark[i], !shown);
+        const inspect_result_t *r = &st->res[i];
+        const bool cur = st->busy && st->point == i;
+        /* OK or NG beside the dot once the point is judged */
+        const int8_t res = !shown || cur || r->status != INSPECT_RES_DONE ? 0
+                           : r->verdict == INSPECT_V_OK                  ? 1
+                           : r->verdict == INSPECT_V_NG                  ? 2
+                                                                         : 0;
+        if (res != s_m.mark_res[i]) {
+            s_m.mark_res[i] = res;
+            lv_obj_t *tag = s_m.mark_tag[i];
+            lv_obj_set_hidden(tag, res == 0);
+            if (res) {
+                hmi_tag_set(tag, res == 1 ? "OK" : "NG", res == 1 ? HMI_SUCCESS : HMI_CRITICAL, HMI_WHITE);
+                lv_obj_update_layout(tag);
+                lv_obj_align_to(tag, s_m.mark[i], WATCH_MARKS[i].sx > 0 ? LV_ALIGN_OUT_RIGHT_MID : LV_ALIGN_OUT_LEFT_MID,
+                                WATCH_MARKS[i].sx * HMI_S(4), 0);
+                /* a dot at the side of the picture leaves no room beside it: under the dot instead, so the
+                 * tag is not cut at the edge of the box (vertical machine, 2026-12-15) */
+                lv_obj_update_layout(tag); /* its coordinates follow the new place */
+                lv_area_t a, box;
+                lv_obj_get_coords(tag, &a);
+                lv_obj_get_coords(lv_obj_get_parent(tag), &box);
+                if (a.x1 < box.x1 || a.x2 > box.x2) {
+                    lv_obj_align_to(tag, s_m.mark[i], LV_ALIGN_OUT_BOTTOM_MID, 0, HMI_S(4));
+                }
+            }
+        }
         if (!shown) {
             continue;
         }
-        const inspect_result_t *r = &st->res[i];
-        const bool cur = st->busy && st->point == i;
         uint32_t c = HMI_RING; /* not pressed yet */
         if (cur) {
             c = HMI_ACCENT;
@@ -535,6 +576,44 @@ static lv_obj_t *frame(lv_obj_t *row, int grow)
     lv_obj_set_flex_grow(f, grow);
     lv_obj_set_style_clip_corner(f, true, 0); /* the green or red of the verdict keeps the round corner */
     return f;
+}
+
+static void counts_reset_go_cb(bool ok, void *user)
+{
+    (void)user;
+    if (ok) {
+        result_counter_reset();
+    }
+}
+
+/* Total, OK and NG back to 0, after a question (user, 2026-12-15); not while a run goes */
+static void counts_reset_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_v.seq.busy) {
+        hmi_confirm("Counter not reset", "A run is in progress: let it end or stop it first.", "OK", false, NULL,
+                    NULL);
+        return;
+    }
+    hmi_confirm("Reset the counter?", "Total, OK and NG go back to 0. The files on the flash disk stay as they are.",
+                "Reset", true, counts_reset_go_cb, NULL);
+}
+
+/* At the right end of the counters' frame: a reset icon over "Reset count" */
+static void counts_reset_button(lv_obj_t *f)
+{
+    lv_obj_t *b = hmi_control(f, HMI_S(64), LV_PCT(100));
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(b, HMI_S(3), 0);
+    lv_obj_set_style_radius(b, 0, 0); /* the frame rounds the corners */
+    lv_obj_set_style_border_side(b, LV_BORDER_SIDE_LEFT, 0);
+    lv_obj_set_style_border_color(b, HMI_C(HMI_STROKE), 0);
+    hmi_elevation(b, 0);
+    hmi_icon(b, HMI_ICON_RESET, HMI_S(18), HMI_TEXT);
+    lv_obj_t *l = hmi_label(b, "Reset\ncount", HMI_S(13), HMI_REGULAR, HMI_TEXT); /* not the machine's Reset */
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_event_cb(b, counts_reset_cb, LV_EVENT_CLICKED, NULL);
 }
 
 static void divider(lv_obj_t *f)
@@ -671,7 +750,7 @@ static void test_cb(lv_event_t *e)
 {
     const chart_t *c = lv_event_get_user_data(e);
     const int p = c->point;
-    if (p < 0 || p >= s_r.n_points) {
+    if (!hmi_shell_rail_shown() || p < 0 || p >= s_r.n_points) { /* Test only with the menu unlocked */
         return;
     }
     char title[48], t[256];
@@ -695,7 +774,7 @@ static void test_cb(lv_event_t *e)
 static bool can_set_start(int p)
 {
     const inspect_status_t *st = &s_v.seq;
-    if (p < 0 || p >= s_r.n_points || st->busy || !st->test) {
+    if (!hmi_shell_rail_shown() || p < 0 || p >= s_r.n_points || st->busy || !st->test) { /* locked: no change */
         return false;
     }
     const inspect_result_t *r = &st->res[p];
@@ -866,6 +945,7 @@ static void build_chart(lv_obj_t *row, chart_t *c)
     hmi_show(c->set_btn, false);
     c->test_btn = small_button(card, "Test", SMALL_BTN_H, test_cb, c);
     lv_obj_set_width(c->test_btn, LV_PCT(100));
+    hmi_show(c->test_btn, hmi_shell_rail_shown()); /* hidden while the menu is locked (user, 2026-12-15) */
 }
 
 /* Bottom row: a white button, its icon over its label (two lines if need be) */
@@ -1681,6 +1761,7 @@ static void details_open(int point)
     hmi_show(c->set_btn, false);
     c->test_btn = small_button(row, "Test", HMI_BTN_H, test_cb, c);
     lv_obj_set_width(c->test_btn, HMI_S(150));
+    hmi_show(c->test_btn, hmi_shell_rail_shown());
     lv_obj_t *b = hmi_filled_button(row, HMI_BTN_H, HMI_ACCENT, HMI_S(6));
     lv_obj_set_width(b, HMI_S(150));
     hmi_label(b, "Close", HMI_FS_TEXT, HMI_SEMIBOLD, HMI_WHITE);
@@ -1946,6 +2027,7 @@ void hmi_page_main_create(lv_obj_t *page)
     tile(f, "OK", NULL, HMI_SUCCESS, &s_m.ok_value, &s_m.ok_share);
     divider(f);
     tile(f, "NG", NULL, HMI_CRITICAL, &s_m.ng_value, &s_m.ng_share);
+    counts_reset_button(f);
 
     lv_obj_t *charts = hmi_box(s_m.root, LV_FLEX_FLOW_ROW, HMI_GAP);
     lv_obj_set_width(charts, LV_PCT(100));

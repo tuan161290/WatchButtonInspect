@@ -271,8 +271,57 @@ static void rename_done_cb(const char *text, void *user)
 static void rename_cb(lv_event_t *e)
 {
     (void)e;
-    hmi_text_input("Machine name", "Shown in the title bar, up to 32 characters", hmi_machine_name(), false, 1,
+    hmi_text_input("Machine name", "Shown in the title bar, up to 64 characters", hmi_machine_name(), false, 1,
                    HMI_MACHINE_NAME_MAX, rename_done_cb, NULL);
+}
+
+/* Menu password: the new one twice (the menu is open, so the old one was given) */
+static char s_new_pw[HMI_MENU_PW_MAX + 1];
+
+static void pw_again_cb(const char *text, void *user)
+{
+    (void)user;
+    if (text == NULL) {
+        return;
+    }
+    if (strcmp(text, s_new_pw) != 0) {
+        hmi_confirm("Password not changed", "The two entries differ.", "OK", false, NULL, NULL);
+    } else if (hmi_menu_password_set(text) != ESP_OK) {
+        hmi_confirm("Password not changed", "The machine store could not be written. Try again.", "OK", false, NULL,
+                    NULL);
+    } else {
+        hmi_confirm("Password changed", "The menu now opens with the new password.", "OK", false, NULL, NULL);
+    }
+    memset(s_new_pw, 0, sizeof(s_new_pw));
+}
+
+static void pw_new_cb(const char *text, void *user)
+{
+    (void)user;
+    if (text == NULL) {
+        return;
+    }
+    strlcpy(s_new_pw, text, sizeof(s_new_pw));
+    hmi_text_input("Menu password", "The same password again", "", true, HMI_MENU_PW_MIN, HMI_MENU_PW_MAX,
+                   pw_again_cb, NULL);
+}
+
+static void pw_cb(lv_event_t *e)
+{
+    (void)e;
+    hmi_text_input("Menu password", "New password, 4 to 15 characters", "", true, HMI_MENU_PW_MIN, HMI_MENU_PW_MAX,
+                   pw_new_cb, NULL);
+}
+
+/* A Rename or Password button of the machine card */
+static void card_button(lv_obj_t *c, hmi_icon_t icon, const char *text, lv_event_cb_t cb)
+{
+    lv_obj_t *b = hmi_control(c, LV_SIZE_CONTENT, HMI_HDR_BTN_H);
+    lv_obj_set_style_pad_hor(b, HMI_S(12), 0);
+    lv_obj_set_style_pad_column(b, HMI_S(6), 0);
+    hmi_icon(b, icon, HMI_S(16), HMI_TEXT);
+    hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
 }
 
 static void machine_card(lv_obj_t *root)
@@ -291,18 +340,20 @@ static void machine_card(lv_obj_t *root)
     lv_obj_set_width(s_list.name, LV_PCT(100));
     lv_label_set_long_mode(s_list.name, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(s_list.name, lv_font_get_line_height(hmi_font(HMI_FS_STRONG, HMI_SEMIBOLD)));
-    s_list.caption = hmi_label(text, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
-    lv_obj_set_width(s_list.caption, LV_PCT(100));
+    /* under the name: firmware and uptime, then the bus and the IO board (2026-12-15: the name keeps its
+     * room beside Rename and Password) */
+    lv_obj_t *line = hmi_box(text, LV_FLEX_FLOW_ROW, HMI_S(8));
+    lv_obj_set_width(line, LV_PCT(100));
+    lv_obj_set_flex_align(line, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    s_list.caption = hmi_label(line, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
+    lv_obj_set_width(s_list.caption, 0);
+    lv_obj_set_flex_grow(s_list.caption, 1);
     lv_label_set_long_mode(s_list.caption, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(s_list.caption, lv_font_get_line_height(hmi_font(HMI_FS_CAPTION, HMI_REGULAR)));
-    lv_obj_t *b = hmi_control(c, LV_SIZE_CONTENT, HMI_HDR_BTN_H);
-    lv_obj_set_style_pad_hor(b, HMI_S(12), 0);
-    lv_obj_set_style_pad_column(b, HMI_S(6), 0);
-    hmi_icon(b, HMI_ICON_EDIT, HMI_S(16), HMI_TEXT);
-    hmi_label(b, "Rename", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
-    lv_obj_add_event_cb(b, rename_cb, LV_EVENT_CLICKED, NULL);
-    s_list.bus = hmi_tag(c, false);
-    s_list.io = hmi_tag(c, false);
+    s_list.bus = hmi_tag(line, false);
+    s_list.io = hmi_tag(line, false);
+    card_button(c, HMI_ICON_EDIT, "Rename", rename_cb);
+    card_button(c, HMI_ICON_LOCK, "Password", pw_cb);
     machine_update();
     s_list.poll = lv_timer_create(list_poll_cb, LIST_POLL_MS, NULL);
 }
