@@ -18,6 +18,7 @@
  */
 
 #include <math.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -84,6 +85,11 @@ static double g_impact_max;      /* farthest Impact went in this scenario */
 static int g_home_order_bad;     /* X or A homing while Impact was not homed */
 static bool g_no_samples;        /* a load cell without a sample stream: only the filtered force */
 static double g_back_factor = 1; /* the button pushes back this much less while Impact backs off */
+static double g_xa_limit;        /* X and A may only move while Impact stands between safe and this */
+static double g_xa_impact_max;   /* farthest Impact stood while X or A moved, in this scenario */
+static double g_xa_impact_min;   /* nearest to safe Impact stood while X or A moved */
+static bool g_track_min;         /* track the nearest Impact came back towards safe */
+static double g_impact_min;
 
 static void check(bool ok, const char *what)
 {
@@ -248,9 +254,13 @@ static void sim_tick(void)
         } else if (a->creeping && g_now % (uint32_t)a->creep_ms == 0) {
             a->pos += a->target > a->pos ? 1 : -1;
         }
-        if (i != INSPECT_AX_IMPACT && a->pos != before && g_ax[INSPECT_AX_IMPACT].homed &&
-            fabs(g_ax[INSPECT_AX_IMPACT].pos - g_m.safe_impact) > g_sc.ax[INSPECT_AX_IMPACT].inpos) {
-            g_xa_moved_unsafe = true;
+        if (i != INSPECT_AX_IMPACT && a->pos != before && g_ax[INSPECT_AX_IMPACT].homed) {
+            const double ip = g_ax[INSPECT_AX_IMPACT].pos, w = g_sc.ax[INSPECT_AX_IMPACT].inpos;
+            g_xa_impact_max = fmax(g_xa_impact_max, ip);
+            g_xa_impact_min = fmin(g_xa_impact_min, ip);
+            if (ip > g_xa_limit + w || ip < g_m.safe_impact - w) {
+                g_xa_moved_unsafe = true;
+            }
         }
         if (i != INSPECT_AX_IMPACT && a->job == JOB_HOME && !g_ax[INSPECT_AX_IMPACT].homed) {
             g_home_order_bad++;
@@ -267,6 +277,9 @@ static void sim_tick(void)
     }
     if (g_ax[INSPECT_AX_IMPACT].pos > g_impact_max) {
         g_impact_max = g_ax[INSPECT_AX_IMPACT].pos;
+    }
+    if (g_track_min && g_ax[INSPECT_AX_IMPACT].pos < g_impact_min) {
+        g_impact_min = g_ax[INSPECT_AX_IMPACT].pos;
     }
 }
 
@@ -358,13 +371,30 @@ static bool run(int max_ms, bool (*until)(void))
     return false;
 }
 
+/* Before a run: where Impact may stand while X and A move (Clear far and near: cycles and dry runs
+ * only; the farther of the two). */
+static void watch_from(uint8_t run_kind)
+{
+    const bool clear = run_kind == INSPECT_RUN_CYCLE || run_kind == INSPECT_RUN_DRY;
+    g_xa_limit = g_m.safe_impact;
+    if (clear && g_m.use_clear) {
+        g_xa_limit = fmax(g_xa_limit, g_m.clear_impact);
+    }
+    if (clear && g_m.use_near) {
+        g_xa_limit = fmax(g_xa_limit, g_m.near_impact);
+    }
+    g_xa_impact_max = -1e9;
+    g_xa_impact_min = 1e9;
+    g_xa_moved_unsafe = false;
+    g_impact_max = g_ax[INSPECT_AX_IMPACT].pos;
+}
+
 static inspect_err_t start(uint8_t run_kind, int point, bool standby)
 {
     inspect_in_t in;
     read_in(&in);
     const inspect_request_t rq = {.run = run_kind, .point = (int8_t)point, .standby = standby};
-    g_xa_moved_unsafe = false;
-    g_impact_max = g_ax[INSPECT_AX_IMPACT].pos;
+    watch_from(run_kind);
     return inspect_seq_start(&g_seq, &rq, &g_m, &g_r, &g_sc, &in, g_now);
 }
 
@@ -439,6 +469,7 @@ static void setup(void)
     g_m.load_pos[1] = 0;
     g_m.settle_ms = 20;
     g_m.tare_ms = 20;
+    g_xa_limit = g_m.safe_impact;
 
     g_sc = (inspect_scale_t){
         .ax = {
@@ -497,7 +528,7 @@ static void test_recipe_edit(void)
     while (inspect_recipe_add(&r, -1, NULL, p0) >= 0) {
     }
     check(r.n_points == INSPECT_MAX_POINTS, "the recipe holds INSPECT_MAX_POINTS points, then refuses");
-    check(sizeof(inspect_press_t) == 32 && sizeof(inspect_point_t) == 64, "a press of 32 bytes (recipe version 6)");
+    check(sizeof(inspect_press_t) == 40 && sizeof(inspect_point_t) == 72, "a press of 40 bytes (recipe version 7)");
 
     inspect_machine_t m;
     inspect_machine_defaults(&m);
@@ -507,8 +538,10 @@ static void test_recipe_edit(void)
     inspect_recipe_add(&r, -1, NULL, p0);
     const inspect_press_t *d = &r.pt[0].press;
     check(d->mode == INSPECT_MODE_CLICK && d->stroke_mm == 0.5f && d->limit_gf == 1000.0f && d->contact_gf == 5.0f &&
-              d->click_max_pct == 35.0f && d->click_drop_gf == 10.0f && d->click_rise_gf == 20.0f,
-          "a new point is Click with the customer's values: 0.5 mm, 1000 gf, OK below 35 %, drop 10, rise 20 gf");
+              d->click_min_pct == 35.0f && d->click_drop_gf == 10.0f && d->click_rise_gf == 20.0f &&
+              d->force_min_gf == 0.0f && d->force_max_gf == 0.0f,
+          "a new point is Click with the customer's values: 0.5 mm, 1000 gf, OK from 35 %, drop 10, rise 20 gf, "
+          "Max Force not judged");
     check(inspect_recipe_check(&r, &m, -1, &bad) == NULL, "one point with Start may run");
     r.pt[0].press.stroke_mm = 0;
     check(inspect_recipe_check(&r, &m, -1, &bad) != NULL && bad == 0, "a press distance of 0 is refused");
@@ -587,6 +620,11 @@ static void test_cycle_two(void)
     check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE, "cycle starts");
     check(run(60000, NULL) && g_seq.st.state == INSPECT_ST_IDLE && g_seq.st.done && g_seq.st.cycles == 1, "cycle ends");
     check(g_seq.st.tact_ms > 0 && g_seq.st.tact_ms == g_seq.st.run_ms, "tact time: the duration of that cycle");
+    printf("    tact %" PRIu32 " ms, P1 %" PRIu32 " ms, P2 %" PRIu32 " ms\n", g_seq.st.tact_ms, g_seq.st.res[0].ms,
+           g_seq.st.res[1].ms);
+    check(g_seq.st.res[0].ms > 4000 && g_seq.st.res[1].ms > 4000 &&
+              g_seq.st.res[0].ms + g_seq.st.res[1].ms < g_seq.st.tact_ms,
+          "each point has its time (a press of about 4 s), together less than the tact time");
     bool ok = true;
     for (int i = 0; i < 2; i++) {
         const inspect_result_t *res = &g_seq.st.res[i];
@@ -745,11 +783,11 @@ static void test_click_linear(void)
     g_noise_gf = 0;
 
     printf("Click: switching a point takes the customer's values\n");
-    q->click_max_pct = 50;
+    q->click_min_pct = 50;
     inspect_press_set_mode(q, INSPECT_MODE_CLICK);
-    check(q->mode == INSPECT_MODE_CLICK && q->stroke_mm == 0.5f && q->limit_gf == 1000.0f && q->click_max_pct == 35.0f &&
+    check(q->mode == INSPECT_MODE_CLICK && q->stroke_mm == 0.5f && q->limit_gf == 1000.0f && q->click_min_pct == 35.0f &&
               q->click_drop_gf == 10.0f && q->click_rise_gf == 20.0f && inspect_recipe_check(&g_r, &g_m, 0, NULL) == NULL,
-          "0.5 mm past the contact, limit 1000 gf, OK below 35 %, drop 10 gf, rise 20 gf");
+          "0.5 mm past the contact, limit 1000 gf, OK from 35 %, drop 10 gf, rise 20 gf");
 
     printf("A click at 0.25 mm (150 gf) falling 20 %% to 120 gf, the button bottoming out 0.30 mm in\n");
     g_btn[0].click_mm = 0.25;
@@ -763,8 +801,8 @@ static void test_click_linear(void)
                "back off %.0f ms\n", g_noise_gf, (double)res[0].click_a_gf, (double)res[0].click_a_mm,
                (double)res[0].click_b_gf, (double)res[0].click_b_mm, (double)res[0].click_pct, (double)res[0].peak_gf,
                (g_impact_max - start) / UPM, (double)(c->end_ms - c->back_ms));
-        check(ran && res[0].mode == INSPECT_MODE_CLICK && res[0].click && res[0].verdict == INSPECT_V_OK,
-              "the click is found, 20 % is below 35 %: OK");
+        check(ran && res[0].mode == INSPECT_MODE_CLICK && res[0].click && res[0].verdict == INSPECT_V_NG,
+              "the click is found, 20 % is below 35 %: NG (customer, 2026-12-13: 35 % up)");
         check(fabs(res[0].click_a_gf - 150) < 3 && fabs(res[0].click_b_gf - 120) < 3 && fabs(res[0].click_pct - 20) < 1.5,
               "A 150 gf, B 120 gf, 20 %, within 3 gf");
         check(fabs(res[0].click_a_mm - 0.25) < 0.006 && fabs(res[0].click_b_mm - 0.28) < 0.006,
@@ -782,15 +820,51 @@ static void test_click_linear(void)
 
     printf("Without the sample stream: the click on the filtered force of the steps\n");
     g_no_samples = true;
-    check(cycle(0) && res[0].click && res[0].verdict == INSPECT_V_OK && fabs(res[0].click_pct - 20) < 2,
-          "found all the same: 20 %, OK");
+    check(cycle(0) && res[0].click && res[0].verdict == INSPECT_V_NG && fabs(res[0].click_pct - 20) < 2,
+          "found all the same: 20 %, NG");
     g_no_samples = false;
 
-    printf("The same button falling 40 %%: NG (35 %% or more)\n");
+    {
+        char why[80];
+        inspect_result_why(q, &res[0], why, sizeof(why));
+        printf("    why: %s\n", why);
+        check(strncmp(why, "click 2", 7) == 0 && strstr(why, "< 35") != NULL, "why: the click rate under 35 %");
+    }
+
+    printf("The same button falling 40 %%: OK (35 %% or more)\n");
     g_btn[0].click_frac = 0.4;
-    check(cycle(0) && res[0].click && fabs(res[0].click_pct - 40) < 1.5 && res[0].verdict == INSPECT_V_NG &&
-              g_seq.st.verdict == INSPECT_V_NG,
-          "40 %: NG, and the watch is NG");
+    check(cycle(0) && res[0].click && fabs(res[0].click_pct - 40) < 1.5 && res[0].verdict == INSPECT_V_OK &&
+              g_seq.st.verdict == INSPECT_V_OK,
+          "40 %: OK, and the watch is OK");
+
+    printf("Max Force: the top A (150 gf) against the point's range (customer, 2026-12-13)\n");
+    q->force_min_gf = 100;
+    q->force_max_gf = 200;
+    check(cycle(0) && res[0].verdict == INSPECT_V_OK, "A 150 gf within 100..200: OK");
+    q->force_max_gf = 140;
+    {
+        char why[80];
+        const bool ng_hi = cycle(0) && res[0].verdict == INSPECT_V_NG && g_seq.st.verdict == INSPECT_V_NG;
+        inspect_result_why(q, &res[0], why, sizeof(why));
+        printf("    why: %s\n", why);
+        check(ng_hi && strncmp(why, "A 1", 3) == 0 && strstr(why, "> 140") != NULL, "A over 140 gf: NG, why A > 140");
+        q->force_min_gf = 160;
+        q->force_max_gf = 0;
+        const bool ng_lo = cycle(0) && res[0].verdict == INSPECT_V_NG;
+        inspect_result_why(q, &res[0], why, sizeof(why));
+        printf("    why: %s\n", why);
+        check(ng_lo && strstr(why, "< 160") != NULL, "A under min 160 gf (max not judged): NG, why A < 160");
+    }
+    check(inspect_press_set_key(q, 's') && q->force_min_gf == 300.0f && q->force_max_gf == 380.0f &&
+              strcmp(inspect_press_key_text(q), "Side key") == 0,
+          "Side key: 300..380 gf");
+    check(inspect_press_set_key(q, 'c') && q->force_min_gf == 330.0f && q->force_max_gf == 410.0f &&
+              strcmp(inspect_press_key_text(q), "Crown key") == 0,
+          "Crown key: 330..410 gf");
+    check(cycle(0) && res[0].verdict == INSPECT_V_NG, "Crown key, A 150 gf: NG");
+    check(inspect_press_set_key(q, 'n') && q->force_min_gf == 0.0f && q->force_max_gf == 0.0f &&
+              strcmp(inspect_press_key_text(q), "-") == 0 && !inspect_press_set_key(q, 'x'),
+          "not judged: 0 and 0; another letter refused");
 
     printf("No click: a plain spring\n");
     g_btn[0].click_mm = 0;
@@ -813,12 +887,19 @@ static void test_click_linear(void)
               fabs((g_impact_max - start) / UPM - (0.8 + 5.0 / 600 + 0.5)) < 0.004 && fabs(res[0].click_a_gf - 305) < 4,
           "touched 0.808 mm past Start, then on 0.5 mm past the contact (a plain spring, no click: NG)");
 
-    printf("Not touched within %.1f mm past Start\n", (double)INSPECT_SEARCH_MM);
-    g_btn[0].surface = start + (INSPECT_SEARCH_MM + 0.3) * UPM;
+    printf("Not touched within the machine's search, %.1f mm past Start (user, 2026-12-09)\n", (double)g_m.search_mm);
+    check(g_m.search_mm == 1.0f, "the search is 1 mm unless set");
+    g_btn[0].surface = start + 1.2 * UPM;
     check(cycle(0) && res[0].no_contact && res[0].verdict == INSPECT_V_NG &&
-              (g_impact_max - start) / UPM < INSPECT_SEARCH_MM + 0.005 &&
-              (g_impact_max - start) / UPM > INSPECT_SEARCH_MM - 0.005,
-          "not touched: NG, Impact stopped 2 mm past Start");
+              fabs((g_impact_max - start) / UPM - 1.0) < 0.005,
+          "the button 1.2 mm past Start: not touched, NG, Impact stopped 1 mm past Start");
+    g_m.search_mm = 1.5f;
+    check(cycle(0) && !res[0].no_contact && fabs(res[0].contact_mm - (1.2 + 5.0 / 600)) < 0.004,
+          "search set to 1.5 mm: the same button is touched 1.208 mm past Start");
+    g_btn[0].surface = start + 1.8 * UPM;
+    check(cycle(0) && res[0].no_contact && fabs((g_impact_max - start) / UPM - 1.5) < 0.005,
+          "1.8 mm past Start: not touched, Impact stopped 1.5 mm past Start");
+    g_m.search_mm = 1.0f;
     g_btn[0].surface = start;
 
     printf("Linear: 1 mm past the contact and back at the measuring speed, a plain spring\n");
@@ -834,7 +915,9 @@ static void test_click_linear(void)
     printf("Linear, the button 1.9 mm past Start: a longer press than the bins were made for\n");
     const float bin0 = c->bin_ms;
     g_btn[0].surface = start + 1.9 * UPM;
+    g_m.search_mm = 2.0f;
     const bool late = cycle(0);
+    g_m.search_mm = 1.0f;
     printf("    bin %.2f -> %.2f ms, End at %.0f ms, back at %.0f ms, end %.0f ms\n", (double)bin0, (double)c->bin_ms,
            (double)c->at_end_ms, (double)c->back_ms, (double)c->end_ms);
     check(late && !res[0].no_contact && fabs(res[0].contact_mm - (1.9 + 5.0 / 600)) < 0.004 &&
@@ -853,7 +936,7 @@ static void test_click_linear(void)
     printf("Linear P1, P3 and P4 with a Click P2 that is OK, then NG\n");
     inspect_press_set_mode(&g_r.pt[1].press, INSPECT_MODE_CLICK);
     g_btn[1].click_mm = 0.2;
-    g_btn[1].click_frac = 0.25;
+    g_btn[1].click_frac = 0.45;
     g_btn[1].bottom_mm = 0.25;
     g_btn[1].k_hard = 5000;
     const bool mixed = cycle(-1);
@@ -864,7 +947,7 @@ static void test_click_linear(void)
     check(mixed && res[0].verdict == INSPECT_V_MEASURED && res[1].verdict == INSPECT_V_OK &&
               g_seq.st.verdict == INSPECT_V_OK,
           "the watch takes the verdict of its Click point: OK");
-    g_btn[1].click_frac = 0.5;
+    g_btn[1].click_frac = 0.2;
     check(cycle(-1) && res[1].verdict == INSPECT_V_NG && g_seq.st.verdict == INSPECT_V_NG, "and NG");
 
     printf("Checks and stored values\n");
@@ -872,16 +955,22 @@ static void test_click_linear(void)
     q->click_drop_gf = 0;
     check(inspect_recipe_check(&g_r, &g_m, 0, NULL) != NULL, "a click drop of 0 is refused");
     q->click_drop_gf = 10;
-    q->click_max_pct = 0;
-    check(inspect_recipe_check(&g_r, &g_m, 0, NULL) != NULL, "OK below 0 % is refused");
+    q->force_min_gf = 400;
+    q->force_max_gf = 300;
+    check(inspect_recipe_check(&g_r, &g_m, 0, NULL) != NULL, "Max Force min above max is refused");
+    q->force_min_gf = 300;
+    q->force_max_gf = 1200;
+    check(inspect_recipe_check(&g_r, &g_m, 0, NULL) != NULL, "the limit force under Max Force max is refused");
+    q->force_min_gf = q->force_max_gf = 0;
     static inspect_recipe_t r;
     r = g_r;
     r.pt[0].press.mode = 9;
     r.pt[0].press.click_rise_gf = NAN;
-    r.pt[0].press.click_max_pct = 300;
+    r.pt[0].press.click_min_pct = 300;
+    r.pt[0].press.force_max_gf = NAN;
     inspect_recipe_sanitize(&r);
     check(r.pt[0].press.mode == INSPECT_MODE_CLICK && r.pt[0].press.click_rise_gf == 0 &&
-              r.pt[0].press.click_max_pct == 100,
+              r.pt[0].press.click_min_pct == 100 && r.pt[0].press.force_max_gf == 0,
           "sanitized: an unknown mode is Click, the click values in range");
 
     g_r.pt[0] = keep_p0;
@@ -1169,8 +1258,7 @@ static inspect_err_t start_test(int point)
     inspect_in_t in;
     read_in(&in);
     const inspect_request_t rq = {.run = INSPECT_RUN_CYCLE, .point = (int8_t)point, .test = true};
-    g_xa_moved_unsafe = false;
-    g_impact_max = g_ax[INSPECT_AX_IMPACT].pos;
+    watch_from(INSPECT_RUN_CYCLE);
     return inspect_seq_start(&g_seq, &rq, &g_m, &g_r, &g_sc, &in, g_now);
 }
 
@@ -1322,6 +1410,223 @@ static void test_hold_and_emergency(void)
           !g_seq.st.clamp && !g_seq.st.fix, "next cycle runs and releases the watch at the end");
 }
 
+static bool in_end_retract(void) { return g_seq.st.state == INSPECT_ST_END_RETRACT; }
+
+/* Clear far (user, 2026-12-07 and 2026-12-14: a shorter tact time) */
+static void test_clear(void)
+{
+    const inspect_result_t *res = g_seq.st.res;
+    for (int i = 0; i < g_r.n_points; i++) {
+        g_r.pt[i].enabled = i < 2;
+    }
+    printf("Clear: Impact backs off only to Clear between the points\n");
+    check(cycle(-1) && at_load(), "reference: a cycle of 2 points without Clear");
+    const uint32_t t_safe = g_seq.st.run_ms;
+    g_m.use_clear = 1;
+    g_m.clear_impact = 9000; /* 1.5 mm behind the nearest standby (10.5 mm) */
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(60000, in_press) && in_press(),
+          "cycle with Clear: first press");
+    check(g_xa_impact_max > g_m.safe_impact + 1000 && g_xa_impact_max <= g_m.clear_impact + 20,
+          "Impact went from safe to Clear while X and A moved to the first point, never past Clear");
+    g_track_min = true;
+    g_impact_min = g_ax[INSPECT_AX_IMPACT].pos;
+    check(run(60000, in_end_retract) && in_end_retract(), "last point done");
+    g_track_min = false;
+    check(g_impact_min >= g_m.clear_impact - 20, "between the two points Impact backed off only to Clear");
+    check(run(60000, NULL) && g_seq.st.done && res[0].status == INSPECT_RES_DONE && res[1].status == INSPECT_RES_DONE,
+          "the cycle ends, both points measured");
+    check(!g_xa_moved_unsafe && at_load(),
+          "X and A moved only with Impact between safe and Clear; ends with Impact at safe, X/A at load");
+    printf("    tact %u ms with Clear, %u ms without\n", (unsigned)g_seq.st.run_ms, (unsigned)t_safe);
+    check(g_seq.st.run_ms + 300 < t_safe, "shorter tact time");
+
+    printf("X and A moved by hand: the first move with Impact at safe\n");
+    g_ax[INSPECT_AX_X].pos = g_ax[INSPECT_AX_X].target = 15000;          /* neither load nor a point */
+    g_ax[INSPECT_AX_IMPACT].pos = g_ax[INSPECT_AX_IMPACT].target = 5000; /* between safe and Clear */
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(60000, in_approach) && in_approach(),
+          "approaching the first point");
+    check(g_xa_impact_max <= g_m.safe_impact + 20, "Impact went back to safe first and stood there while X and A moved");
+    check(run(60000, NULL) && g_seq.st.done && !g_xa_moved_unsafe && at_load(), "then the cycle as usual");
+
+    printf("Test, go-to and dry run with Clear\n");
+    check(start_test(1) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done && !g_xa_moved_unsafe &&
+              g_xa_impact_max > g_m.safe_impact + 1000,
+          "a test from the load position: Impact to Clear while X and A move");
+    check(impact_at(g_m.safe_impact) && fabs(g_ax[0].pos - g_r.pt[1].pos[0]) < 1 && fabs(g_ax[1].pos - g_r.pt[1].pos[1]) < 1,
+          "it ends with Impact at safe, X and A on the point");
+    check(start(INSPECT_RUN_GOTO, 0, true) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
+              impact_at(standby_of(0)) && !g_xa_moved_unsafe && g_xa_impact_max <= g_m.safe_impact + 20,
+          "go-to (teaching) still moves X and A with Impact at safe");
+    check(start(INSPECT_RUN_DRY, -1, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done &&
+              !g_xa_moved_unsafe && at_load() && g_impact_max <= standby_of(1) + 1,
+          "dry run: never past standby, X and A move with Impact at Clear, ends at load");
+
+    printf("Stop while X and A move and Impact goes to Clear\n");
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(60000, in_move_xa) && in_move_xa(), "moving");
+    run(30, in_press);
+    inspect_seq_stop(&g_seq);
+    check(run(60000, NULL) && g_seq.st.state == INSPECT_ST_IDLE && impact_at(g_m.safe_impact) && !g_xa_moved_unsafe,
+          "Impact back at safe");
+
+    printf("Clear taught wrong\n");
+    int bad = -2;
+    g_m.clear_impact = 11200; /* in front of Start of point 1 (11.0 mm) */
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_RECIPE && inspect_recipe_check(&g_r, &g_m, -1, &bad) &&
+              bad == 0,
+          "Clear in front of a Start: cycle refused, about that point");
+    g_m.clear_impact = 1000; /* behind safe */
+    const char *why = inspect_recipe_check(&g_r, &g_m, -1, &bad);
+    check(start(INSPECT_RUN_DRY, -1, false) == INSPECT_ERR_RECIPE && why && strstr(why, "Clear far is behind Ready") &&
+              bad == -1,
+          "Clear behind safe: refused");
+    check(start(INSPECT_RUN_GOTO, 0, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done,
+          "go-to does not use Clear: it runs");
+    check(start(INSPECT_RUN_GOTO, -1, false) == INSPECT_ERR_NONE && run(60000, NULL) && at_load(), "back to load");
+    g_m.use_clear = 0;
+    g_m.clear_impact = 0;
+    for (int i = 0; i < g_r.n_points; i++) {
+        g_r.pt[i].enabled = 1;
+    }
+}
+
+static int g_wait_point;
+static bool moving_to(void) { return g_seq.st.state == INSPECT_ST_MOVE_XA && g_seq.st.point == g_wait_point; }
+static bool xa_settling(void) { return g_seq.st.state == INSPECT_ST_XA_SETTLE; }
+
+/* The next move of the run in progress to point p: the nearest and farthest Impact stood from safe
+ * while X and A moved. */
+static bool move_impact(int p, double *lo, double *hi)
+{
+    g_wait_point = p;
+    if (!run(60000, moving_to) || !moving_to()) {
+        return false;
+    }
+    g_xa_impact_min = 1e9;
+    g_xa_impact_max = -1e9;
+    if (!run(60000, xa_settling) || !xa_settling()) {
+        return false;
+    }
+    *lo = g_xa_impact_min;
+    *hi = g_xa_impact_max;
+    return true;
+}
+
+static bool stood_at(double lo, double hi, double pos)
+{
+    return fabs(lo - pos) <= 20 && fabs(hi - pos) <= 20;
+}
+
+/* Clear near (user, 2026-12-07): two buttons on the same side, a short turn between them */
+static void test_clear_near(void)
+{
+    const inspect_recipe_t keep_r = g_r;
+    const inspect_machine_t keep_m = g_m;
+    inspect_recipe_init(&g_r, "Near");
+    for (int b = 0; b < 3; b++) {
+        add_button(b); /* standby 10.5, 11.0, 10.7 mm */
+    }
+    g_m.use_clear = 1;
+    g_m.clear_impact = 6000;
+    double lo = 0, hi = 0;
+    int bad = -2;
+
+    printf("Clear near: chosen for P1 to P2, P2 to P3 by Clear far\n");
+    /* twice: the first starts with the watch still held from the scenario before, without the waits */
+    check(cycle(-1) && cycle(-1) && at_load(), "reference: 3 points, every move by Clear far");
+    const uint32_t t_far = g_seq.st.run_ms;
+    check(inspect_near_key(&g_r, 0) != 0 && inspect_near_key(&g_r, 2) == 0 && !inspect_near_valid(&g_r, 0),
+          "a move has a key; none after the last point; nothing chosen yet");
+    check(!inspect_near_set(&g_r, 2, true) && inspect_near_set(&g_r, 0, true) && inspect_near_valid(&g_r, 0) &&
+              inspect_near_used(&g_r, 0) && !inspect_near_valid(&g_r, 1),
+          "Clear near chosen for P1 to P2 (refused after the last point)");
+    g_m.use_near = 1;
+    g_m.near_impact = 9500; /* 1.0 mm behind the standby of P1, the nearer of the two */
+    check(inspect_recipe_check(&g_r, &g_m, -1, &bad) == NULL && inspect_clear_check(&g_r, &g_m, UPM, -1, &bad) == NULL,
+          "the recipe may run");
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && move_impact(0, &lo, &hi) &&
+              lo >= g_m.safe_impact - 20 && stood_at(hi, hi, g_m.clear_impact),
+          "load to P1: Impact from safe to Clear far while X and A move");
+    check(move_impact(1, &lo, &hi) && stood_at(lo, hi, g_m.near_impact),
+          "P1 to P2: X and A moved with Impact at Clear near");
+    check(move_impact(2, &lo, &hi) && stood_at(lo, hi, g_m.clear_impact), "P2 to P3: by Clear far");
+    check(run(60000, NULL) && g_seq.st.done && g_seq.st.res[2].status == INSPECT_RES_DONE && !g_xa_moved_unsafe &&
+              at_load(),
+          "the cycle ends at the load position, all measured");
+    printf("    tact %u ms, %u ms with every move by Clear far\n", (unsigned)g_seq.st.run_ms, (unsigned)t_far);
+    check(g_seq.st.run_ms + 150 < t_far, "shorter tact time");
+
+    printf("The choice holds only for the move it was made for\n");
+    g_r.pt[1].pos[INSPECT_AX_X] += 10; /* P2 taught again a little elsewhere */
+    check(!inspect_near_valid(&g_r, 0) && start(INSPECT_RUN_DRY, -1, false) == INSPECT_ERR_NONE &&
+              move_impact(1, &lo, &hi) && stood_at(lo, hi, g_m.clear_impact) && run(60000, NULL) && g_seq.st.done,
+          "X of P2 changed: the choice no longer holds, P1 to P2 by Clear far (dry run)");
+    g_r.pt[1].pos[INSPECT_AX_X] -= 10;
+    check(inspect_near_valid(&g_r, 0), "X of P2 back as it was: it holds again");
+    inspect_recipe_move(&g_r, 1, 2);
+    check(!inspect_near_valid(&g_r, 0), "P2 and P3 swapped: P1 goes elsewhere now, the choice no longer holds");
+    inspect_recipe_move(&g_r, 2, 1);
+    check(inspect_near_valid(&g_r, 0), "swapped back: it holds");
+    g_r.pt[1].enabled = 0;
+    check(!inspect_near_used(&g_r, 0) && start(INSPECT_RUN_DRY, -1, false) == INSPECT_ERR_NONE &&
+              move_impact(2, &lo, &hi) && stood_at(lo, hi, g_m.clear_impact) && run(60000, NULL) && g_seq.st.done &&
+              !g_xa_moved_unsafe,
+          "P2 left out: P1 to P3 by Clear far");
+    g_r.pt[1].enabled = 1;
+    check(cycle(1) && g_seq.st.res[1].status == INSPECT_RES_DONE && !g_xa_moved_unsafe,
+          "a cycle of P2 alone: no move between points");
+
+    printf("Clear near without Clear far\n");
+    g_m.use_clear = 0;
+    check(start(INSPECT_RUN_DRY, -1, false) == INSPECT_ERR_NONE && move_impact(0, &lo, &hi) &&
+              hi <= g_m.safe_impact + 20 && move_impact(1, &lo, &hi) && stood_at(lo, hi, g_m.near_impact) &&
+              move_impact(2, &lo, &hi) && hi <= g_m.safe_impact + 20 && run(60000, NULL) && g_seq.st.done &&
+              !g_xa_moved_unsafe && at_load(),
+          "the chosen move by Clear near, the others with Impact at safe");
+    g_m.use_clear = 1;
+
+    printf("Stop while X and A move by Clear near\n");
+    g_wait_point = 1;
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_NONE && run(60000, moving_to) && moving_to(), "moving");
+    run(30, NULL);
+    inspect_seq_stop(&g_seq);
+    check(run(60000, NULL) && g_seq.st.state == INSPECT_ST_IDLE && impact_at(g_m.safe_impact) && !g_xa_moved_unsafe,
+          "Impact back at safe");
+    check(start(INSPECT_RUN_GOTO, -1, false) == INSPECT_ERR_NONE && run(60000, NULL) && at_load(), "back to load");
+
+    printf("Clear near or far taught wrong\n");
+    g_m.near_impact = 9600; /* 0.9 mm behind the standby of P1 */
+    const char *why = inspect_clear_check(&g_r, &g_m, UPM, -1, &bad);
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_RECIPE && why && strstr(why, "Clear near") && bad == 0,
+          "Clear near less than 1 mm behind the standby of P1: refused, about P1");
+    check(start(INSPECT_RUN_CYCLE, 2, false) == INSPECT_ERR_NONE && run(60000, NULL) && g_seq.st.done,
+          "a cycle of P3 alone does not use Clear near: it runs");
+    g_m.near_impact = 9500;
+    g_m.clear_impact = 5000;
+    g_r.pt[0].pos[INSPECT_AX_IMPACT] = 6300; /* Start of P1 1.3 mm in front of Clear far: standby 0.8 mm */
+    why = inspect_clear_check(&g_r, &g_m, UPM, -1, &bad);
+    check(start(INSPECT_RUN_CYCLE, -1, false) == INSPECT_ERR_RECIPE && why && strstr(why, "Clear far") && bad == 0,
+          "Clear far less than 1 mm behind a standby: refused, about that point");
+    g_r.pt[0].pos[INSPECT_AX_IMPACT] = 11000;
+    g_m.clear_impact = 6000;
+    g_m.near_impact = 5000;
+    why = inspect_recipe_check(&g_r, &g_m, -1, &bad);
+    check(start(INSPECT_RUN_DRY, -1, false) == INSPECT_ERR_RECIPE && why && strstr(why, "Clear near is behind Clear far"),
+          "Clear near behind Clear far: refused");
+    g_m.near_impact = 1000;
+    why = inspect_recipe_check(&g_r, &g_m, -1, &bad);
+    check(start(INSPECT_RUN_DRY, -1, false) == INSPECT_ERR_RECIPE && why && strstr(why, "Clear near is behind Ready"),
+          "Clear near behind safe: refused");
+
+    g_r.pt[0].near_next = 1;
+    g_r.pt[0].near_key = 0;
+    g_r.pt[1].near_next = 0;
+    g_r.pt[1].near_key = 0x1234;
+    inspect_recipe_sanitize(&g_r);
+    check(!inspect_near_valid(&g_r, 0) && g_r.pt[1].near_key == 0, "a stored choice without its key does not hold");
+    g_r = keep_r;
+    g_m = keep_m;
+}
+
 static void test_not_homed(void)
 {
     printf("Axis lost its home (bus restart)\n");
@@ -1362,6 +1667,8 @@ int main(void)
     test_test_point();
     test_hold_and_emergency();
     test_fixture();
+    test_clear();
+    test_clear_near();
     test_not_homed();
     printf("\n%d checks, %d failed\n", g_checks, g_fail);
 #ifdef SEQ_LOG

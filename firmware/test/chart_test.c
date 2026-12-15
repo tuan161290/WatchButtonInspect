@@ -162,8 +162,8 @@ static void test_pt(void)
     CHECK(strstr(s_line, "\"release\":[null,null") != NULL, "no release yet");
     CHECK(strstr(s_line, "\"pos\":[-0.494,") != NULL, "position of the first bin: 0.5 mm before Start");
     CHECK(strstr(s_line, "\"contact\":5.0,\"dwell\":200,\"limit\":1000.0,\"mode\":0,\"stroke\":0.600,"
-                         "\"cmax\":35.0,\"cdrop\":10.0,\"crise\":20.0") != NULL,
-          "Click: 0.6 mm past the contact, limit 1000 gf, OK below 35 %%, drop 10, rise 20: %s", s_line);
+                         "\"cmin\":35.0,\"fmin\":0.0,\"fmax\":0.0,\"cdrop\":10.0,\"crise\":20.0") != NULL,
+          "Click: 0.6 mm past the contact, limit 1000 gf, OK from 35 %%, Max Force off, drop 10, rise 20: %s", s_line);
     CHECK(strstr(s_line, "\"nz\"") == NULL && strstr(s_line, "\"zm") == NULL && strstr(s_line, "\"stop\"") == NULL,
           "no zone fields");
     CHECK(strstr(s_line, "\"rmode\":0,\"ck\":0,\"ca\":null,\"cb\":null,\"cpct\":null") != NULL,
@@ -206,7 +206,8 @@ static void test_pt(void)
     st.res[0].click_a_gf = st.res[0].click_b_gf = st.res[0].click_pct = -1e9f;
     st.res[0].click_a_mm = st.res[0].click_b_mm = -1e9f;
     c.click_ms[0] = c.click_ms[1] = -1e9f;
-    r.pt[0].press.stroke_mm = r.pt[0].press.click_max_pct = -1e9f;
+    r.pt[0].press.stroke_mm = r.pt[0].press.click_min_pct = -1e9f;
+    r.pt[0].press.force_min_gf = r.pt[0].press.force_max_gf = -1e9f;
     r.pt[0].press.click_drop_gf = r.pt[0].press.click_rise_gf = r.pt[0].press.limit_gf = r.pt[0].press.contact_gf = -1e9f;
     n = chartlink_pt_line(s_line, sizeof(s_line), 0, &r, &st, &c);
     CHECK(n > 0, "the longest line fits in CHARTLINK_LINE_MAX (%u)", (unsigned)CHARTLINK_LINE_MAX);
@@ -248,12 +249,12 @@ static void demo(const char *path)
                     res->mode = r.pt[i].press.mode;
                     res->peak_gf = i == 1 ? 0.95f * button_gf(1.0f, 1.0f, 70.0f) : 150.0f * p.scale;
                     res->travel_mm = i == 1 ? 1.0f : 0.35f; /* past the contact (see demo_press) */
-                    if (i != 1) { /* A at 0.25 mm, B at 0.33 mm: P1 falls 20 % (OK), P3 47 % (NG) */
+                    if (i != 1) { /* A at 0.25 mm, B at 0.33 mm: P1 falls 20 % (NG), P3 47 % (OK; OK from 35 %) */
                         res->click = true;
                         res->click_a_gf = 150.0f * p.scale;
                         res->click_b_gf = (150.0f - p.fall) * p.scale;
                         res->click_pct = 100.0f * p.fall / 150.0f;
-                        res->verdict = res->click_pct < r.pt[i].press.click_max_pct ? INSPECT_V_OK : INSPECT_V_NG;
+                        res->verdict = res->click_pct >= r.pt[i].press.click_min_pct ? INSPECT_V_OK : INSPECT_V_NG;
                         res->click_a_mm = 0.25f;
                         res->click_b_mm = 0.33f;
                         c[i].click_ms[0] = 750.0f;

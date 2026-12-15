@@ -195,18 +195,29 @@ static void point_line(const inspect_seq_t *s, int i)
     char nm[INSPECT_NAME_LEN + 8];
     const inspect_point_t *p = &s->r.pt[i];
     const inspect_press_t *q = &p->press;
-    char opt[64];
+    char opt[128];
     if (q->mode == INSPECT_MODE_CLICK) {
-        snprintf(opt, sizeof(opt), "Click: OK below %.1f %%, drop %.1f, rise %.1f gf", (double)q->click_max_pct,
-                 (double)q->click_drop_gf, (double)q->click_rise_gf);
+        char rng[48] = "A not judged";
+        if (q->force_min_gf > 0.0f || q->force_max_gf > 0.0f) {
+            const char *k = inspect_press_key_text(q);
+            snprintf(rng, sizeof(rng), "%s%sA %.0f..%.0f gf", k, *k ? " " : "", (double)q->force_min_gf,
+                     (double)q->force_max_gf);
+        }
+        snprintf(opt, sizeof(opt), "Click: OK at %.1f %% or above, %s, drop %.1f, rise %.1f gf",
+                 (double)q->click_min_pct, rng, (double)q->click_drop_gf, (double)q->click_rise_gf);
     } else {
         snprintf(opt, sizeof(opt), "Linear, dwell %u ms", q->dwell_ms);
     }
+    const char *near = !p->near_next                   ? ""
+                       : !inspect_near_valid(&s->r, i) ? "; Clear near chosen, but X/A changed since: not used"
+                       : !inspect_near_used(&s->r, i)  ? "; Clear near to the next point (not in this run)"
+                       : s->m.use_near                 ? "; to the next point by Clear near"
+                                                       : "; Clear near chosen, not taught: by Clear far";
     lprintf("  %s%s: X %.4f, A %.4f, Start %.4f, %s, at most %.3f mm past the contact at %.2f mm/s, contact "
-            "%.1f gf, limit %.0f gf, x%u",
+            "%.1f gf, limit %.0f gf, x%u%s",
             pname(&s->r, i, nm, sizeof(nm)), p->enabled ? "" : " (off)", P(AX_X, p->pos[AX_X]), P(AX_A, p->pos[AX_A]),
             P(AX_I, p->pos[AX_I]), opt, (double)q->stroke_mm, (double)q->press_mm_s, (double)q->contact_gf,
-            (double)q->limit_gf, q->repeat);
+            (double)q->limit_gf, q->repeat, near);
 }
 
 /* X and A from the point being worked on, units: "X +0, A -3" */
@@ -239,11 +250,12 @@ static void result_line(const inspect_seq_t *s, int i)
         snprintf(what, sizeof(what), "; Linear");
     }
     const char *v = inspect_verdict_text(r->verdict);
-    char nm[INSPECT_NAME_LEN + 8];
-    lprintf("    %s %s: contact %+.3f mm from Start, travel %.3f mm, peak %.1f gf, %u press(es), %s%s%s%s",
+    char nm[INSPECT_NAME_LEN + 8], why[80];
+    inspect_result_why(&s->r.pt[i].press, r, why, sizeof(why));
+    lprintf("    %s %s: contact %+.3f mm from Start, travel %.3f mm, peak %.1f gf, %u press(es), %s%s%s%s%s%s%s",
             pname(&s->r, i, nm, sizeof(nm)), status[r->status < 3 ? r->status : 0], (double)r->contact_mm,
-            (double)r->travel_mm, (double)r->peak_gf, r->presses, v[0] ? v : "not judged",
-            r->no_contact ? ", not touched" : "", lim, what);
+            (double)r->travel_mm, (double)r->peak_gf, r->presses, v[0] ? v : "not judged", why[0] ? " (" : "", why,
+            why[0] ? ")" : "", r->no_contact ? ", not touched" : "", lim, what);
 }
 
 /* ---- What happens in a run ---- */
@@ -280,16 +292,26 @@ static void run_begin(const inspect_seq_t *s, const inspect_in_t *in, const ecat
         }
     }
     char fixture[40];
+    char clear[64];
+    const size_t k = (size_t)(s->m.use_clear ? snprintf(clear, sizeof(clear), ", clear far %.4f", P(AX_I, s->m.clear_impact))
+                                             : snprintf(clear, sizeof(clear), ", no clear far"));
+    if (s->m.use_near) {
+        snprintf(clear + k, sizeof(clear) - k, ", clear near %.4f", P(AX_I, s->m.near_impact));
+    } else {
+        snprintf(clear + k, sizeof(clear) - k, ", no clear near");
+    }
     if (s->m.use_clamp) {
         snprintf(fixture, sizeof(fixture), "clamp %u ms + fix %u ms", s->m.clamp_ms, s->m.fix_ms);
     } else {
         snprintf(fixture, sizeof(fixture), "fix only, %u ms", s->m.fix_ms);
     }
-    lprintf("  Machine: settle %u ms, tare %u ms, standby %.3f mm before Start, collision %.0f gf, %s; speed X %u%%, "
-            "A %u%%, Impact %u%%; Impact %+d towards the button, safe %.4f",
-            s->m.settle_ms, s->m.tare_ms, (double)s->m.approach_mm, (double)s->m.collision_gf, fixture,
+    lprintf("  Machine: settle %u ms, tare %u ms, standby %.3f mm before Start, contact searched up to %.3f mm past "
+            "Start, collision %.0f gf, %s; speed X %u%%, A %u%%, Impact %u%%; Impact %+d towards the button, "
+            "safe %.4f%s",
+            s->m.settle_ms, s->m.tare_ms, (double)s->m.approach_mm, (double)s->m.search_mm, (double)s->m.collision_gf,
+            fixture,
             s->m.rapid_pct[AX_X], s->m.rapid_pct[AX_A], s->m.rapid_pct[AX_I], s->m.impact_dir,
-            P(AX_I, s->m.safe_impact));
+            P(AX_I, s->m.safe_impact), clear);
     if (in->force_ok) {
         snprintf(force, sizeof(force), "%.1f gf", (double)in->force_gf);
     } else {

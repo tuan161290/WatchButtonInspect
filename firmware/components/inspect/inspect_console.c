@@ -3,6 +3,7 @@
  * (console task, core 0). Points are numbered from 1, as on the HMI.
  */
 
+#include <ctype.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -40,19 +41,26 @@ static void usage(void)
            "insp add [name]                   new point at the end, at the current axis positions\n"
            "insp ins <n> [name]               new point before point n\n"
            "insp del <n> | mv <n> <to> | name <n> <text> | on <n> | off <n>\n"
+           "insp near <n> <on|off>            move from point n to n+1 by Clear near (on) or Clear far (off);\n"
+           "                                  holds while X and A of both points stay as they are now\n"
            "insp teach <n> [x|a|start]        current position(s) into point n; default: X, A and Start\n"
            "                                  (probe just on the button)\n"
            "insp pos <n> <x|a|start> <v>      a position of point n in the axis' unit (mm, deg or rev)\n"
            "insp set <n|all> <key> <value>    press settings: mode (click | linear: takes the customer's travel\n"
            "                                  and limit), stroke (mm past the contact), vpress (mm/s), contact,\n"
-           "                                  limit (gf), dwell (ms, Linear), repeat, clickmax (%%: OK below),\n"
-           "                                  drop (gf: the click), rise (gf: after B)\n"
+           "                                  limit (gf), dwell (ms, Linear), repeat, clickmin (%%: OK at or above),\n"
+           "                                  drop (gf: the click), rise (gf: after B), fmin / fmax (gf: range of\n"
+           "                                  the top A, Max Force; 0 not judged), key (side 300-380 | crown\n"
+           "                                  330-410 | none)\n"
            "insp machine                      machine setup\n"
            "insp machine axis <x|a|i> <name>  axis of a role (AX1 ...)\n"
            "insp machine ready                teach Ready (HMI Teaching): Impact safe and X-A load position at once\n"
            "insp machine safe | load          teach only Impact safe / only the X-A load position\n"
+           "insp machine clear <far|near> [off]   teach Clear far (Impact here: X and A make every move of\n"
+           "                                  a cycle) or Clear near (only the moves chosen with 'insp near') /\n"
+           "                                  not used (Clear far off: back to safe; Clear near off: Clear far)\n"
            "insp machine dir <+|->            sign of the Impact position towards the button\n"
-           "insp machine <rapid_x|rapid_a|rapid_i (%%)|settle|tare (ms)|collision (gf)|approach (mm)|clamp|fix (ms)> <value>\n"
+           "insp machine <rapid_x|rapid_a|rapid_i (%%)|settle|tare (ms)|collision (gf)|approach|search (mm)|clamp|fix (ms)> <value>\n"
            "insp machine clamp <on|off>       the clamp solenoid holds the watch too / only fix does (default)\n"
            "insp recipe [1..%d]               show or select the recipe slot\n"
            "insp recipe name <text>\n",
@@ -136,12 +144,22 @@ static void print_point(int i)
     printf(" | Impact start %.3f %s, %s, at most %.3f mm past the contact\n", (double)p->pos[INSPECT_AX_IMPACT] / upp,
            unit, inspect_mode_text(q->mode), (double)q->stroke_mm);
     if (q->mode == INSPECT_MODE_CLICK) {
-        printf("     click: OK below %.1f %%, drop %.1f gf, rise after B %.1f gf\n", (double)q->click_max_pct,
-               (double)q->click_drop_gf, (double)q->click_rise_gf);
+        printf("     click: OK at %.1f %% or above, ", (double)q->click_min_pct);
+        if (q->force_min_gf > 0.0f || q->force_max_gf > 0.0f) {
+            printf("Max Force %.0f..%.0f gf (%s), ", (double)q->force_min_gf, (double)q->force_max_gf,
+                   *inspect_press_key_text(q) ? inspect_press_key_text(q) : "own range");
+        } else {
+            printf("Max Force not judged, ");
+        }
+        printf("drop %.1f gf, rise after B %.1f gf\n", (double)q->click_drop_gf, (double)q->click_rise_gf);
     }
     printf("     press %.2f mm/s | contact %.1f, limit %.0f gf | ", (double)q->press_mm_s, (double)q->contact_gf,
            (double)q->limit_gf);
     printf("dwell %u ms, x%u\n", q->dwell_ms, q->repeat);
+    if (p->near_next) {
+        printf("     to P%d by Clear near%s\n", i + 2,
+               inspect_near_valid(&s_r, i) ? "" : ": NOT USED, X or A of these points changed since ('insp near' again)");
+    }
 }
 
 static int cmd_list(void)
@@ -203,15 +221,17 @@ static int cmd_status(void)
         if (r->status == INSPECT_RES_NONE) {
             continue;
         }
-        printf("  %2d %-15s %-6s contact %+.3f mm from Start, travel %.3f mm past it, peak %.1f gf, %u press(es)\n",
+        printf("  %2d %-15s %-6s contact %+.3f mm from Start, travel %.3f mm past it, peak %.1f gf, %u press(es),"
+               " %.1f s\n",
                i + 1, s_r.pt[i].name, res_text[r->status < 3 ? r->status : 0], (double)r->contact_mm,
-               (double)r->travel_mm, (double)r->peak_gf, r->presses);
+               (double)r->travel_mm, (double)r->peak_gf, r->presses, r->ms / 1000.0);
         if (r->verdict == INSPECT_V_NONE) {
             continue;
         }
         if (r->mode == INSPECT_MODE_CLICK) {
-            printf("     %s%s%s, click: ", inspect_verdict_text(r->verdict), r->no_contact ? " (button not touched)" : "",
-                   r->limit_hit ? " (limit force)" : "");
+            char why[80];
+            inspect_result_why(&s_r.pt[i].press, r, why, sizeof(why));
+            printf("     %s%s%s%s, click: ", inspect_verdict_text(r->verdict), why[0] ? " (" : "", why, why[0] ? ")" : "");
             if (r->click) {
                 printf("A %.1f gf at %+.3f mm, B %.1f gf at %+.3f mm, %.1f %%\n", (double)r->click_a_gf,
                        (double)r->click_a_mm, (double)r->click_b_gf, (double)r->click_b_mm, (double)r->click_pct);
@@ -305,8 +325,14 @@ static bool set_press(inspect_press_t *q, const char *key, double v)
         q->repeat = v < 1 ? 1 : v > INSPECT_REPEAT_MAX ? INSPECT_REPEAT_MAX : (uint8_t)v;
     } else if (strcmp(key, "mode") == 0) {
         inspect_press_set_mode(q, (int)v);
-    } else if (strcmp(key, "clickmax") == 0) {
-        q->click_max_pct = (float)v;
+    } else if (strcmp(key, "clickmin") == 0) {
+        q->click_min_pct = (float)v;
+    } else if (strcmp(key, "fmin") == 0) {
+        q->force_min_gf = (float)v;
+    } else if (strcmp(key, "fmax") == 0) {
+        q->force_max_gf = (float)v;
+    } else if (strcmp(key, "key") == 0) {
+        return inspect_press_set_key(q, (char)v);
     } else if (strcmp(key, "drop") == 0) {
         q->click_drop_gf = (float)v;
     } else if (strcmp(key, "rise") == 0) {
@@ -336,6 +362,13 @@ static int cmd_set(const char *who, const char *key, const char *value)
             printf("Mode: click or linear.\n");
             return 1;
         }
+    } else if (strcmp(key, "key") == 0) { /* key: a word, passed on as its first letter */
+        const char c = (char)tolower((unsigned char)value[0]);
+        if (c != 's' && c != 'c' && c != 'n') {
+            printf("Key: side (300-380 gf), crown (330-410 gf) or none.\n");
+            return 1;
+        }
+        v = c;
     } else if (!parse_num(value, &v)) {
         usage();
         return 1;
@@ -367,10 +400,25 @@ static void print_machine(void)
     printf(" (load), ");
     print_pos(INSPECT_AX_IMPACT, s_m.safe_impact);
     printf(" (safe) | towards the button: %s", s_m.impact_dir > 0 ? "+" : "-");
+    if (s_m.use_clear) {
+        printf("\nClear far: ");
+        print_pos(INSPECT_AX_IMPACT, s_m.clear_impact);
+        printf(" (cycles back off to here between points; X and A move with Impact here)");
+    } else {
+        printf("\nClear far: not taught (cycles back off to safe between points)");
+    }
+    if (s_m.use_near) {
+        printf("\nClear near: ");
+        print_pos(INSPECT_AX_IMPACT, s_m.near_impact);
+        printf(" (only the moves chosen with 'insp near')");
+    } else {
+        printf("\nClear near: not taught (every move by Clear far)");
+    }
     printf("\nSpeed between points: X %u %%, A %u %%, Impact %u %% of Max speed (Settings > Servo)\n",
            s_m.rapid_pct[INSPECT_AX_X], s_m.rapid_pct[INSPECT_AX_A], s_m.rapid_pct[INSPECT_AX_IMPACT]);
-    printf("Settle %u ms, tare %u ms, collision %.0f gf, standby %.3f mm before Start\n", s_m.settle_ms, s_m.tare_ms,
-           (double)s_m.collision_gf, (double)s_m.approach_mm);
+    printf("Settle %u ms, tare %u ms, collision %.0f gf, standby %.3f mm before Start, contact searched up to "
+           "%.3f mm past Start\n",
+           s_m.settle_ms, s_m.tare_ms, (double)s_m.collision_gf, (double)s_m.approach_mm, (double)s_m.search_mm);
     if (s_m.use_clamp) {
         printf("Fixture: clamp %u ms, then fix %u ms\n", s_m.clamp_ms, s_m.fix_ms);
     } else {
@@ -414,6 +462,35 @@ static int cmd_machine(int argc, char **argv)
             return 1;
         }
         s_m.safe_impact = s_v.ax[INSPECT_AX_IMPACT].pos;
+    } else if (strcmp(op, "clear") == 0 && argc == 5 && strcmp(argv[4], "off") == 0 &&
+               (strcmp(argv[3], "far") == 0 || strcmp(argv[3], "near") == 0)) {
+        *(argv[3][0] == 'f' ? &s_m.use_clear : &s_m.use_near) = 0;
+    } else if (strcmp(op, "clear") == 0 && argc == 4 && (strcmp(argv[3], "far") == 0 || strcmp(argv[3], "near") == 0)) {
+        const bool far = argv[3][0] == 'f';
+        const int32_t now = s_v.ax[INSPECT_AX_IMPACT].pos;
+        if (!s_v.ax[INSPECT_AX_IMPACT].present || !s_v.ax[INSPECT_AX_IMPACT].homed) {
+            printf("Impact is not homed: nothing taught.\n");
+            return 1;
+        }
+        if (inspect_impact_past(&s_m, now, s_m.safe_impact)) {
+            printf("Impact is behind safe here: a Clear must lie between safe and the points.\n");
+            return 1;
+        }
+        if (!far && s_m.use_clear && inspect_impact_past(&s_m, now, s_m.clear_impact)) {
+            printf("Impact is behind Clear far here: Clear near must lie in front of it.\n");
+            return 1;
+        }
+        if (far && s_m.use_near && inspect_impact_past(&s_m, s_m.near_impact, now)) {
+            printf("Impact is in front of Clear near here: Clear far must lie behind it.\n");
+            return 1;
+        }
+        if (far) {
+            s_m.clear_impact = now;
+            s_m.use_clear = 1;
+        } else {
+            s_m.near_impact = now;
+            s_m.use_near = 1;
+        }
     } else if (strcmp(op, "load") == 0 && argc == 3) {
         for (int role = INSPECT_AX_X; role <= INSPECT_AX_A; role++) {
             if (!s_v.ax[role].present || !s_v.ax[role].homed) {
@@ -441,6 +518,8 @@ static int cmd_machine(int argc, char **argv)
             s_m.collision_gf = (float)v;
         } else if (strcmp(op, "approach") == 0) {
             s_m.approach_mm = (float)v;
+        } else if (strcmp(op, "search") == 0) {
+            s_m.search_mm = (float)v;
         } else if (strcmp(op, "clamp") == 0) {
             s_m.clamp_ms = v > INSPECT_SETTLE_MS_MAX ? INSPECT_SETTLE_MS_MAX : (uint16_t)v;
         } else if (strcmp(op, "fix") == 0) {
@@ -591,6 +670,11 @@ static int cmd_insp(int argc, char **argv)
     } else if (strcmp(op, "name") == 0 && argc == 4) {
         memset(s_r.pt[i].name, 0, sizeof(s_r.pt[i].name));
         strncpy(s_r.pt[i].name, argv[3], sizeof(s_r.pt[i].name) - 1);
+    } else if (strcmp(op, "near") == 0 && argc == 4 && (strcmp(argv[3], "on") == 0 || strcmp(argv[3], "off") == 0)) {
+        if (!inspect_near_set(&s_r, i, strcmp(argv[3], "on") == 0)) {
+            printf("Point %d is the last one: no move after it.\n", i + 1);
+            return 1;
+        }
     } else if ((strcmp(op, "on") == 0 || strcmp(op, "off") == 0) && argc == 3) {
         s_r.pt[i].enabled = op[1] == 'n';
     } else if (strcmp(op, "pos") == 0 && argc == 5 && parse_what(argv[3]) >= 0) {

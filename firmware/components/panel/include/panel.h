@@ -154,6 +154,24 @@ esp_err_t panel_brake_hold(const char **why);
  *  closes it again (0.025 rev = 0.1 mm on the 4 mm screw of Z). */
 #define PANEL_BRAKE_DRIFT_REV 0.025f
 #define PANEL_BRAKE_MAX_S   60
+/** Why the START buttons last started nothing (the user, 2026-12-14: the HMI says what is missing). */
+typedef enum {
+    PANEL_REFUSED_NONE,
+    PANEL_REFUSED_TWO_HAND, /*!< the two START buttons not pressed together */
+    PANEL_REFUSED_STOP,     /*!< STOP or EMG STOP active */
+    PANEL_REFUSED_FORCED,   /*!< outputs forced from the IO monitor */
+    PANEL_REFUSED_RUN,      /*!< inspect_run() refused the cycle: `err`, `why` */
+} panel_refused_t;
+
+typedef struct {
+    uint32_t seq; /*!< counts the refusals since start-up, 0: none */
+    uint8_t kind; /*!< panel_refused_t */
+    uint8_t err;  /*!< inspect_err_t of PANEL_REFUSED_RUN */
+    char why[96]; /*!< inspect_run()'s detail, "" if none */
+} panel_refusal_t;
+
+/** The last start the START buttons refused. */
+void panel_last_refusal(panel_refusal_t *out);
 
 /** Every lamp on for `ms` (wiring check); buzzer and solenoids are not touched. */
 void panel_lamp_test(unsigned ms);

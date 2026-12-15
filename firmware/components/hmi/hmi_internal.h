@@ -205,7 +205,8 @@ void hmi_lamp_set(lv_obj_t *lamp, bool on, uint32_t color);
 /** Card title: 14 px semibold. */
 lv_obj_t *hmi_card_title(lv_obj_t *card, const char *text);
 
-/** Modal confirmation on the top layer. `cb` gets true for the OK button. */
+/** Modal confirmation on the top layer. `cb` gets true for the OK button; with `cb` NULL a message with
+ *  the OK button only. */
 typedef void (*hmi_confirm_cb_t)(bool ok, void *user);
 void hmi_confirm(const char *title, const char *body, const char *ok_text, bool danger, hmi_confirm_cb_t cb,
                  void *user);
@@ -339,6 +340,17 @@ void hmi_shell_show(hmi_page_t page);
 /** Build `page` again even when it is the one shown (Manual view changes). */
 void hmi_shell_reshow(hmi_page_t page);
 hmi_page_t hmi_shell_page(void);
+/** Show or hide the navigation rail (the menu button of the title bar): hidden, the page takes the
+ *  full width. Not kept over a restart. */
+void hmi_shell_set_rail(bool shown);
+bool hmi_shell_rail_shown(void);
+
+/** Longest machine name (Settings), in bytes. */
+#define HMI_MACHINE_NAME_MAX 32
+/** The machine name of the title bar: the one set in Settings, else CONFIG_HMI_MACHINE_NAME. */
+const char *hmi_machine_name(void);
+/** Keep `name` (1..HMI_MACHINE_NAME_MAX bytes) in the machine store and show it in the title bar. */
+esp_err_t hmi_machine_name_set(const char *name);
 
 /** Machine mode/state shown in the title-bar chips. */
 void hmi_shell_set_machine(bool auto_mode, bool running);
@@ -379,11 +391,12 @@ typedef void (*hmi_brake_say_t)(const char *text, bool bad);
  *  NULL if this firmware has no brake output. */
 lv_obj_t *hmi_brake_button(lv_obj_t *parent, int32_t w, int32_t h, hmi_brake_say_t say);
 /** Company logo (user, 2026-12-08: HOYEON), ARGB8888 at the size shown (hmi_logo.c, made by
- *  tools/hmi_logo/make_logo.py): the mark 28 px high (title bar), 44 px (Settings), mark and name 170 px (About). */
-extern const lv_image_dsc_t hmi_logo_small, hmi_logo_mark, hmi_logo_full;
-/** The watch seen from the top (user, 2026-12-14, as on the horizontal machine), RGB565 171 x 174 on the
- *  7" (hmi_watch_img.c, made by tools/hmi_watch/make_watch.py): Home marks its keys with the result of
- *  their point. */
+ *  tools/hmi_logo/make_logo.py), on the 7": mark and name 76 px high (top-left corner over the rail) and
+ *  46 px (title bar, rail hidden), the mark 55 px (Settings), mark and name 213 px (About). */
+extern const lv_image_dsc_t hmi_logo_corner, hmi_logo_bar, hmi_logo_mark, hmi_logo_full;
+
+/** The watch seen from the top (user, 2026-12-14), RGB565 273 x 278 on the 7" (hmi_watch_img.c, made by
+ *  tools/hmi_watch/make_watch.py): Home marks its buttons with the result of their point. */
 extern const lv_image_dsc_t hmi_watch_img;
 
 /** The Timers dialog (title bar): the fixed waits of the cycle in the machine setup (hmi_timers.c). */
@@ -410,7 +423,7 @@ typedef enum {
     HMI_SET_IO, /* IO monitor (hmi_page_io.c), off the rail on the 4" layout */
     HMI_SET_LOADCELL, /* Load cell: live reading and calibration (hmi_page_loadcell.c) */
     HMI_SET_RESULT, /* Results: USB flash disk, QR scanner, clock, counter (hmi_page_result.c) */
-    HMI_SET_PRESS,  /* Impact press: standby of every point, the Timers (hmi_page_press.c) */
+    HMI_SET_PRESS,  /* Impact press: standby and contact search of every point (hmi_page_press.c) */
     HMI_SET_COUNT,
 } hmi_settings_sub_t;
 
@@ -430,7 +443,7 @@ void hmi_servo_create(lv_obj_t *root, lv_obj_t *head);
 void hmi_loadcell_create(lv_obj_t *root, lv_obj_t *head);
 /** Settings > Results and USB (hmi_page_result.c). */
 void hmi_result_create(lv_obj_t *root, lv_obj_t *head);
-/** Settings > Impact press: standby, the Timers (hmi_page_press.c). */
+/** Settings > Impact press: standby and contact search (hmi_page_press.c). */
 void hmi_press_create(lv_obj_t *root, lv_obj_t *head);
 
 /** Settings > About: memory, firmware, chip, uptime (hmi_page_info.c). */

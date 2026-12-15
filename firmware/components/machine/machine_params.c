@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "machine_lock.h"
 #include "machine_params.h"
 #include "machine_store.h"
 
@@ -20,19 +21,22 @@ static const char *TAG = "machine";
 #define MAX_AXES     16
 
 static SemaphoreHandle_t s_lock;
+static UBaseType_t s_lock_own; /* machine_lock.h */
 
+/* The LVGL task reads these, and the inspection lock's holder too (inspect_run(), at that lock's
+ * priority): whoever holds this one runs at the same fixed priority (machine_lock.h, 2026-12-14). */
 static void lock(void)
 {
     if (s_lock == NULL) {
         s_lock = xSemaphoreCreateMutex();
         configASSERT(s_lock);
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    machine_lock_take(s_lock, &s_lock_own);
 }
 
 static void unlock(void)
 {
-    xSemaphoreGive(s_lock);
+    machine_lock_give(s_lock, s_lock_own);
 }
 
 static float clampf(float v, float lo, float hi)

@@ -14,6 +14,7 @@
 #   - Settings > Load cell: live reading and calibration, with or without a weight (hmi_page_loadcell.c);
 #   - no tearing: two frame buffers swapped at the frame boundary (hmi_flip.c, 2026-12-01);
 #   - Settings > Results: USB flash disk, QR scanner, clock, counter (hmi_page_result.c);
+#   - Settings > Impact press: standby and contact search of every point (hmi_page_press.c);
 #   - Main = inspection page, Teaching = measuring points of the recipe
 #     (hmi_page_main.c, hmi_page_teach.c, both rewritten).
 # A fix in EthercatHMI's hmi does not reach this copy by itself: carry it over by hand.

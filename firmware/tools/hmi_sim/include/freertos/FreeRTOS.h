@@ -9,3 +9,4 @@ typedef unsigned int UBaseType_t;
 #define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
 #define portMAX_DELAY ((TickType_t)0xffffffffu)
 #define configASSERT(x) ((void)(x))
+#define configUSE_TRACE_FACILITY 1

@@ -12,6 +12,7 @@
 #include "freertos/semphr.h"
 #include "machine_alarm.h"
 #include "machine_clock.h"
+#include "machine_lock.h"
 
 static const char *TAG = "alarm";
 
@@ -23,6 +24,19 @@ static int s_hist_head;             /* next write */
 static int s_hist_n;
 static uint32_t s_next_id = 1;
 static atomic_uint s_gen;
+static UBaseType_t s_lock_own; /* machine_lock.h */
+
+/* The panel and inspection tasks raise alarms while the LVGL task reads them: whoever holds the lock runs
+ * at a fixed priority (machine_lock.h, 2026-12-14). */
+static void lock(void)
+{
+    machine_lock_take(s_lock, &s_lock_own);
+}
+
+static void unlock(void)
+{
+    machine_lock_give(s_lock, s_lock_own);
+}
 
 static int64_t now_stamp(void)
 {
@@ -90,7 +104,7 @@ void machine_alarm_update(const machine_alarm_spec_t *spec, bool active)
     if (s_lock == NULL || spec == NULL || spec->code == NULL) {
         return;
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    lock();
     int i = find(spec->code);
     if (active) {
         if (i >= 0 && s_list[i].active) {
@@ -125,7 +139,7 @@ void machine_alarm_update(const machine_alarm_spec_t *spec, bool active)
         }
         changed();
     }
-    xSemaphoreGive(s_lock);
+    unlock();
 }
 
 void machine_alarm_ack(uint32_t id)
@@ -133,7 +147,7 @@ void machine_alarm_ack(uint32_t id)
     if (s_lock == NULL) {
         return;
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    lock();
     for (int i = 0; i < s_n; i++) {
         if (s_list[i].id == id && !s_list[i].acked) {
             s_list[i].acked = true;
@@ -144,7 +158,7 @@ void machine_alarm_ack(uint32_t id)
             break;
         }
     }
-    xSemaphoreGive(s_lock);
+    unlock();
 }
 
 void machine_alarm_ack_all(void)
@@ -152,7 +166,7 @@ void machine_alarm_ack_all(void)
     if (s_lock == NULL) {
         return;
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    lock();
     bool any = false;
     for (int i = s_n - 1; i >= 0; i--) {
         if (!s_list[i].acked) {
@@ -166,7 +180,7 @@ void machine_alarm_ack_all(void)
     if (any) {
         changed();
     }
-    xSemaphoreGive(s_lock);
+    unlock();
 }
 
 machine_alarm_state_t machine_alarm_state(const machine_alarm_t *a)
@@ -182,12 +196,12 @@ int machine_alarm_list(machine_alarm_t *out, int max)
     if (s_lock == NULL) {
         return 0;
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    lock();
     int n = 0;
     for (int i = s_n - 1; i >= 0 && n < max; i--) {
         out[n++] = s_list[i];
     }
-    xSemaphoreGive(s_lock);
+    unlock();
     return n;
 }
 
@@ -196,13 +210,13 @@ int machine_alarm_history(machine_alarm_t *out, int max)
     if (s_lock == NULL) {
         return 0;
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    lock();
     int n = 0;
     for (int k = 0; k < s_hist_n && n < max; k++) {
         const int i = (s_hist_head - 1 - k + MACHINE_ALARM_HISTORY_MAX) % MACHINE_ALARM_HISTORY_MAX;
         out[n++] = s_hist[i];
     }
-    xSemaphoreGive(s_lock);
+    unlock();
     return n;
 }
 
@@ -210,13 +224,13 @@ void machine_alarm_counts(int *total, int *errors, int *unacked)
 {
     int t = 0, e = 0, u = 0;
     if (s_lock) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
+        lock();
         t = s_n;
         for (int i = 0; i < s_n; i++) {
             e += s_list[i].sev == MACHINE_ALARM_ERROR;
             u += !s_list[i].acked;
         }
-        xSemaphoreGive(s_lock);
+        unlock();
     }
     if (total) {
         *total = t;

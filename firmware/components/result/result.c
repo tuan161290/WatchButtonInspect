@@ -28,6 +28,7 @@
 #include "inspect.h"
 #include "machine_alarm.h"
 #include "machine_clock.h"
+#include "machine_lock.h"
 #include "machine_store.h"
 #include "result.h"
 #include "sdkconfig.h"
@@ -68,6 +69,7 @@ typedef struct {
 
 static QueueHandle_t s_q;
 static SemaphoreHandle_t s_lock;
+static UBaseType_t s_lock_own; /* machine_lock.h */
 /* Guarded by s_lock */
 static result_cfg_t s_cfg = {.baud = 9600};
 static EXT_RAM_BSS_ATTR result_status_t s_st;
@@ -91,14 +93,16 @@ static bool s_cut;           /* its last line has no end (power cut while writin
 static int64_t s_retry_at;
 static int64_t s_cnt_saved;
 
+/* The inspection task (a run finished) and the LVGL task take it: whoever holds it runs at a fixed
+ * priority (machine_lock.h, 2026-12-14). */
 static void lock(void)
 {
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    machine_lock_take(s_lock, &s_lock_own);
 }
 
 static void unlock(void)
 {
-    xSemaphoreGive(s_lock);
+    machine_lock_give(s_lock, s_lock_own);
 }
 
 static void wake(void)

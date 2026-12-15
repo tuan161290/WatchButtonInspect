@@ -302,6 +302,27 @@ static void on_edge(int i, bool active)
     }
 }
 
+/* The last refused start, read by the HMI (panel_last_refusal) */
+static portMUX_TYPE s_ref_lock = portMUX_INITIALIZER_UNLOCKED;
+static panel_refusal_t s_ref;
+
+static void refused(panel_refused_t kind, inspect_err_t err, const char *why)
+{
+    taskENTER_CRITICAL(&s_ref_lock);
+    s_ref.seq++;
+    s_ref.kind = (uint8_t)kind;
+    s_ref.err = (uint8_t)err;
+    strlcpy(s_ref.why, why ? why : "", sizeof(s_ref.why));
+    taskEXIT_CRITICAL(&s_ref_lock);
+}
+
+void panel_last_refusal(panel_refusal_t *out)
+{
+    taskENTER_CRITICAL(&s_ref_lock);
+    *out = s_ref;
+    taskEXIT_CRITICAL(&s_ref_lock);
+}
+
 static void two_hand(void)
 {
     const bool a = s_p.active[PANEL_IN_START_L], b = s_p.active[PANEL_IN_START_R];
@@ -317,14 +338,17 @@ static void two_hand(void)
     if (gap > TWO_HAND_US) {
         ESP_LOGW(TAG, "two-hand start refused: %lld ms between the two START buttons (max %d)", gap / 1000,
                  TWO_HAND_US / 1000);
+        refused(PANEL_REFUSED_TWO_HAND, INSPECT_ERR_NONE, NULL);
         return;
     }
     if (s_p.active[PANEL_IN_STOP] || s_p.active[PANEL_IN_EMG]) {
         ESP_LOGW(TAG, "start refused: STOP or EMG STOP is active%s", s_link.ok ? "" : " (IO board not answering)");
+        refused(PANEL_REFUSED_STOP, INSPECT_ERR_NONE, NULL);
         return;
     }
     if (s_p.force) {
         ESP_LOGW(TAG, "start refused: outputs are forced (IO monitor)");
+        refused(PANEL_REFUSED_FORCED, INSPECT_ERR_NONE, NULL);
         return;
     }
     const inspect_request_t rq = {.run = INSPECT_RUN_CYCLE, .point = -1};
@@ -332,6 +356,7 @@ static void two_hand(void)
     const inspect_err_t err = inspect_run(&rq, &why);
     if (err != INSPECT_ERR_NONE) {
         ESP_LOGW(TAG, "start refused: %s%s%s", inspect_err_text(err), *why ? ": " : "", why);
+        refused(PANEL_REFUSED_RUN, err, why);
         beep(2, 80);
     } else {
         ESP_LOGI(TAG, "cycle started from the buttons");
@@ -563,10 +588,20 @@ static void panel_task(void *arg)
                  "'mio stop no' if STOP is a normally open button)", what, BOARD_IOB_IN_EMG, BOARD_IOB_IN_STOP);
     }
     TickType_t wake = xTaskGetTickCount();
+    int64_t t_last = 0; /* end of the request before: a gap near CONFIG_PANEL_IOB_WDT_MS is logged (2026-12-14) */
     for (;;) {
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(POLL_MS));
-        outputs(esp_timer_get_time()); /* the outputs as the machine wants them now ... */
-        link_cycle();                  /* ... go out with this request, which brings the inputs */
+        const int64_t t0 = esp_timer_get_time();
+        outputs(t0); /* the outputs as the machine wants them now ... */
+        const int64_t t1 = esp_timer_get_time();
+        link_cycle(); /* ... go out with this request, which brings the inputs */
+        const int64_t t2 = esp_timer_get_time();
+        if (t_last && t2 - t_last > 60000) {
+            ESP_LOGW(TAG, "%.1f ms between two requests (woken %.1f ms late, outputs %.1f ms, request %.1f ms)",
+                     (t2 - t_last) / 1000.0, (t0 - t_last) / 1000.0 - POLL_MS, (t1 - t0) / 1000.0,
+                     (t2 - t1) / 1000.0);
+        }
+        t_last = t2;
         for (int i = 0; i < PANEL_IN_COUNT; i++) {
             const bool raw = raw_active(i);
             if (raw == s_p.active[i]) {

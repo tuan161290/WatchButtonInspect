@@ -4,7 +4,7 @@
  * it, chevron) in two columns so that every page is one tap away without scrolling. Built: Servo
  * (hmi_page_servo.c), EtherCAT (hmi_page_ethercat.c), Display (brightness, colour balance and screen
  * timeouts, here), About (hmi_page_info.c), Load cell (hmi_page_loadcell.c), Results and USB
- * (hmi_page_result.c, also the clock), Impact press (standby and the Timers, hmi_page_press.c) and
+ * (hmi_page_result.c, also the clock), Impact press (standby and contact search, hmi_page_press.c) and
  * the IO monitor (hmi_page_io.c, off the rail). No Network on
  * this machine (user, 2026-11-26: no Wi-Fi). Recipe, User & password, Maintenance and Backup /
  * restore have no page yet and get no card. Sub-pages keep Settings selected on the rail and show
@@ -55,7 +55,7 @@ static const struct {
     [SUB_IO] = {"IO monitor", "Buttons, lamps, clamp, buzzer", HMI_ICON_CHIP},
     [SUB_LOADCELL] = {"Load cell", "Live force, calibration, filter", HMI_ICON_SCALES},
     [SUB_RESULT] = {"Results and USB", "USB disk, QR code, clock, counter", HMI_ICON_USB},
-    [SUB_PRESS] = {"Impact press", "Standby, timers", HMI_ICON_WRENCH},
+    [SUB_PRESS] = {"Impact press", "Standby, contact search, timers", HMI_ICON_WRENCH},
 };
 
 /* The list: two columns of sections, SUB_LIST ends a section (no page yet: no card) */
@@ -89,7 +89,7 @@ static lv_timer_t *s_poll;
 
 /* List only: the machine card */
 static struct {
-    lv_obj_t *caption, *bus, *io;
+    lv_obj_t *name, *caption, *bus, *io;
     lv_timer_t *poll;
 } s_list;
 
@@ -246,6 +246,35 @@ static void list_deleted_cb(lv_event_t *e)
     memset(&s_list, 0, sizeof(s_list));
 }
 
+static void rename_done_cb(const char *text, void *user)
+{
+    (void)user;
+    if (text == NULL) {
+        return; /* Cancel */
+    }
+    while (*text == ' ') {
+        text++;
+    }
+    if (*text == '\0') {
+        return;
+    }
+    if (hmi_machine_name_set(text) != ESP_OK) {
+        hmi_confirm("Name not saved", "The machine store could not be written. Try again.", "OK", false, NULL, NULL);
+        return;
+    }
+    if (s_list.name) {
+        hmi_set_text(s_list.name, hmi_machine_name());
+    }
+}
+
+/* Machine name: shown in the title bar and here, kept over a restart (user, 2026-12-14) */
+static void rename_cb(lv_event_t *e)
+{
+    (void)e;
+    hmi_text_input("Machine name", "Shown in the title bar, up to 32 characters", hmi_machine_name(), false, 1,
+                   HMI_MACHINE_NAME_MAX, rename_done_cb, NULL);
+}
+
 static void machine_card(lv_obj_t *root)
 {
     lv_obj_t *c = hmi_card(root, 0, HMI_S(16), 0);
@@ -258,11 +287,20 @@ static void machine_card(lv_obj_t *root)
     lv_obj_t *text = hmi_box(c, LV_FLEX_FLOW_COLUMN, 0);
     lv_obj_set_width(text, 0);
     lv_obj_set_flex_grow(text, 1);
-    hmi_label(text, "Watch Button Inspect", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
+    s_list.name = hmi_label(text, hmi_machine_name(), HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
+    lv_obj_set_width(s_list.name, LV_PCT(100));
+    lv_label_set_long_mode(s_list.name, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(s_list.name, lv_font_get_line_height(hmi_font(HMI_FS_STRONG, HMI_SEMIBOLD)));
     s_list.caption = hmi_label(text, "", HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(s_list.caption, LV_PCT(100));
     lv_label_set_long_mode(s_list.caption, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(s_list.caption, lv_font_get_line_height(hmi_font(HMI_FS_CAPTION, HMI_REGULAR)));
+    lv_obj_t *b = hmi_control(c, LV_SIZE_CONTENT, HMI_HDR_BTN_H);
+    lv_obj_set_style_pad_hor(b, HMI_S(12), 0);
+    lv_obj_set_style_pad_column(b, HMI_S(6), 0);
+    hmi_icon(b, HMI_ICON_EDIT, HMI_S(16), HMI_TEXT);
+    hmi_label(b, "Rename", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(b, rename_cb, LV_EVENT_CLICKED, NULL);
     s_list.bus = hmi_tag(c, false);
     s_list.io = hmi_tag(c, false);
     machine_update();

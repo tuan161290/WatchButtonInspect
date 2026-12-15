@@ -3,8 +3,8 @@
  * points go out on UART3, TX only, to a USB-UART adapter on the PC, where tools/chart_web shows them
  * on a web page. The lines: chartlink_fmt.h. Nothing comes back: the PC cannot change anything here.
  *
- *   P6 pin 21  GPIO1  UART3 TX  -> adapter RXD
- *   P6 pin 19  GND              -- adapter GND
+ *   JP1 pin 12  GPIO46  UART3 TX  -> adapter RXD (JC1060 board; board_pins.h)
+ *   JP1 pin 16  GND               -- adapter GND
  */
 
 #pragma once

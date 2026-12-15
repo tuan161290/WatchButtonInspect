@@ -11,6 +11,7 @@
  */
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include "inspect_seq.h"
 
@@ -28,6 +29,8 @@
 #define XA_NEAR_UNITS      4      /* then one still this close is left there (the drives' position window
                                      0x6067): a move sent again makes it jerk back first (A, 2026-12-08) */
 #define XA_EXACT_TRIES     2      /* one farther off is sent to the point again, at most this often */
+#define XA_KNOWN_UNITS     50     /* X and A this close to the load position or a point of the run start from
+                                     where the run goes: they may move with Impact at a Clear */
 
 #define AX_X INSPECT_AX_X
 #define AX_A INSPECT_AX_A
@@ -107,11 +110,11 @@ static int32_t standby_pos(const inspect_seq_t *s, const inspect_point_t *p)
     return ((int64_t)sb - s->m.safe_impact) * s->m.impact_dir < 0 ? s->m.safe_impact : sb;
 }
 
-/* Where the press move is sent: far enough for a contact INSPECT_SEARCH_MM past Start and stroke_mm past
- * it; it is stopped stroke_mm past the contact, or INSPECT_SEARCH_MM past Start untouched (press_short). */
+/* Where the press move is sent: far enough for a contact search_mm (machine) past Start and stroke_mm past
+ * it; it is stopped stroke_mm past the contact, or search_mm past Start untouched (press_short). */
 static int32_t end_pos(const inspect_seq_t *s, const inspect_point_t *p)
 {
-    return forward(s, p->pos[AX_I], mm_to_units(s, INSPECT_SEARCH_MM + p->press.stroke_mm));
+    return forward(s, p->pos[AX_I], mm_to_units(s, s->m.search_mm + p->press.stroke_mm));
 }
 
 /* Where the press is expected to end, for the size of the curve's bins, with a contact near Start: Click
@@ -126,6 +129,57 @@ static int32_t expect_pos(const inspect_seq_t *s, const inspect_point_t *p)
 static bool deeper(const inspect_seq_t *s, int32_t pos, int32_t ref)
 {
     return ((int64_t)pos - ref) * s->m.impact_dir > 0;
+}
+
+/* ---- Clear far and Clear near (inspect_recipe.h) ---- */
+
+/* Where Impact stands while X and A make the coming move: in a cycle or a dry run with X and A starting
+ * from where the run goes, Clear near for a move chosen for it, else Clear far; safe otherwise, and
+ * for a Clear not taught. */
+static int32_t travel_pos(const inspect_seq_t *s)
+{
+    if (!s->clear_ok || !s->xa_known) {
+        return s->m.safe_impact;
+    }
+    if (s->near) {
+        return s->m.near_impact;
+    }
+    return s->m.use_clear ? s->m.clear_impact : s->m.safe_impact;
+}
+
+/* Impact stands between safe and `far`, both included (within its in-position window). */
+static bool impact_between(const inspect_seq_t *s, const inspect_in_t *in, int32_t far)
+{
+    const int64_t d = s->m.impact_dir;
+    const int64_t p = (int64_t)in->ax[AX_I].pos * d;
+    int64_t lo = (int64_t)s->m.safe_impact * d;
+    int64_t hi = (int64_t)far * d;
+    if (lo > hi) {
+        const int64_t t = lo;
+        lo = hi;
+        hi = t;
+    }
+    return p >= lo - s->sc.ax[AX_I].inpos && p <= hi + s->sc.ax[AX_I].inpos;
+}
+
+static bool near_xa(const inspect_in_t *in, int32_t x, int32_t a)
+{
+    return dist(in->ax[AX_X].pos, x) <= XA_KNOWN_UNITS && dist(in->ax[AX_A].pos, a) <= XA_KNOWN_UNITS;
+}
+
+/* X and A stand at the load position or at a point this run visits. */
+static bool xa_at_known(const inspect_seq_t *s, const inspect_in_t *in)
+{
+    if (near_xa(in, s->m.load_pos[0], s->m.load_pos[1])) {
+        return true;
+    }
+    for (int i = 0; i < s->r.n_points; i++) {
+        const bool visits = s->rq.point >= 0 ? i == s->rq.point : s->r.pt[i].enabled;
+        if (visits && near_xa(in, s->r.pt[i].pos[AX_X], s->r.pt[i].pos[AX_A])) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* ---- Force curve of the press, against time ---- */
@@ -384,7 +438,14 @@ static void curve_mark(inspect_curve_t *c, int i, bool on, float ms, float gf)
     c->click_ms[i] = ((float)b + 0.5f) * c->bin_ms;
 }
 
-/* The result of a Click press: OK with a click whose ratio is below click_max_pct */
+/* Whether the top A of a click lies within the point's range (a bound of 0 is not judged) */
+static bool force_in_range(const inspect_press_t *q, float a)
+{
+    return !(q->force_min_gf > 0.0f && !(a >= q->force_min_gf)) && !(q->force_max_gf > 0.0f && !(a <= q->force_max_gf));
+}
+
+/* The result of a Click press: OK with a click whose ratio is click_min_pct or more and whose top A lies
+ * within force_min_gf .. force_max_gf */
 static void judge_click(inspect_seq_t *s, const inspect_point_t *p, inspect_result_t *res)
 {
     const inspect_press_t *q = &p->press;
@@ -399,7 +460,9 @@ static void judge_click(inspect_seq_t *s, const inspect_point_t *p, inspect_resu
     curve_mark(c, 0, top, s->ck_a_ms, s->ck_a);
     curve_mark(c, 1, res->click, s->ck_b_ms, s->ck_b);
     c->seq++;
-    res->verdict = res->click && res->click_pct < q->click_max_pct ? INSPECT_V_OK : INSPECT_V_NG;
+    res->verdict = res->click && res->click_pct >= q->click_min_pct && force_in_range(q, res->click_a_gf)
+                       ? INSPECT_V_OK
+                       : INSPECT_V_NG;
 }
 
 static void judge(inspect_seq_t *s, const inspect_point_t *p, inspect_result_t *res)
@@ -663,10 +726,11 @@ static mv_res_t mv_poll_xa(inspect_seq_t *s, const inspect_in_t *in)
     return (x == MV_DONE && a == MV_DONE) ? MV_DONE : MV_RUN;
 }
 
-/* X and A may only be commanded while Impact stands at safe. */
+/* X and A may only be commanded while Impact stands between safe and travel_pos() (safe, outside a cycle
+ * or a dry run). */
 static bool move_xa(inspect_seq_t *s, const inspect_in_t *in, int32_t x, int32_t a)
 {
-    if (in->ax[AX_I].busy || !at(s, in, AX_I, s->m.safe_impact)) {
+    if (in->ax[AX_I].busy || !impact_between(s, in, travel_pos(s))) {
         fail(s, in, INSPECT_ERR_INTERRUPTED, AX_I);
         return false;
     }
@@ -680,7 +744,7 @@ static bool move_xa(inspect_seq_t *s, const inspect_in_t *in, int32_t x, int32_t
  * to P1). s->xa_sent tells which went, for the run log. */
 static bool resend_xa(inspect_seq_t *s, const inspect_in_t *in)
 {
-    if (in->ax[AX_I].busy || !at(s, in, AX_I, s->m.safe_impact)) {
+    if (in->ax[AX_I].busy || !impact_between(s, in, travel_pos(s))) {
         fail(s, in, INSPECT_ERR_INTERRUPTED, AX_I);
         return false;
     }
@@ -725,10 +789,20 @@ static int next_point(const inspect_seq_t *s, int after)
     return -1;
 }
 
-/* After the last press of a point: the next point, or the end of the cycle. */
+/* After the last press of a point: the next point, or the end of the cycle. The move to the next one
+ * goes by Clear near if the user chose it for that move and the run goes there straight. */
 static void advance(inspect_seq_t *s)
 {
     const int n = next_point(s, s->st.point);
+    const int from = s->st.point;
+    s->near_from = (int8_t)(s->clear_ok && s->m.use_near && s->rq.point < 0 && from >= 0 && n == from + 1 &&
+                                    inspect_near_used(&s->r, from)
+                                ? from
+                                : -1);
+    if (s->st.point >= 0) {
+        s->st.res[s->st.point].ms = since(s, s->t_point);
+    }
+    s->t_point = s->now;
     if (n >= 0) {
         s->st.point = (int8_t)n;
         s->st.press = 0;
@@ -945,12 +1019,14 @@ static void st_first_tare(inspect_seq_t *s, const inspect_in_t *in)
         return;
     }
     s->tared = in->force_ok;
+    s->near_from = -1;
     if (s->st.run == INSPECT_RUN_GOTO) {
         s->st.point = s->rq.point;
     } else {
         s->st.point = (int8_t)next_point(s, -1);
         s->st.press = 0;
     }
+    s->t_point = s->now;
     go(s, INSPECT_ST_RETRACT);
 }
 
@@ -966,6 +1042,27 @@ static mv_res_t impact_rapid(inspect_seq_t *s, const inspect_in_t *in, int32_t p
     return mv_poll(s, in, AX_I);
 }
 
+/* Impact back far enough for X and A to move: to travel_pos() if it stands in front of it. Already
+ * between safe and there, it stays (st_move_xa brings it on to Clear meanwhile). Then state `next`. */
+static void st_retract(inspect_seq_t *s, const inspect_in_t *in, uint8_t next)
+{
+    if (!s->entered) {
+        s->xa_known = xa_at_known(s, in);
+        s->near = s->near_from >= 0 &&
+                  near_xa(in, s->r.pt[s->near_from].pos[AX_X], s->r.pt[s->near_from].pos[AX_A]);
+        if (!in->ax[AX_I].busy && impact_between(s, in, travel_pos(s))) {
+            go(s, next);
+            return;
+        }
+    }
+    if (impact_rapid(s, in, travel_pos(s)) == MV_DONE) {
+        go(s, next);
+    }
+}
+
+/* X and A to the point (or the load position). With Clear far, Impact goes from safe to Clear far (to
+ * the load position: from there to safe) at the same time; it stays between the two all along. By
+ * Clear near it stands there. */
 static void st_move_xa(inspect_seq_t *s, const inspect_in_t *in, bool to_load, uint8_t next)
 {
     if (!s->entered) {
@@ -975,8 +1072,17 @@ static void st_move_xa(inspect_seq_t *s, const inspect_in_t *in, bool to_load, u
         if (!move_xa(s, in, x, a)) {
             return;
         }
+        const int32_t im = to_load ? s->m.safe_impact : travel_pos(s);
+        if (travel_pos(s) != s->m.safe_impact && !at(s, in, AX_I, im) &&
+            !mv_send(s, in, AX_I, im, s->sc.ax[AX_I].vel)) {
+            return;
+        }
     }
-    if (mv_poll_xa(s, in) == MV_DONE) {
+    const mv_res_t xa = mv_poll_xa(s, in);
+    if (xa == MV_FAIL) {
+        return;
+    }
+    if (mv_poll(s, in, AX_I) == MV_DONE && xa == MV_DONE) {
         if (next == INSPECT_ST_IDLE) {
             finish(s, true);
         } else {
@@ -1089,7 +1195,7 @@ static void st_tare(inspect_seq_t *s, const inspect_in_t *in)
 }
 
 /* The press ends before the target of its move: Click past the click; also stroke_mm past the contact,
- * or INSPECT_SEARCH_MM past Start with nothing touched. */
+ * or search_mm past Start with nothing touched. */
 static bool press_short(inspect_seq_t *s, const inspect_in_t *in, const inspect_point_t *p)
 {
     const inspect_press_t *q = &p->press;
@@ -1097,7 +1203,7 @@ static bool press_short(inspect_seq_t *s, const inspect_in_t *in, const inspect_
         return true;
     }
     const int32_t lim = s->contact ? forward(s, s->contact_pos, mm_to_units(s, q->stroke_mm))
-                                   : forward(s, p->pos[AX_I], mm_to_units(s, INSPECT_SEARCH_MM));
+                                   : forward(s, p->pos[AX_I], mm_to_units(s, s->m.search_mm));
     return !deeper(s, lim, in->ax[AX_I].pos);
 }
 
@@ -1307,9 +1413,7 @@ static void run_state(inspect_seq_t *s, const inspect_in_t *in)
         st_first_tare(s, in);
         break;
     case INSPECT_ST_RETRACT:
-        if (impact_rapid(s, in, s->m.safe_impact) == MV_DONE) {
-            go(s, INSPECT_ST_MOVE_XA);
-        }
+        st_retract(s, in, INSPECT_ST_MOVE_XA);
         break;
     case INSPECT_ST_MOVE_XA:
         st_move_xa(s, in, s->st.point < 0, INSPECT_ST_XA_SETTLE);
@@ -1333,12 +1437,10 @@ static void run_state(inspect_seq_t *s, const inspect_in_t *in)
         st_release(s, in);
         break;
     case INSPECT_ST_END_RETRACT:
-        if (impact_rapid(s, in, s->m.safe_impact) == MV_DONE) {
-            if (s->st.test) {
-                go(s, INSPECT_ST_UNFIX); /* X and A stay on the point; the watch is released */
-            } else {
-                go(s, INSPECT_ST_UNLOAD);
-            }
+        if (!s->st.test) {
+            st_retract(s, in, INSPECT_ST_UNLOAD); /* UNLOAD brings Impact on from Clear to safe */
+        } else if (impact_rapid(s, in, s->m.safe_impact) == MV_DONE) {
+            go(s, INSPECT_ST_UNFIX); /* X and A stay on the point; the watch is released */
         }
         break;
     case INSPECT_ST_STOPPING:
@@ -1409,6 +1511,9 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
         if (!(sc->impact_units_per_mm > 0.0)) {
             return INSPECT_ERR_SCALE;
         }
+        if (inspect_clear_check(r, m, sc->impact_units_per_mm, rq->point, NULL) != NULL) {
+            return INSPECT_ERR_RECIPE;
+        }
         if (rq->run == INSPECT_RUN_CYCLE && !in->force_ok) {
             return INSPECT_ERR_NO_FORCE;
         }
@@ -1438,10 +1543,15 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
     }
     s->now = now_ms;
     s->t_run = now_ms;
+    s->t_point = now_ms;
     s->stop_req = false;
     s->tared = false;
     s->sent_tare = false;
     s->recover = false;
+    s->clear_ok = (s->m.use_clear || s->m.use_near) && (rq->run == INSPECT_RUN_CYCLE || rq->run == INSPECT_RUN_DRY);
+    s->xa_known = false;
+    s->near = false;
+    s->near_from = -1;
     s->pending_err = INSPECT_ERR_NONE;
     s->pending_axis = -1;
     s->pending_axis_error = 0;
@@ -1551,6 +1661,9 @@ void inspect_seq_step(inspect_seq_t *s, const inspect_in_t *in, uint32_t now_ms)
         return;
     }
     s->st.run_ms = since(s, s->t_run);
+    if (s->st.run == INSPECT_RUN_CYCLE && s->st.point >= 0) {
+        s->st.res[s->st.point].ms = since(s, s->t_point); /* counts while the point is worked on */
+    }
 
     if (s->st.state != INSPECT_ST_STOPPING) {
         if (health(s, in) && s->st.state != INSPECT_ST_RECOVER) {
@@ -1591,7 +1704,7 @@ const char *inspect_state_text(uint8_t state)
         [INSPECT_ST_HOME_XA] = "Homing X and A",
         [INSPECT_ST_HOME_LOAD] = "X/A to load position",
         [INSPECT_ST_FIRST_TARE] = "Zeroing force",
-        [INSPECT_ST_RETRACT] = "Impact to safe",
+        [INSPECT_ST_RETRACT] = "Impact backing off",
         [INSPECT_ST_MOVE_XA] = "Moving X/A",
         [INSPECT_ST_XA_SETTLE] = "Settling",
         [INSPECT_ST_APPROACH] = "Impact to standby",
@@ -1599,7 +1712,7 @@ const char *inspect_state_text(uint8_t state)
         [INSPECT_ST_PRESS] = "Pressing",
         [INSPECT_ST_DWELL] = "Holding at End",
         [INSPECT_ST_RELEASE] = "Releasing",
-        [INSPECT_ST_END_RETRACT] = "Impact to safe",
+        [INSPECT_ST_END_RETRACT] = "Impact backing off",
         [INSPECT_ST_UNLOAD] = "X/A to load position",
         [INSPECT_ST_STOPPING] = "Stopping",
         [INSPECT_ST_RECOVER] = "Impact back to safe",
@@ -1656,6 +1769,48 @@ const char *inspect_verdict_text(uint8_t verdict)
     case INSPECT_V_MEASURED: return "Measured (limits not set)";
     default:                 return "";
     }
+}
+
+const char *inspect_result_why(const inspect_press_t *q, const inspect_result_t *r, char *buf, size_t n)
+{
+    if (n == 0) {
+        return buf;
+    }
+    buf[0] = '\0';
+    if (r->verdict != INSPECT_V_NG) {
+        return buf;
+    }
+    size_t k = 0;
+#define WHY(...)                                                                              \
+    do {                                                                                      \
+        if (k < n) {                                                                          \
+            const int w = snprintf(buf + k, n - k, "%s", k ? ", " : "");                      \
+            k += w > 0 ? (size_t)w : 0;                                                       \
+        }                                                                                     \
+        if (k < n) {                                                                          \
+            const int w = snprintf(buf + k, n - k, __VA_ARGS__);                              \
+            k += w > 0 ? (size_t)w : 0;                                                       \
+        }                                                                                     \
+    } while (0)
+    if (r->no_contact) {
+        WHY("not touched");
+    } else if (r->limit_hit) {
+        WHY("limit force");
+    } else if (r->mode == INSPECT_MODE_CLICK && !r->click) {
+        WHY("no click");
+    } else if (r->mode == INSPECT_MODE_CLICK) {
+        if (q->force_min_gf > 0.0f && !(r->click_a_gf >= q->force_min_gf)) {
+            WHY("A %.0f gf < %.0f", (double)r->click_a_gf, (double)q->force_min_gf);
+        }
+        if (q->force_max_gf > 0.0f && !(r->click_a_gf <= q->force_max_gf)) {
+            WHY("A %.0f gf > %.0f", (double)r->click_a_gf, (double)q->force_max_gf);
+        }
+        if (!(r->click_pct >= q->click_min_pct)) {
+            WHY("click %.1f %% < %.0f", (double)r->click_pct, (double)q->click_min_pct);
+        }
+    }
+#undef WHY
+    return buf;
 }
 
 const char *inspect_axis_role_text(int role)

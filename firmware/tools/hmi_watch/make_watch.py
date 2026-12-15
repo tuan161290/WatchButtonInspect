@@ -4,7 +4,6 @@ components/hmi/hmi_watch_img.c.
 
 usage: python make_watch.py [watch.png]   (default: watch_top.png next to this script)
 
-Copied from the horizontal machine's firmware (2026-12-14), same size as there.
 Python only, no Pillow: the PNG reader and the area weights of ../hmi_logo/make_logo.py. The picture is
 made at the size it is shown (HEIGHT px high on the 7"), so LVGL draws it without scaling. Its white
 background stays: it lies on a white card. Where the buttons are: WATCH_MARKS in hmi_page_main.c, as
@@ -18,7 +17,7 @@ sys.path.insert(0, os.path.join(HERE, '..', 'hmi_logo'))
 from make_logo import read_png, weights  # noqa: E402
 
 OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'components', 'hmi', 'hmi_watch_img.c'))
-HEIGHT = 174
+HEIGHT = 278  # 2026-12-14: larger again (user); 254 before, 174 at first
 
 
 def resample(w, h, px, dst_h):

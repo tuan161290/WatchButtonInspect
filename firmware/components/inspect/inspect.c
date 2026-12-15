@@ -10,6 +10,7 @@
  */
 
 #include <inttypes.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "ecat_axis.h"
@@ -22,6 +23,7 @@
 #include "inspect.h"
 #include "inspect_log.h"
 #include "machine_alarm.h"
+#include "machine_lock.h"
 #include "machine_params.h"
 #include "machine_store.h"
 #include "sdkconfig.h"
@@ -46,19 +48,37 @@ static const char *TAG = "inspect";
  * the dwell and the repeats; every point becomes Click with the customer's values (recipe_from_v5 ...).
  * Firmware before version 6 does not read a recipe written now: it starts an empty model (saving there
  * would overwrite the stored one).
+ * Recipe 7 (2026-12-13, customer's spec): the range of the top A (force_min_gf, force_max_gf) added at the
+ * end of the press (40 bytes), and the click ratio is a minimum (click_min_pct, OK at it or above) where
+ * version 6 had a maximum: version 6 loads with its number kept and no range (recipe_from_v6).
+ * Firmware before version 7 does not read it either.
  * Machine 3 (2026-11-26): vacuum_ms added at the end; versions 1 and 2 load into the front.
  * Machine 4 (2026-12-05): vacuum_ms is clamp_ms, and fix_ms took the reserved place behind it.
  * Machine 5 (2026-12-06): use_clamp and 3 reserved bytes added at the end; versions 3 and 4 load into
- * the front and get the default (the clamp not used: the user's fixture holds the watch with fix only). */
+ * the front and get the default (the clamp not used: the user's fixture holds the watch with fix only).
+ * search_mm (2026-12-09, until then fixed 2 mm) is kept under a key of its own, KEY_SEARCH, so that the
+ * machine setup stays version 5 and earlier firmware, flashed back, still reads it (the axis roles, Ready,
+ * the speeds); without the key the search is the default, 1 mm (user).
+ * Clear far and Clear near (2026-12-14, first on the 4" board 2026-12-07) are kept the same way, under
+ * KEY_CLEAR; without it the cycles back Impact off to safe, as before. The recipe holds the choice of
+ * Clear near for a move (near_next, near_key) in what were reserved bytes of a point: 0 in older
+ * recipes (Clear far), so the recipe stays version 7. */
 #define MACHINE_VERSION  5
-#define RECIPE_VERSION   6
+#define RECIPE_VERSION   7
 #define KEY_MACHINE      "insp_m"
+#define KEY_SEARCH       "insp_search"
+#define SEARCH_VERSION   1
+#define KEY_CLEAR        "insp_clr"
+#define CLEAR_VERSION    1
+#define MACHINE_V5_LEN   offsetof(inspect_machine_t, search_mm) /* the fields stored under KEY_MACHINE */
+_Static_assert(offsetof(inspect_machine_t, search_mm) == offsetof(inspect_machine_t, reserved) + 3,
+               "search_mm right behind the fields of machine version 5");
 
 typedef struct {
     uint16_t version;
     uint8_t slot;
     uint8_t reserved;
-    inspect_machine_t m;
+    uint8_t m[MACHINE_V5_LEN];
 } machine_blob_t;
 
 /* Machine versions 3 and 4: the same fields without the last 4 bytes (use_clamp, reserved). */
@@ -66,7 +86,7 @@ typedef struct {
     uint16_t version;
     uint8_t slot;
     uint8_t reserved;
-    uint8_t m[sizeof(inspect_machine_t) - 4];
+    uint8_t m[MACHINE_V5_LEN - 4];
 } machine_blob_v4_t;
 
 /* Machine versions 1 and 2: without the last 8 bytes (also clamp_ms, fix_ms). */
@@ -74,14 +94,49 @@ typedef struct {
     uint16_t version;
     uint8_t slot;
     uint8_t reserved;
-    uint8_t m[sizeof(inspect_machine_t) - 8];
+    uint8_t m[MACHINE_V5_LEN - 8];
 } machine_blob_v2_t;
+
+typedef struct {
+    uint16_t version;
+    uint16_t reserved;
+    float search_mm;
+} search_blob_t;
+
+/* Clear far and Clear near */
+typedef struct {
+    uint16_t version;
+    uint8_t use_clear;
+    uint8_t use_near;
+    int32_t clear_impact;
+    int32_t near_impact;
+} clear_blob_t;
 
 typedef struct {
     uint16_t version;
     uint16_t reserved;
     inspect_recipe_t r;
 } recipe_blob_t;
+
+/* Version 6 layout of a recipe, only to convert it: the press without the range of A. */
+typedef struct {
+    char name[INSPECT_NAME_LEN];
+    uint8_t enabled;
+    uint8_t reserved[3];
+    int32_t pos[INSPECT_AX_COUNT];
+    uint8_t press[offsetof(inspect_press_t, force_min_gf)];
+} point_v6_t;
+
+typedef struct {
+    uint16_t version;
+    uint16_t reserved;
+    char name[INSPECT_NAME_LEN];
+    uint8_t n_points;
+    uint8_t reserved2[3];
+    point_v6_t pt[INSPECT_MAX_POINTS];
+} recipe_blob_v6_t;
+
+_Static_assert(sizeof(recipe_blob_v6_t) == 1048, "recipe version 6 layout");
 
 /* Versions 4 and 5 layout of a recipe, only to convert it. */
 typedef struct {
@@ -193,6 +248,7 @@ static EXT_RAM_BSS_ATTR recipe_blob_v1_t s_blob_v1;
 static EXT_RAM_BSS_ATTR recipe_blob_v2_t s_blob_v2;
 static EXT_RAM_BSS_ATTR recipe_blob_v3_t s_blob_v3;
 static EXT_RAM_BSS_ATTR recipe_blob_v5_t s_blob_v5;
+static EXT_RAM_BSS_ATTR recipe_blob_v6_t s_blob_v6;
 static EXT_RAM_BSS_ATTR inspect_trace_pt_t s_trace[TRACE_CAP];
 static inspect_sample_t s_samples[STEP_SAMPLES];
 static inspect_machine_t s_machine;
@@ -204,6 +260,7 @@ static bool s_has_force;
 static const inspect_hooks_t *s_hooks;
 static SemaphoreHandle_t s_lock;
 static StaticSemaphore_t s_lock_buf;
+static UBaseType_t s_lock_own; /* machine_lock.h */
 static bool s_started;
 static bool s_emg;
 static bool s_no_watch;
@@ -220,14 +277,19 @@ __attribute__((constructor)) static void lock_create(void)
     s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
 }
 
+/* The LVGL, panel, chartlink and console tasks take it too. Whoever holds it runs at this task's priority
+ * (machine_lock.h): a wait here lifted the LVGL task above the panel task for a whole redraw, and the IO
+ * board switched every output off (the menu button, 2026-12-14). */
+_Static_assert(TASK_PRIO == MACHINE_LOCK_CEIL, "MACHINE_LOCK_CEIL is this task's priority, the highest that locks");
+
 static void lock(void)
 {
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    machine_lock_take(s_lock, &s_lock_own);
 }
 
 static void unlock(void)
 {
-    xSemaphoreGive(s_lock);
+    machine_lock_give(s_lock, s_lock_own);
 }
 
 /* ---- Port: sequence -> ecat_axis ---- */
@@ -390,6 +452,18 @@ void inspect_axis_scale(int role, double *units_per_pos, const char **unit)
     }
 }
 
+const char *inspect_check(const inspect_recipe_t *r, const inspect_machine_t *m, int point, int *bad_point)
+{
+    const char *why = inspect_recipe_check(r, m, point, bad_point);
+    if (why == NULL) {
+        double upp;
+        const char *unit;
+        inspect_axis_scale(INSPECT_AX_IMPACT, &upp, &unit);
+        why = inspect_clear_check(r, m, strcmp(unit, "mm") == 0 ? upp : 0.0, point, bad_point);
+    }
+    return why;
+}
+
 /* ---- Alarm ---- */
 
 /* One alarm per error kind: M101.. = inspect_err_t. Core 0, outside the lock. */
@@ -542,6 +616,9 @@ inspect_err_t inspect_run(const inspect_request_t *rq, const char **why)
     if (err == INSPECT_ERR_RECIPE) {
         int bad = -1;
         const char *text = inspect_recipe_check(&s_recipe, &s_machine, rq->point, &bad);
+        if (text == NULL) {
+            text = inspect_clear_check(&s_recipe, &s_machine, sc.impact_units_per_mm, rq->point, &bad);
+        }
         if (text && bad >= 0) {
             snprintf(s_why, sizeof(s_why), "Point %d %s: %s", bad + 1, s_recipe.pt[bad].name, text);
         } else if (text) {
@@ -704,6 +781,23 @@ static void press_from_old(inspect_press_t *q, float press_mm_s, float contact_g
     q->repeat = repeat;
 }
 
+/* Version 6: the same press, without the range of A (not judged) */
+static void recipe_from_v6(const recipe_blob_v6_t *o, inspect_recipe_t *r)
+{
+    inspect_recipe_init(r, NULL);
+    memcpy(r->name, o->name, sizeof(r->name));
+    r->n_points = o->n_points > INSPECT_MAX_POINTS ? INSPECT_MAX_POINTS : o->n_points;
+    for (int i = 0; i < r->n_points; i++) {
+        const point_v6_t *a = &o->pt[i];
+        inspect_point_t *b = &r->pt[i];
+        memcpy(b->name, a->name, sizeof(b->name));
+        b->enabled = a->enabled;
+        memcpy(b->pos, a->pos, sizeof(b->pos));
+        memset(&b->press, 0, sizeof(b->press));
+        memcpy(&b->press, a->press, sizeof(a->press));
+    }
+}
+
 /* Versions 5 and 4 (zones) */
 static void recipe_from_v5(const recipe_blob_v5_t *o, inspect_recipe_t *r)
 {
@@ -776,6 +870,12 @@ static void recipe_load_locked(uint8_t slot)
     if (machine_store_load(key, &s_blob, sizeof(s_blob)) == ESP_OK && s_blob.version == RECIPE_VERSION) {
         s_recipe = s_blob.r;
         inspect_recipe_sanitize(&s_recipe);
+    } else if (machine_store_load(key, &s_blob_v6, sizeof(s_blob_v6)) == ESP_OK && s_blob_v6.version == 6) {
+        recipe_from_v6(&s_blob_v6, &s_recipe);
+        inspect_recipe_sanitize(&s_recipe);
+        ESP_LOGW(TAG, "recipe %u converted from version 6: click ratio now OK at %.0f %% or above, Max Force not "
+                 "judged until Side / Crown key is set per point", (unsigned)slot + 1,
+                 s_recipe.n_points ? (double)s_recipe.pt[0].press.click_min_pct : (double)INSPECT_CLICK_MIN_PCT);
     } else if (machine_store_load(key, &s_blob_v5, sizeof(s_blob_v5)) == ESP_OK &&
                (s_blob_v5.version == 5 || s_blob_v5.version == 4)) {
         recipe_from_v5(&s_blob_v5, &s_recipe);
@@ -805,8 +905,15 @@ static void recipe_load_locked(uint8_t slot)
 
 static esp_err_t machine_save_locked(void)
 {
-    machine_blob_t b = {.version = MACHINE_VERSION, .slot = s_slot, .m = s_machine};
-    return machine_store_save(KEY_MACHINE, &b, sizeof(b));
+    machine_blob_t b = {.version = MACHINE_VERSION, .slot = s_slot};
+    memcpy(b.m, &s_machine, sizeof(b.m));
+    const search_blob_t sb = {.version = SEARCH_VERSION, .search_mm = s_machine.search_mm};
+    const clear_blob_t cb = {.version = CLEAR_VERSION, .use_clear = s_machine.use_clear, .use_near = s_machine.use_near,
+                             .clear_impact = s_machine.clear_impact, .near_impact = s_machine.near_impact};
+    const esp_err_t err = machine_store_save(KEY_MACHINE, &b, sizeof(b));
+    const esp_err_t err2 = machine_store_save(KEY_SEARCH, &sb, sizeof(sb));
+    const esp_err_t err3 = machine_store_save(KEY_CLEAR, &cb, sizeof(cb));
+    return err != ESP_OK ? err : err2 != ESP_OK ? err2 : err3;
 }
 
 void inspect_recipe_get(inspect_recipe_t *out)
@@ -886,7 +993,8 @@ esp_err_t inspect_start(void)
     inspect_machine_defaults(&d);
     if (machine_store_load(KEY_MACHINE, &b, sizeof(b)) == ESP_OK && b.version == MACHINE_VERSION &&
         b.slot < INSPECT_RECIPE_SLOTS) {
-        s_machine = b.m;
+        s_machine = d;
+        memcpy(&s_machine, b.m, sizeof(b.m));
         s_slot = b.slot;
         inspect_machine_sanitize(&s_machine);
     } else if (machine_store_load(KEY_MACHINE, &o4, sizeof(o4)) == ESP_OK && (o4.version == 3 || o4.version == 4) &&
@@ -914,6 +1022,24 @@ esp_err_t inspect_start(void)
         inspect_machine_defaults(&s_machine);
         s_slot = 0;
     }
+    search_blob_t sb;
+    if (machine_store_load(KEY_SEARCH, &sb, sizeof(sb)) == ESP_OK && sb.version == SEARCH_VERSION) {
+        s_machine.search_mm = sb.search_mm;
+        inspect_machine_sanitize(&s_machine);
+    }
+    clear_blob_t cb;
+    if (machine_store_load(KEY_CLEAR, &cb, sizeof(cb)) == ESP_OK && cb.version == CLEAR_VERSION) {
+        s_machine.use_clear = cb.use_clear;
+        s_machine.use_near = cb.use_near;
+        s_machine.clear_impact = cb.clear_impact;
+        s_machine.near_impact = cb.near_impact;
+    } else { /* not taught: Impact backs off to safe between the points */
+        s_machine.use_clear = 0;
+        s_machine.use_near = 0;
+        s_machine.clear_impact = s_machine.safe_impact;
+        s_machine.near_impact = s_machine.safe_impact;
+    }
+    inspect_machine_sanitize(&s_machine);
     recipe_load_locked(s_slot);
     inspect_seq_init(&s_seq, &port);
     inspect_seq_set_trace(&s_seq, s_trace, TRACE_CAP);

@@ -380,6 +380,11 @@ void hmi_confirm(const char *title, const char *body, const char *ok_text, bool 
     lv_obj_set_width(text, LV_PCT(100));
 
     lv_obj_t *ok = dialog_button(row, ok_text, true, danger ? HMI_CRITICAL : HMI_ACCENT, 0);
+    if (cb == NULL) { /* a message: nothing to cancel, one button on the right half (2026-12-14) */
+        lv_obj_set_width(ok, LV_PCT(50));
+        lv_obj_add_event_cb(ok, confirm_ok_cb, LV_EVENT_CLICKED, c);
+        return;
+    }
     lv_obj_t *cancel = dialog_button(row, "Cancel", false, 0, 0);
     lv_obj_set_flex_grow(ok, 1);
     lv_obj_set_flex_grow(cancel, 1);
