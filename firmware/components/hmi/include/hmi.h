@@ -128,6 +128,11 @@ bool hmi_cpu_get(hmi_cpu_t *out);
  *  window. Any task. */
 uint32_t hmi_cpu_refr_max_us(void);
 
+/** Refreshes since start-up that ended with the LVGL task above CONFIG_HMI_TASK_PRIORITY (a task waiting
+ *  for a lock it held lent it its priority, kept to the end of the refresh), and the highest priority it
+ *  had then (0: never). Any task. */
+void hmi_cpu_boosts(uint32_t *count, uint32_t *max_prio);
+
 /** Frame buffer swap (hmi_flip.c) since the last call; the call starts a new window. */
 typedef struct {
     uint32_t frames;

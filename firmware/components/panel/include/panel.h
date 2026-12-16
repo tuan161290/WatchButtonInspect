@@ -4,9 +4,10 @@
  * (two-hand start), STOP, RESET, EMG STOP, the watch sensor; lamps, buzzer and the two solenoids of
  * the fixture (console 'mio').
  *
- * A task on core 0 talks to the board every 10 ms as Modbus RTU master on UART1: one FC 23 request
- * writes the outputs and reads the inputs (mb_master.h). It debounces the inputs and drives the
- * outputs from the state of the inspection sequence (inspect.h):
+ * A task on core 1 (CONFIG_PANEL_TASK_CORE; on core 0 until 2026-12-15, where the screen's redraws held
+ * it off) talks to the board every 10 ms as Modbus RTU master on UART1: one FC 23 request writes the
+ * outputs and reads the inputs (mb_master.h). It debounces the inputs and drives the outputs from the
+ * state of the inspection sequence (inspect.h):
  *
  *   START left + right  both pressed within 0.5 s of each other, after both were released: start a
  *                       cycle. Holding one and pressing the other later does nothing.
@@ -120,6 +121,8 @@ typedef struct {
     uint32_t requests;     /*!< This side: requests sent */
     uint32_t failures;     /*!<   requests without a valid reply */
     uint32_t losses;       /*!<   times the board was declared lost */
+    uint32_t gap_max_us;   /*!<   longest time between the ends of two requests, us, since the last 'mio' */
+    uint32_t gaps_late;    /*!<   times that time passed 60 ms (each one logged), since start-up */
     const char *last_error; /*!< Static text of the last failure, "" if none */
 } panel_link_t;
 

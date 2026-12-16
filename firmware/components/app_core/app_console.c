@@ -100,6 +100,16 @@ static int cmd_cpu(int argc, char **argv)
             printf("  PPA stopped answering %lld s after start-up: the CPU draws the screen until a reset\n",
                    (long long)(f.cpu_draw_since_ms / 1000));
         }
+        uint32_t boosts, boost_prio;
+        hmi_cpu_boosts(&boosts, &boost_prio);
+        if (boosts) {
+            printf("  LVGL task above its priority %d at the end of %u refreshes since start-up (up to %u): a lock "
+                   "lent it a waiting task's priority\n", CONFIG_HMI_TASK_PRIORITY, (unsigned)boosts,
+                   (unsigned)boost_prio);
+        } else {
+            printf("  LVGL task never above its priority %d at the end of a refresh since start-up\n",
+                   CONFIG_HMI_TASK_PRIORITY);
+        }
     }
     return 0;
 }

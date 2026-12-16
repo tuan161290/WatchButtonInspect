@@ -443,8 +443,13 @@ Các hướng đã bàn nhưng chưa làm:
 
 Các quy tắc này lấy từ EthercatHMI, và vẫn áp dụng ở đây.
 
-- **Core 1** chỉ dành cho EtherCAT: ISR của EMAC, task `emac_rx`, task chu kỳ `ecat` (1 ms). Trên core 1, khi đang OP, đường chu kỳ không được có `printf`, `malloc` hay ghi flash.
-- **Core 0** chạy LVGL, console, trình tự `inspect`, loadcell và mọi logic của app.
+- **Core 1** dành cho EtherCAT: ISR của EMAC, task `emac_rx`, task chu kỳ `ecat` (1 ms). Trên core 1, khi đang OP, đường chu kỳ không được có `printf`, `malloc` hay ghi flash.
+  - Ngoại lệ duy nhất (2026-12-15): task `panel` (board IO, ưu tiên 5, thấp hơn `ecat` 19 và `emac_rx` 20; `CONFIG_PANEL_TASK_CORE`). Ở core 0, mỗi lần vẽ lại trang Home (nút ☰, về Home) làm nó trễ 220–320 ms, quá watchdog 200 ms của board IO, và board tắt hết ngõ ra.
+  - Task này không ghi flash, và ưu tiên của nó phải giữ ≤ 6 (`MACHINE_LOCK_CEIL`): nó dùng chung khoá `inspect` với màn hình.
+  - Ngắt UART của nó vẫn ở core 0.
+  - Lúc `ecat` khởi động bus (bật máy, Scan), SOEM chờ bận các khoảng dưới 1 ms (`osal_usleep`), nên `panel` có thể trễ tới khoảng 160 ms (đo ngày 2026-12-15 lúc khởi động). Khi đó bus chưa ở OP, servo tắt, phanh Z đóng.
+  - Lệnh `mio` in khoảng cách dài nhất giữa hai bản tin. Lệnh `cpu` in số lần task LVGL bị kéo ưu tiên lên.
+- **Core 0** chạy LVGL, console, trình tự `inspect`, loadcell và mọi logic còn lại của app.
 - HMI và app chỉ trao đổi với EtherCAT qua `ecat_axis_command()` / `ecat_axes_read()` (hàng đợi lệnh và snapshot seqlock). **Không bao giờ gọi `ecx_*` từ LVGL** hay từ trình tự.
 - **Không attach lwIP/esp_netif vào EMAC.** SOEM nhận frame thô.
 - **Khi đang OP:** không xoá flash và không ghi NVS. Lệnh xoá flash làm treo cả hai core lâu hơn watchdog 100 ms của driver. Muốn lưu dữ liệu thì đi qua `machine_store`, nó chỉ ghi vào trang đã xoá sẵn và có giãn cách.

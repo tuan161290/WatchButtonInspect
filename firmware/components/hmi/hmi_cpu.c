@@ -35,6 +35,8 @@ static atomic_uint s_frames;
 static atomic_uint s_result;
 static int64_t s_refr_start;
 static atomic_uint s_refr_max_us;
+/* Refreshes that ended with the LVGL task above its own priority, and the highest it had then */
+static atomic_uint s_boosts, s_boost_prio;
 
 static unsigned core_load(int core, uint32_t dt_us)
 {
@@ -84,6 +86,22 @@ static void refr_cb(lv_event_t *e)
     if (us > atomic_load_explicit(&s_refr_max_us, memory_order_relaxed)) {
         atomic_store_explicit(&s_refr_max_us, us, memory_order_relaxed);
     }
+    /* No lock of machine_lock.h is held here, so a priority above the task's own was lent by a task waiting
+     * for a lock it took in this pass; it keeps it while it holds esp_lvgl_port's mutex, to the end of the
+     * pass, and runs above the tasks of core 0 under that priority (machine_lock.h, 2026-12-14). */
+    const unsigned prio = (unsigned)uxTaskPriorityGet(NULL);
+    if (prio > CONFIG_HMI_TASK_PRIORITY) {
+        atomic_fetch_add_explicit(&s_boosts, 1, memory_order_relaxed);
+        if (prio > atomic_load_explicit(&s_boost_prio, memory_order_relaxed)) {
+            atomic_store_explicit(&s_boost_prio, prio, memory_order_relaxed);
+        }
+    }
+}
+
+void hmi_cpu_boosts(uint32_t *count, uint32_t *max_prio)
+{
+    *count = atomic_load_explicit(&s_boosts, memory_order_relaxed);
+    *max_prio = atomic_load_explicit(&s_boost_prio, memory_order_relaxed);
 }
 
 void hmi_cpu_start(lv_display_t *disp)

@@ -1,6 +1,11 @@
 /*
  * Operator panel (panel.h): buttons and sensor in, lamps, buzzer, solenoids and the brake relay out, on the IO
  * board (STM32, Modbus RTU over UART1; protocol in mb_master.c).
+ *
+ * The task runs on core 1 (CONFIG_PANEL_TASK_CORE, 2026-12-15), under the EtherCAT cycle: on core 0 a redraw
+ * of Home held it off for 220 to 320 ms, past the board's watchdog, which then switched every output off
+ * (the menu button, logs/bam_menu_20261214.txt and truoc_sua_nhan1_20261215.txt). Its UART interrupt stays
+ * on core 0, where panel_start() installs the driver. Data it shares with the other tasks is under s_mux.
  */
 
 #include <inttypes.h>
@@ -19,6 +24,7 @@
 #include "freertos/task.h"
 #include "inspect.h"
 #include "machine_alarm.h"
+#include "machine_lock.h"
 #include "machine_store.h"
 #include "mb_master.h"
 #include "panel.h"
@@ -35,6 +41,14 @@ static const char *TAG = "panel";
 #define FAST_BLINK_US 150000
 #define TASK_STACK    4096
 #define TASK_PRIO     5
+#define GAP_WARN_US   60000 /* logged: a request this long after the one before (the board waits 200 ms) */
+
+/* It takes the locks of inspect.c and machine_alarm.c: above their ceiling, a wait for one would lend its
+ * priority to the LVGL task, which would keep it to the end of a redraw (machine_lock.h). */
+_Static_assert(TASK_PRIO <= MACHINE_LOCK_CEIL, "the panel task takes machine locks: at most MACHINE_LOCK_CEIL");
+#if defined(CONFIG_SOEM_RT_CORE) && CONFIG_PANEL_TASK_CORE == CONFIG_SOEM_RT_CORE
+_Static_assert(TASK_PRIO < CONFIG_SOEM_RT_TASK_PRIO, "on the EtherCAT core the panel task stays below the cycle");
+#endif
 
 #define IOB_PORT      ((uart_port_t)BOARD_IOB_UART_PORT)
 #define IOB_ID        CONFIG_PANEL_IOB_SLAVE_ID
@@ -546,12 +560,12 @@ static void outputs(int64_t now)
         [PANEL_OUT_FIX] = st->fix,
         [PANEL_OUT_BRAKE] = brake_want(now),
     };
+    taskENTER_CRITICAL(&s_mux);
     if (now < s_p.test_until) {
         for (int o = PANEL_OUT_OK; o <= PANEL_OUT_RESET_LAMP; o++) {
             want[o] = true;
         }
     }
-    taskENTER_CRITICAL(&s_mux);
     if (s_p.force && st->busy) {
         s_p.force = false; /* a run started (console): the machine owns the outputs again */
     }
@@ -596,10 +610,16 @@ static void panel_task(void *arg)
         const int64_t t1 = esp_timer_get_time();
         link_cycle(); /* ... go out with this request, which brings the inputs */
         const int64_t t2 = esp_timer_get_time();
-        if (t_last && t2 - t_last > 60000) {
-            ESP_LOGW(TAG, "%.1f ms between two requests (woken %.1f ms late, outputs %.1f ms, request %.1f ms)",
-                     (t2 - t_last) / 1000.0, (t0 - t_last) / 1000.0 - POLL_MS, (t1 - t0) / 1000.0,
-                     (t2 - t1) / 1000.0);
+        if (t_last) {
+            const uint32_t gap = (uint32_t)(t2 - t_last);
+            taskENTER_CRITICAL(&s_mux);
+            s_link.gap_max_us = gap > s_link.gap_max_us ? gap : s_link.gap_max_us;
+            s_link.gaps_late += gap > GAP_WARN_US;
+            taskEXIT_CRITICAL(&s_mux);
+            if (gap > GAP_WARN_US) {
+                ESP_LOGW(TAG, "%.1f ms between two requests (woken %.1f ms late, outputs %.1f ms, request %.1f ms)",
+                         gap / 1000.0, (t0 - t_last) / 1000.0 - POLL_MS, (t1 - t0) / 1000.0, (t2 - t1) / 1000.0);
+            }
         }
         t_last = t2;
         for (int i = 0; i < PANEL_IN_COUNT; i++) {
@@ -686,12 +706,17 @@ panel_io_info_t panel_in_info(panel_in_t i)
 
 panel_io_info_t panel_out_info(panel_out_t o)
 {
-    return (panel_io_info_t){.ch = out_ch(o)};
+    taskENTER_CRITICAL(&s_mux);
+    const int ch = out_ch(o);
+    taskEXIT_CRITICAL(&s_mux);
+    return (panel_io_info_t){.ch = ch};
 }
 
 void panel_cfg_get(panel_cfg_t *out)
 {
+    taskENTER_CRITICAL(&s_mux);
     *out = s_cfg;
+    taskEXIT_CRITICAL(&s_mux);
 }
 
 /* A solenoid channel (CLAMP or FIX) that exists and is not another output's, `other` being the other
@@ -722,7 +747,9 @@ esp_err_t panel_cfg_set(const panel_cfg_t *cfg)
     if (v.seq.busy) {
         return ESP_ERR_INVALID_STATE;
     }
+    taskENTER_CRITICAL(&s_mux); /* the panel task reads it on the other core */
     s_cfg = *cfg;
+    taskEXIT_CRITICAL(&s_mux);
     const cfg_blob_t b = {.version = CFG_VERSION, .stop_nc = cfg->stop_nc, .use_watch = cfg->use_watch, .buzzer = cfg->buzzer,
                           .fix_ch = cfg->fix_ch, .clamp_ch = cfg->clamp_ch};
     return machine_store_save(CFG_KEY, &b, sizeof(b));
@@ -764,7 +791,10 @@ esp_err_t panel_brake_hold(const char **why)
 
 void panel_lamp_test(unsigned ms)
 {
-    s_p.test_until = esp_timer_get_time() + (int64_t)ms * 1000;
+    const int64_t until = esp_timer_get_time() + (int64_t)ms * 1000;
+    taskENTER_CRITICAL(&s_mux); /* 64 bits, read by the panel task on the other core */
+    s_p.test_until = until;
+    taskEXIT_CRITICAL(&s_mux);
 }
 
 const char *panel_in_name(panel_in_t i)
@@ -832,11 +862,17 @@ static int cmd_mio(int argc, char **argv)
     panel_status_t p;
     panel_link_t l;
     panel_status(&p);
-    panel_link(&l);
+    taskENTER_CRITICAL(&s_mux);
+    l = s_link;
+    s_link.gap_max_us = 0; /* each 'mio' starts a new window for the longest gap */
+    taskEXIT_CRITICAL(&s_mux);
     printf("IO board: %s, Modbus address %d, UART1 TX GPIO%d RX GPIO%d, %d baud\n",
            l.ok ? "answering" : "NOT ANSWERING", IOB_ID, BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO, CONFIG_PANEL_IOB_BAUD);
     printf("  this side: %" PRIu32 " requests, %" PRIu32 " failed%s%s%s, lost %" PRIu32 " times\n", l.requests,
            l.failures, *l.last_error ? " (last: " : "", l.last_error, *l.last_error ? ")" : "", l.losses);
+    printf("  timing: task on core %d, a request every %d ms; longest gap %.1f ms since the last 'mio' (the board "
+           "switches its outputs off at %d ms); %" PRIu32 " gaps over %d ms since start-up\n", CONFIG_PANEL_TASK_CORE,
+           POLL_MS, l.gap_max_us / 1000.0, CONFIG_PANEL_IOB_WDT_MS, l.gaps_late, GAP_WARN_US / 1000);
     if (l.version) {
         printf("  board: firmware %u.%02u, %u requests received, %u dropped, watchdog tripped %u times\n",
                l.version >> 8, l.version & 0xFF, l.frames, l.errors, l.wdt_trips);
@@ -923,15 +959,16 @@ esp_err_t panel_start(void)
     /* Hand received bytes over after 2 idle character times, not the default 10: the reply is
      * read about 0.2 ms after its last byte. */
     ESP_RETURN_ON_ERROR(uart_set_rx_timeout(IOB_PORT, 2), TAG, "UART rx timeout");
-    if (xTaskCreatePinnedToCore(panel_task, "panel", TASK_STACK, NULL, TASK_PRIO, &s_task, 0) != pdPASS) {
+    if (xTaskCreatePinnedToCore(panel_task, "panel", TASK_STACK, NULL, TASK_PRIO, &s_task, CONFIG_PANEL_TASK_CORE) !=
+        pdPASS) {
         return ESP_ERR_NO_MEM;
     }
 #if CONFIG_APP_ECAT_CONSOLE
     console_register();
 #endif
-    ESP_LOGI(TAG, "IO board: Modbus address %d on UART1 (TX GPIO%d, RX GPIO%d, %d baud); STOP %s, watch sensor %s", IOB_ID,
-             BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO, CONFIG_PANEL_IOB_BAUD, s_cfg.stop_nc ? "NC" : "NO",
-             s_cfg.use_watch ? "used" : "not used");
+    ESP_LOGI(TAG, "IO board: Modbus address %d on UART1 (TX GPIO%d, RX GPIO%d, %d baud), task on core %d; STOP %s, "
+             "watch sensor %s", IOB_ID, BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO, CONFIG_PANEL_IOB_BAUD,
+             CONFIG_PANEL_TASK_CORE, s_cfg.stop_nc ? "NC" : "NO", s_cfg.use_watch ? "used" : "not used");
     if (HAS_BRAKE) {
         ESP_LOGI(TAG, "holding brake of %s on OUT%d", CONFIG_PANEL_BRAKE_AXIS, CONFIG_PANEL_BRAKE_OUT);
     }
