@@ -412,7 +412,12 @@ static int import_nvs(void)
 static void retry_cb(void *arg)
 {
     (void)arg;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    /* The esp_timer task runs this at priority 22. A wait here would lend 22 to the holder, the LVGL task among
+     * them (Settings), which keeps it until it lets go of every mutex: a whole redraw (2026-12-15, as on the
+     * vertical machine on 2026-12-14). The lock is busy: the periodic timer tries again in a second. */
+    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
+        return;
+    }
     bool any = false;
     for (int i = 0; i < MAX_KEYS && !any; i++) {
         any = s_e[i].key[0] && s_e[i].dirty;

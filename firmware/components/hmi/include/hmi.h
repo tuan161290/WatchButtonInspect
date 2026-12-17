@@ -112,6 +112,9 @@ void hmi_screen_wake(void);
  */
 bool hmi_open_page(const char *name);
 
+/** Back to the menu password of the firmware (1324), for a forgotten one (console 'menupw reset'). */
+esp_err_t hmi_menu_password_reset(void);
+
 /** CPU load and LVGL frame rate over the last second (hmi_cpu.c). */
 typedef struct {
     uint8_t load[2]; /*!< Busy share of core 0 and core 1, % (time outside the idle task) */
@@ -124,6 +127,11 @@ bool hmi_cpu_get(hmi_cpu_t *out);
 /** Longest LVGL refresh (layout and drawing) since the last call, us; the call starts a new
  *  window. Any task. */
 uint32_t hmi_cpu_refr_max_us(void);
+
+/** Refreshes since start-up that ended with the LVGL task above CONFIG_HMI_TASK_PRIORITY (a task waiting
+ *  for a mutex it held lent it its priority, kept to the end of the refresh), and the highest priority it
+ *  had then (0: never). Any task. */
+void hmi_cpu_boosts(uint32_t *count, uint32_t *max_prio);
 
 /** Frame buffer swap (hmi_flip.c) since the last call; the call starts a new window. */
 typedef struct {

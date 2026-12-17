@@ -35,4 +35,16 @@ menu "Machine IO board (panel)"
             Written to the board with every request: when no request reaches it for this long,
             the board switches all its outputs off (lamps, solenoids). 0 switches the watchdog off.
 
+    config PANEL_TASK_CORE
+        int "Core of the panel task"
+        range 0 1
+        default 1
+        help
+            The task that sends the requests (every 10 ms) and runs the panel: buttons, lamps,
+            buzzer, solenoids. On core 0, with the screen, a redraw of Home (the menu button,
+            Home) held it off for 220 to 320 ms on the vertical machine, past the watchdog above,
+            and the board switched every output off (2026-12-14). On core 1 it runs under the
+            EtherCAT tasks (priority 5 against 19 and 20), where the screen cannot hold it off.
+            Its UART interrupt stays on core 0. 0 puts the task back on core 0.
+
 endmenu

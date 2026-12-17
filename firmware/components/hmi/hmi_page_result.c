@@ -2,6 +2,10 @@
  * Settings > Results and USB (components/result; user, 2026-12-04). Left: save the results to the USB flash
  * disk, QR code required, the scanner's baud rate and the code it sent last. Right: the disk (state,
  * free space, results waiting, Eject), the clock and the counter. Everything is stored at once.
+ * Under them the history in the machine's flash (user, 2026-12-15): how many watches, from when to when,
+ * how full, and Copy new / Copy all to the flash disk, folder HISTORY.
+ * Format (user, 2026-12-17, as on the vertical machine): makes the disk FAT32 after a confirmation, also one
+ * that is not readable (exFAT, NTFS).
  */
 
 #include <stdio.h>
@@ -14,8 +18,8 @@
 
 #define POLL_MS 250
 #define NONE    "\xE2\x80\x94"
-#define BTN_W   96
-#define ROW_H   62
+#define BTN_W   HMI_S(96)
+#define ROW_H   HMI_S(62)
 
 static EXT_RAM_BSS_ATTR result_status_t s_st;
 static result_cfg_t s_cfg;
@@ -23,8 +27,9 @@ static result_cfg_t s_cfg;
 static struct {
     lv_obj_t *save, *need;
     lv_obj_t *baud, *qr;
-    lv_obj_t *tag, *disk, *wait;
+    lv_obj_t *tag, *disk, *wait, *format;
     lv_obj_t *clock, *count, *count_sub;
+    lv_obj_t *hist, *hist_sub, *copy_new, *copy_all;
     lv_timer_t *poll;
 } s_p;
 
@@ -104,6 +109,29 @@ static void reset_confirm_cb(bool ok, void *user)
     }
 }
 
+static void format_confirm_cb(bool ok, void *user)
+{
+    (void)user;
+    if (ok) {
+        result_format();
+        update();
+    }
+}
+
+static void format_cb(lv_event_t *e)
+{
+    (void)e;
+    hmi_confirm("Format the flash disk?",
+                "Everything on the disk is erased. It becomes FAT32 and the results are saved on it. Do not pull it "
+                "out while it is formatted.",
+                "Format", true, format_confirm_cb, NULL);
+}
+
+static void copy_cb(lv_event_t *e)
+{
+    result_copy(lv_event_get_user_data(e) != NULL);
+}
+
 static void reset_cb(lv_event_t *e)
 {
     (void)e;
@@ -115,7 +143,7 @@ static void reset_cb(lv_event_t *e)
 
 static lv_obj_t *row(lv_obj_t *card, bool divider)
 {
-    lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_t *r = hmi_box(card, LV_FLEX_FLOW_ROW, HMI_S(10));
     lv_obj_set_size(r, LV_PCT(100), ROW_H);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     if (divider) {
@@ -141,12 +169,77 @@ static lv_obj_t *two_lines(lv_obj_t *r, const char *name, const char *sub, lv_ob
     return s;
 }
 
+static lv_obj_t *button_ud(lv_obj_t *r, const char *text, lv_event_cb_t cb, void *user)
+{
+    lv_obj_t *b = hmi_control(r, BTN_W, HMI_HDR_BTN_H + HMI_S(2));
+    lv_obj_t *l = hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
+    return l;
+}
+
 static lv_obj_t *button(lv_obj_t *r, const char *text, lv_event_cb_t cb)
 {
-    lv_obj_t *b = hmi_control(r, BTN_W, HMI_HDR_BTN_H + 2);
-    lv_obj_t *l = hmi_label(b, text, HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
-    return l;
+    return button_ud(r, text, cb, NULL);
+}
+
+/* A Copy or Format button: dimmed and not tappable without a disk or while a copy or format runs */
+static void copy_enable(lv_obj_t *label, bool on)
+{
+    lv_obj_t *b = lv_obj_get_parent(label);
+    if (lv_obj_is_clickable(b) == on) {
+        return;
+    }
+    lv_obj_set_clickable(b, on);
+    lv_obj_set_style_opa(b, on ? LV_OPA_COVER : LV_OPA_40, 0);
+}
+
+/* "15/12/2026", or a dash without a date */
+static void day_text(const struct tm *tm, char *t, size_t n)
+{
+    if (tm->tm_year == 0) {
+        snprintf(t, n, NONE);
+    } else {
+        snprintf(t, n, "%02d/%02d/%04d", tm->tm_mday, tm->tm_mon + 1, tm->tm_year + 1900);
+    }
+}
+
+static void history_update(void)
+{
+    char t[160], a[40], b[40];
+    if (!s_st.hist_ok) {
+        hmi_set_text(s_p.hist, "History on this machine");
+        hmi_set_text(s_p.hist_sub, "Not available: the firmware was flashed without its partition table");
+        copy_enable(s_p.copy_new, false);
+        copy_enable(s_p.copy_all, false);
+        return;
+    }
+    snprintf(t, sizeof(t), "History on this machine: %lu watches", (unsigned long)s_st.hist_count);
+    hmi_set_text(s_p.hist, t);
+    uint32_t color = HMI_TEXT_2;
+    if (s_st.copy == RESULT_COPY_RUNNING) {
+        snprintf(t, sizeof(t), "Copying to the flash disk: %lu of %lu watches...", (unsigned long)s_st.copy_done,
+                 (unsigned long)s_st.copy_total);
+        color = HMI_ACCENT;
+    } else if (s_st.copy == RESULT_COPY_FAILED) {
+        snprintf(t, sizeof(t), "Copy failed after %lu watches: %s", (unsigned long)s_st.copy_done, s_st.copy_why);
+        color = HMI_CRITICAL;
+    } else if (s_st.copy == RESULT_COPY_DONE && s_st.disk == RESULT_DISK_OK) {
+        snprintf(t, sizeof(t), "Copied %lu watches to the folder HISTORY. Eject the disk, then pull it out.",
+                 (unsigned long)s_st.copy_done);
+        color = HMI_SUCCESS;
+    } else {
+        day_text(&s_st.hist_first, a, sizeof(a));
+        day_text(&s_st.hist_last, b, sizeof(b));
+        snprintf(t, sizeof(t), "%s to %s \xC2\xB7 %u %% of the room used \xC2\xB7 %lu not copied yet%s", a, b,
+                 s_st.hist_used_pct, (unsigned long)s_st.hist_new, s_st.hist_full ? " \xC2\xB7 FULL" : "");
+        color = s_st.hist_full ? HMI_CRITICAL : HMI_TEXT_2;
+    }
+    hmi_set_text(s_p.hist_sub, t);
+    lv_obj_set_style_text_color(s_p.hist_sub, HMI_C(color), 0);
+    const bool can = s_st.disk == RESULT_DISK_OK && s_st.copy != RESULT_COPY_RUNNING &&
+                     s_st.format != RESULT_COPY_RUNNING;
+    copy_enable(s_p.copy_new, can && s_st.hist_new > 0);
+    copy_enable(s_p.copy_all, can && s_st.hist_count > 0);
 }
 
 static lv_obj_t *switch_row(lv_obj_t *card, const char *name, const char *sub, bool need)
@@ -160,7 +253,7 @@ static lv_obj_t *switch_row(lv_obj_t *card, const char *name, const char *sub, b
 
 static lv_obj_t *half(lv_obj_t *body)
 {
-    lv_obj_t *c = hmi_card(body, 4, 16, 0);
+    lv_obj_t *c = hmi_card(body, HMI_S(4), HMI_S(16), 0);
     lv_obj_set_size(c, 0, LV_PCT(100));
     lv_obj_set_flex_grow(c, 1);
     return c;
@@ -179,7 +272,12 @@ static void update(void)
     hmi_set_text(s_p.baud, t);
     hmi_set_text(s_p.qr, s_st.qr[0] ? s_st.qr : "None scanned");
 
-    if (s_st.disk == RESULT_DISK_OK && s_st.write_error) {
+    const bool plugged = s_st.disk == RESULT_DISK_OK || s_st.disk == RESULT_DISK_BAD;
+    if (s_st.format == RESULT_COPY_RUNNING) {
+        hmi_tag_set(s_p.tag, "Formatting", HMI_ACCENT_BG, HMI_ACCENT);
+    } else if (s_st.format == RESULT_COPY_FAILED && plugged) {
+        hmi_tag_set(s_p.tag, "Format failed", HMI_CRITICAL_BG, HMI_CRITICAL);
+    } else if (s_st.disk == RESULT_DISK_OK && s_st.write_error) {
         hmi_tag_set(s_p.tag, "Write error", HMI_CRITICAL_BG, HMI_CRITICAL);
     } else if (s_st.disk == RESULT_DISK_OK) {
         hmi_tag_set(s_p.tag, "Ready", HMI_SUCCESS_BG, HMI_SUCCESS);
@@ -190,12 +288,19 @@ static void update(void)
     } else {
         hmi_tag_set(s_p.tag, "No disk", s_cfg.save_usb ? HMI_CAUTION_BG : HMI_SUBTLE, s_cfg.save_usb ? HMI_CAUTION : HMI_TEXT_2);
     }
-    if (s_st.disk == RESULT_DISK_OK) {
+    if (s_st.format == RESULT_COPY_RUNNING) {
+        snprintf(t, sizeof(t), "Do not pull it out");
+    } else if (s_st.format == RESULT_COPY_FAILED && plugged) {
+        snprintf(t, sizeof(t), "Try another disk");
+    } else if (s_st.disk == RESULT_DISK_OK) {
         snprintf(t, sizeof(t), "%.1f of %.1f GB free", s_st.free_mb / 1024.0, s_st.total_mb / 1024.0);
+    } else if (s_st.disk == RESULT_DISK_BAD) {
+        snprintf(t, sizeof(t), "Needs Format");
     } else {
         snprintf(t, sizeof(t), "%s", s_st.disk == RESULT_DISK_EJECTED ? "It can be pulled out" : "Plug in a FAT32 disk");
     }
     hmi_set_text(s_p.disk, t);
+    copy_enable(s_p.format, plugged && s_st.format != RESULT_COPY_RUNNING && s_st.copy != RESULT_COPY_RUNNING);
     if (s_st.waiting || s_st.lost) {
         snprintf(t, sizeof(t), "%lu waiting, %lu lost", (unsigned long)s_st.waiting, (unsigned long)s_st.lost);
     } else {
@@ -217,6 +322,7 @@ static void update(void)
     hmi_set_text(s_p.count, t);
     snprintf(t, sizeof(t), "OK %lu \xC2\xB7 NG %lu", (unsigned long)s_st.ok, (unsigned long)s_st.ng);
     hmi_set_text(s_p.count_sub, t);
+    history_update();
 }
 
 static void poll_cb(lv_timer_t *t)
@@ -237,10 +343,13 @@ static void deleted_cb(lv_event_t *e)
 void hmi_result_create(lv_obj_t *root, lv_obj_t *head)
 {
     (void)head;
-    lv_obj_t *body = hmi_box(root, LV_FLEX_FLOW_ROW, 12);
+    lv_obj_t *page = hmi_box(root, LV_FLEX_FLOW_COLUMN, HMI_S(12));
+    lv_obj_set_width(page, LV_PCT(100));
+    lv_obj_set_flex_grow(page, 1);
+    lv_obj_add_event_cb(page, deleted_cb, LV_EVENT_DELETE, NULL);
+    lv_obj_t *body = hmi_box(page, LV_FLEX_FLOW_ROW, HMI_S(12));
     lv_obj_set_width(body, LV_PCT(100));
     lv_obj_set_flex_grow(body, 1);
-    lv_obj_add_event_cb(body, deleted_cb, LV_EVENT_DELETE, NULL);
 
     lv_obj_t *c = half(body);
     s_p.save = switch_row(c, "Save to USB", "One CSV file per day, model", false);
@@ -257,6 +366,7 @@ void hmi_result_create(lv_obj_t *root, lv_obj_t *head)
     two_lines(r, "USB flash disk", "", NULL);
     s_p.disk = lv_obj_get_child(lv_obj_get_child(r, 0), 1);
     s_p.tag = hmi_tag(r, false);
+    s_p.format = button(r, "Format", format_cb);
     r = row(c, true);
     s_p.wait = two_lines(r, "Last file", "", NULL);
     button(r, "Eject", eject_cb);
@@ -266,6 +376,15 @@ void hmi_result_create(lv_obj_t *root, lv_obj_t *head)
     r = row(c, true);
     s_p.count_sub = two_lines(r, "", "", &s_p.count);
     button(r, "Reset", reset_cb);
+
+    /* The history in flash, across the page */
+    c = hmi_card(page, HMI_S(4), HMI_S(16), 0);
+    lv_obj_set_width(c, LV_PCT(100));
+    r = row(c, false);
+    s_p.hist_sub = two_lines(r, "", "", &s_p.hist);
+    lv_obj_set_style_text_font(s_p.hist, hmi_font(HMI_FS_TEXT, HMI_SEMIBOLD), 0);
+    s_p.copy_new = button_ud(r, "Copy new", copy_cb, NULL);
+    s_p.copy_all = button_ud(r, "Copy all", copy_cb, (void *)1);
 
     update();
     s_p.poll = lv_timer_create(poll_cb, POLL_MS, NULL);

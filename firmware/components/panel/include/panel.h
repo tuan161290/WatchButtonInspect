@@ -4,8 +4,9 @@
  * (two-hand start), STOP, RESET, EMG STOP, the watch sensor; lamps, buzzer and the two solenoids of
  * the fixture (console 'mio').
  *
- * A task on core 0 talks to the board every 10 ms as Modbus RTU master on UART1: one FC 23 request
- * writes the outputs and reads the inputs (mb_master.h). It debounces the inputs and drives the
+ * A task on core 1 (CONFIG_PANEL_TASK_CORE; on core 0 until 2026-12-15, where the screen's redraws could
+ * hold it off past the board's watchdog) talks to the board every 10 ms as Modbus RTU master on UART1:
+ * one FC 23 request writes the outputs and reads the inputs (mb_master.h). It debounces the inputs and drives the
  * outputs from the state of the inspection sequence (inspect.h):
  *
  *   START left + right  both pressed within 0.5 s of each other, after both were released: start a
@@ -96,6 +97,8 @@ typedef struct {
     uint32_t requests;     /*!< This side: requests sent */
     uint32_t failures;     /*!<   requests without a valid reply */
     uint32_t losses;       /*!<   times the board was declared lost */
+    uint32_t gap_max_us;   /*!<   longest time between the ends of two requests, us, since the last 'mio' */
+    uint32_t gaps_late;    /*!<   times that time passed 60 ms (each one logged), since start-up */
     const char *last_error; /*!< Static text of the last failure, "" if none */
 } panel_link_t;
 
@@ -108,6 +111,25 @@ void panel_link(panel_link_t *out);
 void panel_cfg_get(panel_cfg_t *out);
 /** Set and store. ESP_ERR_INVALID_STATE while a run is in progress. */
 esp_err_t panel_cfg_set(const panel_cfg_t *cfg);
+
+/** Why the START buttons last started nothing (the user, 2026-12-14: the HMI says what is missing). */
+typedef enum {
+    PANEL_REFUSED_NONE,
+    PANEL_REFUSED_TWO_HAND, /*!< the two START buttons not pressed together */
+    PANEL_REFUSED_STOP,     /*!< STOP or EMG STOP active */
+    PANEL_REFUSED_FORCED,   /*!< outputs forced from the IO monitor */
+    PANEL_REFUSED_RUN,      /*!< inspect_run() refused the cycle: `err`, `why` */
+} panel_refused_t;
+
+typedef struct {
+    uint32_t seq; /*!< counts the refusals since start-up, 0: none */
+    uint8_t kind; /*!< panel_refused_t */
+    uint8_t err;  /*!< inspect_err_t of PANEL_REFUSED_RUN */
+    char why[96]; /*!< inspect_run()'s detail, "" if none */
+} panel_refusal_t;
+
+/** The last start the START buttons refused. */
+void panel_last_refusal(panel_refusal_t *out);
 
 /** Every lamp on for `ms` (wiring check); buzzer and solenoids are not touched. */
 void panel_lamp_test(unsigned ms);

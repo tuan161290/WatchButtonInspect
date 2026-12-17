@@ -85,6 +85,11 @@ static volatile bool s_leave_op;
 static cycle_stats_t s_stats;
 static QueueHandle_t s_cmd_q;
 static SemaphoreHandle_t s_bus_lock;
+/* Flash erases outside SAFE-OP and OP (app_flash_erase_begin): s_pdo is set, under s_erase_lock, before
+ * the bus is asked for SAFE-OP, and cleared when it is held in PRE-OP again. A bring-up waits for an erase
+ * that has begun. */
+static SemaphoreHandle_t s_erase_lock;
+static volatile bool s_pdo;
 
 /* Recovery in OP (ecat_chk): slaves SOEM reconfigured or recovered must pass the identity check
  * again before OP; slaves that fail it stay in PRE-OP until 'stop' + 'recheck'. */
@@ -292,6 +297,29 @@ static void hold_in_preop(void)
 {
     s_ctx.slavelist[0].state = EC_STATE_PRE_OP;
     ecx_writestate(&s_ctx, 0);
+    s_pdo = false;
+}
+
+bool app_flash_erase_begin(void)
+{
+    if (s_erase_lock == NULL || xSemaphoreTake(s_erase_lock, 0) != pdTRUE) {
+        return false;
+    }
+    if (s_pdo || s_in_op) {
+        xSemaphoreGive(s_erase_lock);
+        return false;
+    }
+    return true;
+}
+
+void app_flash_erase_end(void)
+{
+    xSemaphoreGive(s_erase_lock);
+}
+
+bool app_bus_pdo(void)
+{
+    return s_pdo || s_in_op;
 }
 
 static void prepare_couplers(void)
@@ -371,6 +399,11 @@ static bool bring_up_to_op(void)
         return false;
     }
 
+    /* From SAFE-OP on the drives watch the process data: no flash erase may stall it (an erase that has
+     * begun ends first) */
+    xSemaphoreTake(s_erase_lock, portMAX_DELAY);
+    s_pdo = true;
+    xSemaphoreGive(s_erase_lock);
     ecx_configdc(&s_ctx);
     if (ecx_statecheck(&s_ctx, 0, EC_STATE_SAFE_OP, safeop_op_us) != EC_STATE_SAFE_OP) {
         log_slaves_not_in(EC_STATE_SAFE_OP);
@@ -907,6 +940,7 @@ void app_core_start(void)
 
     s_cmd_q = xQueueCreate(4, sizeof(app_cmd_t));
     s_bus_lock = xSemaphoreCreateMutex();
+    s_erase_lock = xSemaphoreCreateMutex();
     configASSERT(s_cmd_q && s_bus_lock);
     ecat_axes_init(CONFIG_APP_ECAT_CYCLE_US);
     ecat_io_init();

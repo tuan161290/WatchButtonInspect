@@ -9,7 +9,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <stdlib.h>
 #include "hmi_internal.h"
+#include "machine_store.h"
 
 #define W BOARD_LCD_H_RES
 #define H BOARD_LCD_V_RES
@@ -106,6 +108,7 @@ static bool scene(const char *name)
                                             {"teach_press_linear", "teach", "TOP", "Press"},
                                             {"teach_ready", "teach", "Ready", NULL},
                                             {"teach_ready_teach", "teach", "Ready", "Teach"},
+                                            {"teach_edit_p1", "teach", "HOME", "Edit"},
                                             {"teach_hold", "teach", "Hold watch", NULL},
                                             {"teach_speed", "teach", "Ready", "Speed"},
                                             {"teach_step", "teach", "Step", NULL},
@@ -113,7 +116,11 @@ static bool scene(const char *name)
                                             {"jog_all_off", "jog", "All off", NULL},
                                             {"main_bypass", "main", "Bypass sensor", NULL},
                                             {"main_test", "main", "Test", NULL},
-                                            {"main_test_set", "main", "Set Start -0.246", NULL},
+                                            {"settings_rename", "settings", "Rename", NULL},
+                                            {"settings_password", "settings", "Password", NULL},
+                                            {"main_reset_count", "main", "Reset\ncount", NULL},
+                                            {"main_start", "main", "Start", NULL}, /* with SIM_NOWATCH: refused */
+                                            {"main_test_set", "main", "Set Start\n-0.246 mm", NULL},
                                             {"results_ng", "results", "NG 7", NULL},
                                             {"results_detail", "results", "128", NULL},
                                             {"results_ng_detail", "results", "NG 7", "128"},
@@ -122,7 +129,8 @@ static bool scene(const char *name)
                                             {"loadcell_weight", "loadcell", "Weight", NULL},
                                             {"press_edit", "press", "1.00 mm", NULL},
                                             {"alarms_history", "alarms", "History", NULL},
-                                            {"servo_edit", "servo", "Max speed", NULL}};
+                                            {"servo_edit", "servo", "Max speed", NULL},
+                                            {"result_format", "result", "Format", NULL}};
     for (size_t i = 0; i < sizeof(scenes) / sizeof(scenes[0]); i++) {
         if (strcmp(name, scenes[i][0]) == 0) {
             hmi_open_page(scenes[i][1]);
@@ -152,6 +160,24 @@ static bool scene(const char *name)
         pump(500);
         click_text(lv_screen_active(), "HOME");
         pump(300);
+        return true;
+    }
+    if (strcmp(name, "main_norail") == 0) {
+        /* The rail hidden by the menu button of the title bar: Home takes the full width */
+        hmi_open_page("main");
+        pump(300);
+        hmi_shell_set_rail(false);
+        pump(2000);
+        report_overflow(lv_screen_active(), name);
+        return true;
+    }
+    if (strcmp(name, "main_rail") == 0) {
+        /* The menu opened with its password (it starts locked, hidden) */
+        hmi_open_page("main");
+        pump(300);
+        hmi_shell_set_rail(true);
+        pump(2000);
+        report_overflow(lv_screen_active(), name);
         return true;
     }
     if (strcmp(name, "main_details") == 0) {
@@ -188,6 +214,15 @@ static bool open_dialog(const char *name)
                        63, text_cb, NULL);
     } else if (strcmp(name, "keypad") == 0) {
         hmi_keypad("Max speed", "rpm", 3000, 1, 6000, 0, keypad_cb, NULL);
+    } else if (strcmp(name, "keypad_mm") == 0 || strcmp(name, "keypad_typed") == 0) {
+        /* a Teaching position (4 decimals); keypad_typed: then 4 and 6 typed, which replace it */
+        hmi_keypad("Start", "mm", 43.596, 0, 60, 4, keypad_cb, NULL);
+        if (strcmp(name, "keypad_typed") == 0) {
+            pump(100);
+            click_text(lv_layer_top(), "4");
+            pump(100);
+            click_text(lv_layer_top(), "6");
+        }
     } else if (strcmp(name, "choice") == 0) {
         hmi_choice("Axis", "AX1\nAX2\nAX3\nAX4\nAX5\nAX6\nAX7\nAX8\nAX9", 2, NULL, NULL);
     } else if (strcmp(name, "datetime") == 0) {
@@ -226,7 +261,18 @@ int main(int argc, char **argv)
     const hmi_config_t cfg = {.brightness = 80};
     hmi_display_init(d, &cfg);
     hmi_theme_init();
+    if (getenv("SIM_NAME_V1")) { /* a name kept by the firmware before 2026-12-15 (32 characters at most) */
+        struct {
+            uint8_t version;
+            char name[33];
+        } b1 = {.version = 1};
+        snprintf(b1.name, sizeof(b1.name), "%s", getenv("SIM_NAME_V1"));
+        machine_store_save("hmi_name", &b1, sizeof(b1));
+    }
     hmi_shell_create();
+    if (getenv("SIM_NAME")) { /* set as Rename does */
+        hmi_machine_name_set(getenv("SIM_NAME"));
+    }
     pump(500);
 
     const int n = argc > 2 ? argc - 2 : (int)(sizeof(all) / sizeof(all[0]));
@@ -234,9 +280,10 @@ int main(int argc, char **argv)
         const char *name = argc > 2 ? argv[i + 2] : all[i];
         if (scene(name)) {
             shot(dir, name);
+            hmi_shell_set_rail(true); /* main_norail hid it */
             /* close a dialog the scene opened with its own button, so the page forgets it */
-            if (!click_text(lv_layer_top(), "Cancel")) {
-                click_text(lv_layer_top(), "Close");
+            if (!click_text(lv_layer_top(), "Cancel") && !click_text(lv_layer_top(), "Close")) {
+                click_text(lv_layer_top(), "OK"); /* a message (main_start) */
             }
             pump(100);
             continue;

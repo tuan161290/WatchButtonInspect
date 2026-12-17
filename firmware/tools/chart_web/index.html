@@ -401,6 +401,13 @@ function modeOf(p) {
 }
 
 const fmtNum = (v) => (Math.round(v * 10) / 10).toString();
+/* The OK rule of a Click point, as text: from 2026-12-13 the rate from cmin and A within fmin..fmax;
+   older lines had cmax (OK below it) */
+function clickRule(p) {
+  if (!isNum(p.cmin)) return `Click: OK below ${fmtNum(p.cmax)} %`;
+  const range = p.fmin > 0 || p.fmax > 0 ? `, Max A ${fmtNum(p.fmin)}-${fmtNum(p.fmax)} gf` : "";
+  return `Click: OK from ${fmtNum(p.cmin)} %${range}`;
+}
 
 /* ---- Figures taken from a curve ---- */
 
@@ -460,9 +467,9 @@ function sumOf(p) {
   }
   const mode = modeOf(p);
   if (mode === MODE.CLICK) {
-    if (p.st !== RES.DONE) return [`Click: OK below ${fmtNum(p.cmax)} %`, ""];
+    if (p.st !== RES.DONE) return [clickRule(p), ""];
     if (p.nc) return ["Not touched", "bad"];
-    if (p.ck) return [`Click ${p.cpct.toFixed(1)} %`, p.verdict === V.OK ? "good" : "bad"];
+    if (p.ck) return [`Click ${p.cpct.toFixed(1)} % \u00b7 A ${p.ca.toFixed(0)} gf`, p.verdict === V.OK ? "good" : "bad"];
     return [p.lim ? "No click: stopped at the Limit force" : `No click within ${p.stroke.toFixed(3)} mm`, "bad"];
   }
   if (mode === MODE.LINEAR) {
@@ -963,11 +970,17 @@ function sideUpdate(c, p) {
   let note;
   if (mode === MODE.CLICK) {
     const ok = done && p.ck && p.verdict === V.OK;
-    rows.push(["Max A", val(p.ca, "gf"), ""]);
+    /* Since 2026-12-13 each part is judged on its own: A within fmin..fmax (0: not judged), the rate from cmin.
+       Older history lines (cmax, OK below) colour only the rate, by the verdict. */
+    const neu = isNum(p.cmin);
+    const hasRange = neu && (p.fmin > 0 || p.fmax > 0);
+    const aOk = !(p.fmin > 0 && !(p.ca >= p.fmin)) && !(p.fmax > 0 && !(p.ca <= p.fmax));
+    const rateOk = neu ? p.cpct >= p.cmin : ok;
+    rows.push(["Max A", val(p.ca, "gf"), done && p.ck && hasRange ? (aOk ? "good" : "bad") : ""]);
     rows.push(["Min B", p.ck ? val(p.cb, "gf") : "&#8212;", ""]);
     rows.push(["Click Rate", !done ? "&#8212;" : p.ck ? val(p.cpct, "%") : p.nc ? "Not touched" : "No click",
-               done ? (ok ? "good" : "bad") : ""]);
-    note = `OK below ${fmtNum(p.cmax)} %`;
+               done ? (p.ck && rateOk ? "good" : "bad") : ""]);
+    note = clickRule(p);
   } else {
     rows.push(["Peak", val(p.peak, "gf"), ""]);
     rows.push(["Travel past contact", p.nc ? "&#8212;" : val(p.tmm, "mm", 3), ""]);

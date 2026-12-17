@@ -13,7 +13,8 @@
  * screen is off and the LVGL timers are paused.
  *
  * Also the longest LVGL refresh (layout and drawing, LV_EVENT_REFR_START to REFR_READY) for the
- * console 'bench', which compares builds by how long the pages take to open.
+ * console 'bench', which compares builds by how long the pages take to open; and the refreshes that
+ * ended with the LVGL task above its own priority (console 'cpu').
  */
 
 #include <stdatomic.h>
@@ -22,6 +23,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hmi_internal.h"
+#include "sdkconfig.h"
 
 #define SAMPLE_US 1000000
 
@@ -35,6 +37,8 @@ static atomic_uint s_frames;
 static atomic_uint s_result;
 static int64_t s_refr_start;
 static atomic_uint s_refr_max_us;
+/* Refreshes that ended with the LVGL task above its own priority, and the highest it had then */
+static atomic_uint s_boosts, s_boost_prio;
 
 static unsigned core_load(int core, uint32_t dt_us)
 {
@@ -84,6 +88,22 @@ static void refr_cb(lv_event_t *e)
     if (us > atomic_load_explicit(&s_refr_max_us, memory_order_relaxed)) {
         atomic_store_explicit(&s_refr_max_us, us, memory_order_relaxed);
     }
+    /* A priority above the task's own was lent by a task that waited for a mutex the LVGL task took in this
+     * pass. FreeRTOS gives it back only when the LVGL task holds no mutex at all, and esp_lvgl_port's is held
+     * to the end of the pass: for the whole redraw it runs above the tasks of core 0 under that priority. */
+    const unsigned prio = (unsigned)uxTaskPriorityGet(NULL);
+    if (prio > CONFIG_HMI_TASK_PRIORITY) {
+        atomic_fetch_add_explicit(&s_boosts, 1, memory_order_relaxed);
+        if (prio > atomic_load_explicit(&s_boost_prio, memory_order_relaxed)) {
+            atomic_store_explicit(&s_boost_prio, prio, memory_order_relaxed);
+        }
+    }
+}
+
+void hmi_cpu_boosts(uint32_t *count, uint32_t *max_prio)
+{
+    *count = atomic_load_explicit(&s_boosts, memory_order_relaxed);
+    *max_prio = atomic_load_explicit(&s_boost_prio, memory_order_relaxed);
 }
 
 void hmi_cpu_start(lv_display_t *disp)

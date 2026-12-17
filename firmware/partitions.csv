@@ -3,8 +3,11 @@
 # with LVGL and the embedded fonts.
 # mstore: machine data (settings, teach points), an append-only log in two halves that is
 # written also while EtherCAT is in OP (components/machine/machine_store.c).
+# reslog: the history of the tested watches (components/result/result_log.h), added 2026-12-15 after
+# the partitions above, which keep their offsets. Erase it when it is first flashed.
 # Name,   Type, SubType, Offset,   Size
 nvs,      data, nvs,     0x9000,   0x6000,
 phy_init, data, phy,     0xf000,   0x1000,
 factory,  app,  factory, 0x10000,  6M,
 mstore,   data, 0x40,    0x610000, 512K,
+reslog,   data, 0x41,    0x690000, 8M,

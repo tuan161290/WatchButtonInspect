@@ -1,10 +1,10 @@
-# Board support for the Waveshare ESP32-P4-Module-DEV-KIT with the 4-DSI-TOUCH-A display (the
-# 4.3-DSI-TOUCH-A in Kconfig BOARD_LCD_GLASS). Same API as the EthercatHMI `board` component
-# (Guition JC1060, 7" panel), written anew for this board.
+# Board support for the Guition JC1060P470C_I_W_Y (ESP32-P4 v1.x, 7" 1024 x 600 JD9165 display).
+# Same API as the EthercatHMI `board` component; until 2026-12-13 this component served the Waveshare
+# ESP32-P4-Module-DEV-KIT with the 4" display (branch hmi-v3).
 
 idf_component_register(
     SRCS "board_eth.c" "board_display.c" "board_i2c.c" "board_rtc.c"
     INCLUDE_DIRS "include"
     REQUIRES esp_eth esp_event esp_lcd esp_driver_gpio
-    PRIV_REQUIRES esp_driver_i2c esp_hw_support
+    PRIV_REQUIRES esp_driver_ledc esp_driver_i2c esp_hw_support
 )

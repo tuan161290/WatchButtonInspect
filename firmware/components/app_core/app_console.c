@@ -100,6 +100,16 @@ static int cmd_cpu(int argc, char **argv)
             printf("  PPA stopped answering %lld s after start-up: the CPU draws the screen until a reset\n",
                    (long long)(f.cpu_draw_since_ms / 1000));
         }
+        uint32_t boosts, boost_prio;
+        hmi_cpu_boosts(&boosts, &boost_prio);
+        if (boosts) {
+            printf("  LVGL task above its priority %d at the end of %u refreshes since start-up (up to %u): a task "
+                   "waiting for a mutex it held lent it its priority\n", CONFIG_HMI_TASK_PRIORITY, (unsigned)boosts,
+                   (unsigned)boost_prio);
+        } else {
+            printf("  LVGL task never above its priority %d at the end of a refresh since start-up\n",
+                   CONFIG_HMI_TASK_PRIORITY);
+        }
     }
     return 0;
 }
@@ -742,6 +752,21 @@ static int cmd_page(int argc, char **argv)
     }
     return 0;
 }
+
+static int cmd_menupw(int argc, char **argv)
+{
+    if (argc != 2 || strcmp(argv[1], "reset") != 0) {
+        printf("Use: menupw reset   (the menu password of the HMI back to 1324)\n");
+        return 1;
+    }
+    const esp_err_t err = hmi_menu_password_reset();
+    if (err != ESP_OK) {
+        printf("Not saved: %s\n", esp_err_to_name(err));
+        return 1;
+    }
+    printf("Menu password is 1324 again\n");
+    return 0;
+}
 #endif
 
 /* ---- Alarms ---- */
@@ -808,6 +833,8 @@ esp_err_t app_console_start(void)
           .func = cmd_bench },
         { .command = "page", .help = "Show an HMI page: 'page io', 'page teach', 'page servo', ... (bench tests)",
           .func = cmd_page },
+        { .command = "menupw", .help = "'menupw reset': the password of the HMI menu back to 1324 (forgotten)",
+          .func = cmd_menupw },
         { .command = "touchlog", .help = "Print the last 32 touches: point, down/up and the widget hit",
           .func = cmd_touchlog },
         { .command = "screenshot", .help = "Print the screen as text lines; run 'python tools/screenshot.py COMx' "

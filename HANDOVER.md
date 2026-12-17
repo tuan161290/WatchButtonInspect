@@ -96,9 +96,10 @@ Có thể lấy cùng hai tín hiệu này ở đầu cắm nhỏ **J9** (SH1.0,
 | STOP (NC mặc định, đổi được) | IN10 | | Đèn nút STOP | OUT6 |
 | RESET (NO) | IN12 | | Đèn nút RESET | OUT8 |
 | Cảm biến có đồng hồ | IN14 | | Còi | OUT10 |
-| | | | Van kẹp đồng hồ (CLAMP) | OUT12 |
-| | | | Van giữ đồng hồ (FIX) | OUT14 |
+| | | | Van giữ đồng hồ (FIX) | OUT12 |
+| | | | Van kẹp đồng hồ (CLAMP, chưa dùng) | OUT14 |
 
+- **Van FIX ở OUT12** (2026-12-17, anh thử bằng IO monitor, giống máy dọc). Trước đó firmware để FIX ở OUT14, nên Hold watch và chu trình không đóng được van.
 - **STOP là NC hay NO** chưa được xác nhận, mặc định NC. Đổi ở IO monitor (chạm dòng STOP) hoặc `mio stop no`. Mất kết nối board IO thì luôn coi là STOP.
 - **Cảm biến đồng hồ:** không có đồng hồ thì không cho chạy chu trình. Tắt được ở IO monitor (chạm dòng WATCH) hoặc `mio watch off`.
 - **Thứ tự van do mình chọn:** CLAMP bật → chờ `clamp` ms → FIX bật → chờ `fix` ms → đo. Xong thì FIX tắt trước, CLAMP tắt sau. Chỉnh thời gian bằng `insp machine clamp|fix <ms>` (mặc định 300). Dừng giữa chừng hoặc lỗi thì đồng hồ vẫn bị giữ; nhấn STOP khi máy đang đứng yên để nhả.
@@ -201,7 +202,7 @@ STM32CubeIDE **1.18.0** cài ở `C:\ST\STM32CubeIDE_1.18.0` (cài 2026-12-01 t�
 `app_main` lần lượt gọi:
 1. `app_core_start()`: EtherCAT master, HMI, alarm, console. Phần này chép từ EthercatHMI.
 2. `inspect_start()`: tải recipe, chạy task trình tự trên core 0, mỗi 2 ms một bước.
-3. `panel_start()`: mở UART1 tới board IO, rồi chạy task bàn phím, đèn, van.
+3. `panel_start()`: mở UART1 tới board IO (ngắt UART ở core 0), rồi chạy task bàn phím, đèn, van trên core 1 (mục 10).
 4. `loadcell_start()`: nếu không thấy ADC thì máy vẫn ORG, chạy jog và chạy khô được, chỉ có chu trình đo bị từ chối.
 
 Trình tự (`inspect_seq.c`) là C thuần, không gọi ESP-IDF. Trên board, `inspect.c` nối nó với `ecat_axis`; trên PC, `test/seq_test.c` nối nó với trục giả lập.
@@ -231,8 +232,8 @@ Chi tiết ở đầu file `inspect_seq.h`.
 | # | Trạng thái | Việc | Thông số |
 |---|---|---|---|
 | 1 | PREPARE | Xoá lỗi cũ của trục, kiểm servo đã bật | |
-| 2 | CLAMP | Bật van CLAMP (OUT12), chờ | `clamp` 300 ms |
-| 3 | FIX | Bật van FIX (OUT14), chờ | `fix` 300 ms |
+| 2 | CLAMP | Bật van CLAMP (OUT14), chờ | `clamp` 300 ms |
+| 3 | FIX | Bật van FIX (OUT12), chờ | `fix` 300 ms |
 | 4 | FIRST_TARE | Tare loadcell trước khi có trục nào chạy | `tare` 100 ms |
 | 5 | RETRACT | Impact về vị trí an toàn | `safe` |
 | 6 | MOVE_XA, XA_SETTLE | X và A cùng chạy tới điểm đo, chờ ổn định | `settle` 100 ms |
@@ -343,7 +344,8 @@ Mô tả đầy đủ nằm ở đầu `stm32/io_board/Inc/mb_slave.h` (bảng t
 - **Cổng USB:** jumper **H3** trên board chọn cổng USB-A nối thẳng (tháo jumper) hay ba cổng qua hub CH334F (jumper kéo SEL xuống GND). Firmware bật hỗ trợ hub nên cả hai đều dùng được.
 - **Đồng hồ:** module **DS3231** trên I2C (P6-4 SDA, P6-6 SCL, 3,3 V, GND), tự nhận khi khởi động. Không có module thì giờ mất khi tắt nguồn (báo W303). Chỉnh giờ ở Settings › Results.
 - **Bộ đếm** (Counter, OK, NG) lưu trong machine store key `res_cnt`, cài đặt ở `res_cfg`. Khi kho lưu đầy quá 3/4, bộ đếm chỉ lưu 5 phút một lần cho đến lần khởi động sau.
-- **Console `res`:** `res save|needqr on|off`, `res qr <mã>` (giả lập quét), `res test` (ghi thử một dòng), `res eject`, `res reset`, `res clock YYYY-MM-DD HH:MM`.
+- **Format USB** (2026-12-17, giống máy dọc): nút **Format** ở Settings › Results and USB, hỏi lại trước khi làm. Xoá hết USB và tạo FAT32 (cluster 32 KB; USB dưới 2 GB thành FAT16), kể cả USB exFAT/NTFS mà máy không đọc được (nhãn "Not FAT32"). USB 64 GB mất vài giây. Các dòng đang chờ được ghi ngay sau đó. Thư mục HISTORY cũng bị xoá: muốn có lại toàn bộ lịch sử trên USB thì bấm Copy all.
+- **Console `res`:** `res save|needqr on|off`, `res qr <mã>` (giả lập quét), `res test` (ghi thử một dòng), `res eject`, `res reset`, `res copy new|all`, `res format yes` (xoá USB), `res clock YYYY-MM-DD HH:MM`.
 
 ### HMI (800×480)
 
@@ -378,7 +380,8 @@ Topology EtherCAT (NVS, namespace `ecat`) và thông số trục của Settings 
 - `insp recipe [n]`
 - `lc`: trạng thái loadcell.
 - `lc watch | tare | filter [n] | dump [n] | zero | cal <gf> | scale | sheet <gf> <mV/V>`
-- `mio`: trạng thái board IO (trả lời hay không, version, bộ đếm lỗi hai phía), IO của bàn phím, và cả 16 bit vào/ra.
+- `mio`: trạng thái board IO (trả lời hay không, version, bộ đếm lỗi hai phía), core của task và khoảng cách dài nhất giữa hai bản tin, IO của bàn phím, và cả 16 bit vào/ra. Cách đọc số đo: mục 10.
+- `cpu`: tải hai core, số khung hình mỗi giây, và số lần task LVGL bị kéo ưu tiên lên (mục 10).
 - Các lệnh chung của `app_core`: `topo`, `scan`, `accept`, `axis`, `sdo`, `mem`, `screenshot`...
 
 Gõ lệnh không kèm tham số để xem hướng dẫn đầy đủ.
@@ -437,8 +440,24 @@ Các hướng đã bàn nhưng chưa làm:
 
 Các quy tắc này lấy từ EthercatHMI, và vẫn áp dụng ở đây.
 
-- **Core 1** chỉ dành cho EtherCAT: ISR của EMAC, task `emac_rx`, task chu kỳ `ecat` (1 ms). Trên core 1, khi đang OP, đường chu kỳ không được có `printf`, `malloc` hay ghi flash.
-- **Core 0** chạy LVGL, console, trình tự `inspect`, loadcell và mọi logic của app.
+- **Core 1** dành cho EtherCAT: ISR của EMAC, task `emac_rx`, task chu kỳ `ecat` (1 ms). Trên core 1, khi đang OP, đường chu kỳ không được có `printf`, `malloc` hay ghi flash.
+  - Ngoại lệ duy nhất (2026-12-15) là task `panel` (board IO, `CONFIG_PANEL_TASK_CORE`). Lý do: trên máy dọc, khi task này ở core 0, mỗi lần vẽ lại trang Home (nút ☰, về Home) làm nó trễ 220–320 ms. Quá watchdog 200 ms của board IO thì board tắt hết ngõ ra.
+  - Điều kiện để giữ ngoại lệ này:
+    - Ưu tiên của `panel` là 5, thấp hơn `ecat` (19) và `emac_rx` (20). Build báo lỗi nếu nó không thấp hơn `ecat`.
+    - Task `panel` không ghi flash, không `malloc` trong vòng lặp, và chỉ log khi có sự kiện: nút đổi trạng thái, mất kết nối, trễ quá 60 ms.
+    - Ngắt UART của nó vẫn ở core 0, vì `panel_start()` cài driver ở core 0.
+    - Dữ liệu dùng chung với core 0 (cài đặt, thử đèn, trạng thái vào/ra, bộ đếm) chỉ đọc và ghi dưới khoá `s_mux`. Trong khoá chỉ chép dữ liệu.
+  - Lúc `ecat` khởi động bus (bật máy, Scan), SOEM chờ bận các khoảng dưới 1 ms, nên `panel` có thể trễ tới khoảng 160 ms (đo trên máy dọc). Khi đó bus chưa ở OP và servo đang tắt.
+- **Core 0** chạy LVGL, console, trình tự `inspect`, loadcell và mọi logic còn lại của app.
+- **Đọc số đo khi nghi board IO mất kết nối:**
+  - Dòng `timing` của `mio`:
+    - core của task;
+    - khoảng cách dài nhất giữa hai bản tin kể từ lần gõ `mio` trước (mỗi lần gõ, số này bắt đầu đếm lại);
+    - số lần khoảng cách quá 60 ms kể từ khi bật máy. Mỗi lần như vậy còn có một dòng cảnh báo trong log, ghi rõ trễ lúc thức dậy, lúc tính ngõ ra, hay lúc gửi bản tin.
+  - Bình thường khoảng cách dài nhất là 10–25 ms. Nếu gần 200 ms, board sẽ tắt ngõ ra.
+  - Dòng `board` của `mio`: "watchdog tripped N times" là số lần board IO tắt ngõ ra vì không nhận được bản tin. Mỗi lần ESP khởi động lại (nạp, reset) số này tăng 1, như vậy là bình thường. Ngoài các lần đó mà số này tăng là có lỗi.
+  - Dòng cuối của `cpu`: số lần một lượt vẽ kết thúc với task LVGL ở trên ưu tiên 4 của nó, và mức cao nhất đã gặp. Nguyên nhân: một task ưu tiên cao hơn chờ một mutex mà LVGL đang giữ, nên FreeRTOS cho LVGL mượn ưu tiên đến hết lượt vẽ. Trong lúc đó các task core 0 có ưu tiên thấp hơn mức mượn phải chờ.
+  - `machine_store` (timer, ưu tiên 22) không còn chờ khoá: khoá đang bận thì nó thử lại sau 1 giây.
 - HMI và app chỉ trao đổi với EtherCAT qua `ecat_axis_command()` / `ecat_axes_read()` (hàng đợi lệnh và snapshot seqlock). **Không bao giờ gọi `ecx_*` từ LVGL** hay từ trình tự.
 - **Không attach lwIP/esp_netif vào EMAC.** SOEM nhận frame thô.
 - **Khi đang OP:** không xoá flash và không ghi NVS. Lệnh xoá flash làm treo cả hai core lâu hơn watchdog 100 ms của driver. Muốn lưu dữ liệu thì đi qua `machine_store`, nó chỉ ghi vào trang đã xoá sẵn và có giãn cách.

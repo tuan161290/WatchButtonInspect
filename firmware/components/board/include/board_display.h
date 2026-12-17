@@ -1,11 +1,10 @@
 /*
- * Waveshare 4-DSI-TOUCH-A (or 4.3-DSI-TOUCH-A, Kconfig BOARD_LCD_GLASS) on the ESP32-P4-Module-DEV-KIT:
- * 480x800 IPS panel with an ST7701S
- * driver IC on 2 MIPI-DSI lanes, GT911 touch, and a panel controller at I2C 0x45 that does the
- * panel power-up and the backlight (sources in board_display.c).
+ * Display of the Guition JC1060P470C_I_W_Y: 7" 1024 x 600 IPS panel with a JD9165 driver IC on 2
+ * MIPI-DSI lanes, GT911 touch on the shared I2C bus, backlight by LEDC PWM (sources in
+ * board_display.c and EthercatHMI docs/BOARD.md 3.2, 3.3).
  *
- * The panel is portrait (480 wide, 800 high). The HMI is landscape: LVGL renders 800x480 and the
- * PPA rotates each strip into the frame buffer (hmi.c); touch points are turned the same way here.
+ * The panel is landscape, the same way up as the HMI: no rotation (the 4" panel of the DEV-KIT was
+ * portrait and turned by 90 degrees).
  *
  * Same API as the EthercatHMI board component, so app_core and the HMI build unchanged.
  * Call everything from a task on core 0: the DSI/DMA2D and I2C interrupts are installed on the
@@ -24,31 +23,25 @@ extern "C" {
 #endif
 
 /* Panel as wired (frame buffer, DPI timing). */
-#define BOARD_LCD_NATIVE_H_RES 480
-#define BOARD_LCD_NATIVE_V_RES 800
+#define BOARD_LCD_NATIVE_H_RES 1024
+#define BOARD_LCD_NATIVE_V_RES 600
 
-/* What the HMI draws on: the panel turned by BOARD_LCD_ROTATION_DEG. */
-#define BOARD_LCD_ROTATION_DEG CONFIG_BOARD_LCD_ROTATION_DEG
-#if BOARD_LCD_ROTATION_DEG == 90 || BOARD_LCD_ROTATION_DEG == 270
-#define BOARD_LCD_H_RES BOARD_LCD_NATIVE_V_RES
-#define BOARD_LCD_V_RES BOARD_LCD_NATIVE_H_RES
-#else
-#define BOARD_LCD_H_RES BOARD_LCD_NATIVE_H_RES
-#define BOARD_LCD_V_RES BOARD_LCD_NATIVE_V_RES
-#endif
+/* What the HMI draws on: the panel as it is. */
+#define BOARD_LCD_ROTATION_DEG 0
+#define BOARD_LCD_H_RES        BOARD_LCD_NATIVE_H_RES
+#define BOARD_LCD_V_RES        BOARD_LCD_NATIVE_V_RES
 
 typedef struct {
     esp_lcd_panel_handle_t panel;
     esp_lcd_panel_io_handle_t io;
 } board_lcd_t;
 
-/** @return the glass chosen in Kconfig, "4-DSI-TOUCH-A" or "4.3-DSI-TOUCH-A" */
+/** @return the display and the panel variant chosen in Kconfig, e.g. "JC1060P470C 7in (New panel)" */
 const char *board_lcd_name(void);
 
 /**
- * Bring up the display: panel power-up through its controller (backlight stays off), D-PHY power,
- * DSI bus, ST7701S init. The panel then shows its frame buffer; turn the backlight on with
- * board_lcd_backlight_set().
+ * Bring up the display: backlight PWM (off), D-PHY power, DSI bus, JD9165 init. The panel then shows
+ * its frame buffer; turn the backlight on with board_lcd_backlight_set().
  */
 esp_err_t board_lcd_init(board_lcd_t *out);
 
@@ -56,9 +49,8 @@ esp_err_t board_lcd_init(board_lcd_t *out);
 esp_err_t board_lcd_backlight_set(int percent);
 
 /**
- * GT911 touch controller on the shared I2C bus (at 0x5D or 0x14: its reset and interrupt lines
- * are not wired, so it is polled). Points come out in HMI coordinates (BOARD_LCD_H_RES x
- * BOARD_LCD_V_RES). Call after board_lcd_init(): the panel controller powers the touch too.
+ * GT911 touch controller on the shared I2C bus. Its RST and INT lines are driven, so it always comes
+ * up at 0x5D. Points come out in HMI coordinates (BOARD_LCD_H_RES x BOARD_LCD_V_RES).
  */
 esp_err_t board_touch_init(esp_lcd_touch_handle_t *out);
 

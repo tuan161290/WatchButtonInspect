@@ -1,7 +1,7 @@
 /*
  * Watch button inspection machine: the EtherCAT HMI core of the EthercatHMI project (app_core:
- * EtherCAT master, axes, HMI, alarms, console) on the Waveshare ESP32-P4-Module-DEV-KIT with the
- * 4" display (components/board, components/hmi), plus the load cell (components/loadcell), the
+ * EtherCAT master, axes, HMI, alarms, console) on the Guition JC1060P470C with its 7" 1024 x 600
+ * display (components/board, components/hmi; the Waveshare DEV-KIT + 4" until 2026-12-13), plus the load cell (components/loadcell), the
  * inspection sequence (components/inspect), the operator panel, buzzer and fixture solenoids
  * (components/panel), the results: QR scanner, counter, USB flash disk (components/result), and the
  * curves for the web page on a PC (components/chartlink).
@@ -56,7 +56,9 @@ void app_main(void)
     ESP_ERROR_CHECK(inspect_start());
     /* Buttons, lamps, buzzer, clamp and fix; reads the E-stop at once. */
     ESP_ERROR_CHECK(panel_start());
-    /* Without the USB host or the scanner the machine still runs. */
+    /* Without the USB host or the scanner the machine still runs. The history in flash erases only
+     * while the bus has no process data (start-up). */
+    result_flash_guard(app_flash_erase_begin, app_flash_erase_end, app_bus_pdo);
     const esp_err_t res = result_start();
     if (res != ESP_OK) {
         ESP_LOGE(TAG, "results not started completely (%s)", esp_err_to_name(res));

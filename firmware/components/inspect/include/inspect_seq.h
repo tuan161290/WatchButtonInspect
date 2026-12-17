@@ -11,11 +11,23 @@
  * Cycle: the fixture holds the watch - clamp solenoid on, wait machine.clamp_ms, fix solenoid on, wait
  * machine.fix_ms (user's two solenoids, 2026-12-05; the order is ours) - then for every enabled point in
  * recipe order:
- *   Impact to safe -> X and A to the point -> settle, X and A exactly on it -> Impact to standby
+ *   Impact back (to Clear far or near, see below; else to safe) -> X and A to the point -> settle, X and A
+ *   exactly on it -> Impact to standby
  *   (approach_mm before the taught Start) -> settle, tare -> press at measuring speed from standby to
  *   End (Click: just past the click; Linear: stroke_mm past the contact) -> Linear: dwell at End ->
  *   release to standby (Click fast, Linear at measuring speed) -> [next press of the same point from
  *   there]
+ *
+ * Clear far and Clear near (machine.use_clear, use_near; user 2026-12-07, again 2026-12-14;
+ * inspect_recipe.h): in a cycle or a dry run Impact backs off only to Clear far between two points, and
+ * X and A move while it stands there; a move the user chose for Clear near (point i to point i + 1,
+ * inspect_near_used) backs off only to Clear near, and only if X and A stand on point i. While X and A
+ * go from the load position to the first point Impact goes from safe to Clear far at the same time;
+ * after the last point Impact backs off to Clear far, then goes on to safe while X and A go to the load
+ * position. This only when X and A start from the load position or from a point of the run (within
+ * XA_KNOWN_UNITS): from anywhere else (moved by hand) Impact goes back to safe first and stays there
+ * while they move. Without Clear far taught, safe takes its place; without Clear near, Clear far does.
+ * A Test ends with Impact at safe; go-to, homing and the recovery after an error use safe only.
  *
  * X and A on the point (user, 2026-12-06: A once stood 3 units short of its angle through a whole press
  * although the drive said it had arrived): in a cycle, after the settle time both should be within
@@ -37,7 +49,8 @@
  * then, once it fell click_drop_gf below A (the click), its bottom B; when it rises click_rise_gf above B
  * again Impact is stopped there and, without a dwell, backs off to the standby at the speed between the
  * points. The trace then gives A and B again on the smoothed force (the same rule), and the point is OK
- * while (A - B) / A x 100 is below click_max_pct; no click: NG. Linear presses stroke_mm past the
+ * when (A - B) / A x 100 is click_min_pct or more and A lies within force_min_gf .. force_max_gf
+ * (user 2026-12-13; until then: ratio below 35 %, A not judged); no click: NG. Linear presses stroke_mm past the
  * contact, dwells, releases at the measuring speed, and is measured only (INSPECT_V_MEASURED). The point
  * is judged when the release ends; an NG point does not stop the cycle. With several presses the first
  * NG one is kept. The cycle is NG if any point is, else OK if any Click point is, else Measured (Linear
@@ -46,7 +59,7 @@
  * from being measured). Only 1.5 x limit_gf stops the cycle with an overload error. The contact of the
  * result comes from the smoothed trace, a few um from the one the press was counted from.
  * (Until 2026-12-08 the force was judged at zones along the way in and back.)
- * The cycle ends with Impact to safe and X/A to the load position, fix off, clamp off. After a stop or
+ * The cycle ends with Impact to safe (by way of Clear far) and X/A to the load position, fix off, clamp off. After a stop or
  * an error the watch stays held until inspect_seq_hold(false).
  *
  * Holding by hand (inspect_seq_hold, for teaching with the watch held; user, 2026-12-06): the same
@@ -77,10 +90,11 @@
  * INSPECT_ERR_EMERGENCY; the caller switches the servos off and refuses runs until it is released.
  *
  * Rules the sequence keeps:
- *   - every change of point starts with Impact back at safe (also a go-to, even to the point X and
- *     A already stand on), and X and A are only commanded while Impact stands there;
- *   - Impact only leaves safe while X and A stand at the point, and they are watched while the
- *     probe is on the button;
+ *   - every change of point starts with Impact back at Clear far, Clear near or safe (also a go-to,
+ *     even to the point X and A already stand on), and X and A are only commanded while Impact stands
+ *     between safe and there (only between safe and Clear far does Impact move while X and A move);
+ *   - Impact only goes in front of that while X and A stand at the point, and they are watched while
+ *     the probe is on the button;
  *   - the force is watched in every state after the first tare: collision_gf during the moves,
  *     the point's limit_gf while searching and pressing;
  *   - every step has a time-out;
@@ -176,7 +190,7 @@ typedef enum {
     INSPECT_ST_HOME_XA,
     INSPECT_ST_HOME_LOAD,
     INSPECT_ST_FIRST_TARE,     /*!< Zero the force before anything moves */
-    INSPECT_ST_RETRACT,        /*!< Impact to safe */
+    INSPECT_ST_RETRACT,        /*!< Impact back to Clear far or near (cycle, dry run) or safe */
     INSPECT_ST_MOVE_XA,
     INSPECT_ST_XA_SETTLE,
     INSPECT_ST_APPROACH,       /*!< Impact to standby */
@@ -184,8 +198,8 @@ typedef enum {
     INSPECT_ST_PRESS,          /*!< Standby to End at measuring speed */
     INSPECT_ST_DWELL,          /*!< Hold at End */
     INSPECT_ST_RELEASE,        /*!< End back to standby at measuring speed */
-    INSPECT_ST_END_RETRACT,
-    INSPECT_ST_UNLOAD,         /*!< X and A to the load position */
+    INSPECT_ST_END_RETRACT,    /*!< After the last point: Impact back to Clear far (a Test: to safe) */
+    INSPECT_ST_UNLOAD,         /*!< X and A to the load position (Impact from Clear far to safe meanwhile) */
     INSPECT_ST_UNFIX,          /*!< Cycle: fix off, wait machine.fix_ms */
     INSPECT_ST_UNCLAMP,        /*!< Clamp off, wait machine.clamp_ms */
     INSPECT_ST_STOPPING,       /*!< Stop asked or an error: waiting for the axes to stand */
@@ -254,6 +268,9 @@ typedef struct {
     float click_pct;     /*!< (A - B) / A x 100 */
     float click_a_mm;    /*!< Where A and B were, mm past the taught Start, + = deeper */
     float click_b_mm;
+    uint32_t ms;         /*!< Time on the point (user, 2026-12-14: tact time of each point): from the move to it
+                              (after the point before, or the first tare) to its last press back at standby;
+                              counts while the point is worked on */
 } inspect_result_t;
 
 #define INSPECT_CURVE_BINS 256
@@ -348,11 +365,17 @@ typedef struct {
     uint32_t now;
     uint32_t t_state;
     uint32_t t_run;
+    uint32_t t_point;    /* the point being worked on became current (inspect_result_t.ms) */
     bool entered;        /*!< Entry action of the state done */
     bool stop_req;
     bool tared;          /*!< The force was zeroed in this run: the collision check is live */
     bool sent_tare;
     bool recover;        /*!< After STOPPING: bring Impact back to safe */
+    bool clear_ok;       /*!< This run may move X and A with Impact at Clear far or near (cycle, dry run) */
+    bool xa_known;       /*!< Set when Impact backs off: X and A stand at the load position or a point of
+                              the run, so they may move with Impact at a Clear */
+    bool near;           /*!< Set when Impact backs off: this move goes by Clear near */
+    int8_t near_from;    /*!< The point the coming move may leave by Clear near (chosen for it), else -1 */
     uint8_t pending_err; /*!< Error to report once the axes stand and the recovery ended */
     int8_t pending_axis;
     uint8_t pending_axis_error;
@@ -436,6 +459,9 @@ const char *inspect_err_text(uint8_t err);
 const char *inspect_run_text(uint8_t run);
 const char *inspect_verdict_text(uint8_t verdict); /*!< "" for none */
 const char *inspect_axis_role_text(int role);
+/** Why a point is NG, short English ("A 404 gf > 380, click 30.1 % < 35"); "" when it is not NG.
+ *  q: the press of the point. Returns buf. */
+const char *inspect_result_why(const inspect_press_t *q, const inspect_result_t *r, char *buf, size_t n);
 
 #ifdef __cplusplus
 }

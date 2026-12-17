@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,6 +21,16 @@ extern "C" {
  * EtherCAT tasks). Call once from app_main(); returns when the tasks run.
  */
 void app_core_start(void);
+
+/**
+ * Before a flash erase: true when the bus exchanges no process data (not in SAFE-OP or OP); then a
+ * bring-up to SAFE-OP waits until app_flash_erase_end(). An erase stalls both cores for tens of ms,
+ * longer than the drives' watchdog allows in SAFE-OP and OP. Not from the EtherCAT core.
+ */
+bool app_flash_erase_begin(void);
+void app_flash_erase_end(void);
+/** The bus exchanges process data (SAFE-OP or OP): flash writes should pause between pages. */
+bool app_bus_pdo(void);
 
 #ifdef __cplusplus
 }
