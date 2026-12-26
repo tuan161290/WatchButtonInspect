@@ -15,6 +15,9 @@ The machine and EtherCAT sources the simulator runs for real are this project's 
 and components/machine. Objects are
 cached in SIM_BUILD (default
 <drive>:/esp/build/watchbtn_sim7).
+
+SIM_BOARD=lume renders the pages of the Luckfox Lume build instead (1280 x 720, luckfox/config/sdkconfig.h).
+LVGL_DIR names another LVGL source folder.
 """
 import concurrent.futures
 import glob
@@ -27,13 +30,15 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FW = os.path.normpath(os.path.join(HERE, "..", ".."))
-LVGL = os.path.join(FW, "managed_components", "lvgl__lvgl")
+LVGL = os.environ.get("LVGL_DIR", os.path.join(FW, "managed_components", "lvgl__lvgl"))
 HMI = os.path.join(FW, "components", "hmi")
 DRIVE = "D:" if os.path.isdir("D:/esp") else "C:"
 FW_BUILD = os.environ.get("FW_BUILD", DRIVE + "/esp/build/jc1060")
-BUILD = os.environ.get("SIM_BUILD", DRIVE + "/esp/build/watchbtn_sim7")
+LUME = os.environ.get("SIM_BOARD") == "lume"  # the Luckfox Lume build: 1280 x 720, luckfox/config
+LUME_CFG = os.path.normpath(os.path.join(FW, "..", "luckfox", "config"))
+BUILD = os.environ.get("SIM_BUILD", DRIVE + "/esp/build/watchbtn_sim" + ("_lume" if LUME else "7"))
 EXE = os.path.join(BUILD, "hmi_sim.exe")
-W, H = 1024, 600  # include/board_display.h
+W, H = (1280, 720) if LUME else (1024, 600)  # include/board_display.h
 
 # Firmware HMI files that need the real board (display start, frame buffer, touch log, PSRAM heap):
 # sim_main.c and sim_fake.c stand in for what the pages use from them.
@@ -64,6 +69,9 @@ DEFINES = [
     "_CRT_SECURE_NO_WARNINGS",
     "_USE_MATH_DEFINES",
 ]
+if LUME:
+    INCLUDES.append(LUME_CFG)  # lume_config.h
+    DEFINES.append("SIM_LUME")
 CFLAGS = ["/nologo", "/c", "/Od", "/Z7", "/std:c17", "/Zc:preprocessor", "/utf-8", "/W0", "/FIsim_compat.h",
           "/experimental:c11atomics"]
 
@@ -145,7 +153,7 @@ def write_fonts():
 
 def build():
     os.makedirs(os.path.join(BUILD, "obj"), exist_ok=True)
-    fw_cfg = os.path.join(FW_BUILD, "config", "sdkconfig.h")
+    fw_cfg = os.path.join(LUME_CFG if LUME else os.path.join(FW_BUILD, "config"), "sdkconfig.h")
     if not os.path.isfile(fw_cfg):
         sys.exit("Build the firmware first: %s is missing" % fw_cfg)
     dst_cfg = os.path.join(BUILD, "sdkconfig_fw.h")

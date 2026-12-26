@@ -1,0 +1,71 @@
+#!/bin/sh
+# Watch button inspection machine (luckfox/): the only program on the screen. Started at boot and started again
+# two seconds after it exits, so the screen never stays dark.
+# In the image already; by hand: /etc/init.d/S90ehmi and the program in /opt/ehmi/ehmi (tools/lume.ps1 deploy).
+# Settings (EHMI_*, luckfox/README.md) can be put in /opt/ehmi/ehmi.env, one VAR=value per line.
+
+DAEMON=/opt/ehmi/ehmi
+PIDFILE=/run/ehmi.pid
+LOG=/var/log/ehmi.log
+
+[ -f /opt/ehmi/ehmi.env ] && set -a && . /opt/ehmi/ehmi.env && set +a
+ECAT_IF=${EHMI_ECAT_IF:-eth1}
+RT_CPU=${EHMI_RT_CPU:-3}
+
+# The EtherCAT CPU (RT_CPU, the cycle thread of ehmi) is kept for the cycle and the EtherCAT port's
+# interrupt, without a reboot or new bootargs: every other interrupt, the unbound workqueues and every
+# task already running go to the other CPUs; tasks started later inherit that from init. ehmi pins its
+# own threads (cycle -> RT_CPU, the rest -> the others). EHMI_ISOLATE=0 turns this off.
+# Measured with the EthercatHMI project on the same board, 2026-12-13 (CL3B-EC507, 1 ms, loaded, 60 s): RTT max
+# 1087 -> 644 us, wake late max 170 us, 0 bad WKC, 0 overruns. Not measured with this machine's three axes.
+isolate() {
+    [ "${EHMI_ISOLATE:-1}" = 0 ] && return 0
+    n=$(grep -c '^processor' /proc/cpuinfo)
+    [ "$n" -gt 1 ] && [ "$RT_CPU" -lt "$n" ] || return 0
+    rt=$(printf %x $((1 << RT_CPU)))
+    oth=$(printf %x $(( ((1 << n) - 1) & ~(1 << RT_CPU) )))
+    echo "$oth" > /proc/irq/default_smp_affinity 2>/dev/null
+    for f in /proc/irq/*/smp_affinity; do echo "$oth" > "$f" 2>/dev/null; done
+    for irq in $(grep -w "$ECAT_IF" /proc/interrupts | cut -d: -f1); do
+        echo "$rt" > /proc/irq/$irq/smp_affinity 2>/dev/null
+    done
+    echo "$oth" > /sys/devices/virtual/workqueue/cpumask 2>/dev/null
+    # Per-CPU kernel threads refuse: that is expected.
+    for p in $(ls /proc | grep '^[0-9]*$'); do taskset -a -p "$oth" "$p" >/dev/null 2>&1; done
+    # stmmac holds a received frame up to rx-usecs before the interrupt (default about 1.7 ms, RTT
+    # floor ~141 us); about 170 is the lowest it takes (RTT floor ~62 us).
+    ethtool -C "$ECAT_IF" rx-usecs "${EHMI_RX_USECS:-180}" 2>/dev/null
+    echo "ehmi: CPU $RT_CPU kept for EtherCAT ($ECAT_IF), the rest on mask $oth"
+}
+
+start() {
+    [ -x "$DAEMON" ] || { echo "ehmi: $DAEMON missing"; return 1; }
+    # The EtherCAT port carries no IP traffic: no address, no DHCP client of its own.
+    for pid in $(pgrep -f "udhcpc.*$ECAT_IF" 2>/dev/null); do kill "$pid"; done
+    ip addr flush dev "$ECAT_IF" 2>/dev/null
+    ip link set "$ECAT_IF" up 2>/dev/null
+    isolate
+    # fbcon owns the screen during boot (logo -> console -> HMI): let go of it.
+    for vt in /sys/class/vtconsole/vtcon*/bind; do [ -w "$vt" ] && echo 0 > "$vt"; done
+    # Keep the log small on NAND: the previous run's log is kept once.
+    [ -f "$LOG" ] && mv -f "$LOG" "$LOG.1"
+    # The pid file names the loop's shell: stop ends the loop first, then ehmi.
+    start-stop-daemon -S -b -m -p "$PIDFILE" -x /bin/sh -- -c \
+        "while :; do $DAEMON >>$LOG 2>&1; echo \"ehmi exited (\$?): started again in 2 s\" >>$LOG; sleep 2; done"
+    echo "ehmi started (log $LOG, commands: ehmi-cmd <command>)"
+}
+
+stop() {
+    start-stop-daemon -K -p "$PIDFILE" -s TERM 2>/dev/null
+    rm -f "$PIDFILE"
+    killall -TERM ehmi 2>/dev/null
+    for i in 1 2 3 4 5; do pidof ehmi >/dev/null || return 0; sleep 1; done
+    killall -KILL ehmi 2>/dev/null
+}
+
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop; sleep 1; start ;;
+    *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

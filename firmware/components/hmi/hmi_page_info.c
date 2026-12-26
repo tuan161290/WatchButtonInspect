@@ -29,7 +29,9 @@
 
 /* Every internal RAM block of the P4 is DMA-capable, so a DMA row would repeat internal RAM. */
 typedef enum {
+#if !CONFIG_BOARD_LUCKFOX_LUME /* Linux has one RAM */
     MEM_INTERNAL,
+#endif
     MEM_PSRAM,
     MEM_STORE, /* the machine store in flash (machine_store.h) */
     MEM_COUNT,
@@ -39,8 +41,10 @@ static const struct {
     const char *name;
     uint32_t caps;
 } s_mem[MEM_COUNT] = {
+#if !CONFIG_BOARD_LUCKFOX_LUME
     [MEM_INTERNAL] = {"Internal RAM", MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT},
-    [MEM_PSRAM] = {"PSRAM", MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT},
+#endif
+    [MEM_PSRAM] = {HMI_RAM_NAME, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT},
     [MEM_STORE] = {"Settings store (flash)", 0},
 };
 
@@ -55,7 +59,7 @@ typedef enum {
     DEV_COUNT,
 } dev_t_;
 
-static const char *const s_dev_names[DEV_COUNT] = {"Firmware", "ESP-IDF", "Chip", "Flash / PSRAM", "MAC",
+static const char *const s_dev_names[DEV_COUNT] = {"Firmware", HMI_SDK_NAME, "Chip", "Flash / " HMI_RAM_NAME, "MAC",
                                                     "Uptime",   "EtherCAT"};
 
 static EXT_RAM_BSS_ATTR struct {
@@ -149,8 +153,12 @@ static void dev_static(void)
 
     esp_chip_info_t chip;
     esp_chip_info(&chip);
-    snprintf(t, sizeof(t), "ESP32-P4 v%d.%d \xC2\xB7 %d MHz", chip.revision / 100, chip.revision % 100,
+#if CONFIG_BOARD_LUCKFOX_LUME
+    snprintf(t, sizeof(t), HMI_MODULE_NAME " \xC2\xB7 %d x Cortex-A7", chip.cores);
+#else
+    snprintf(t, sizeof(t), HMI_MODULE_NAME " v%d.%d \xC2\xB7 %d MHz", chip.revision / 100, chip.revision % 100,
              CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
+#endif
     hmi_set_text(s_in.dev[DEV_CHIP], t);
 
     uint32_t flash = 0;

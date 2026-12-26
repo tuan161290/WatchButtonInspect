@@ -12,6 +12,17 @@
 #include "machine_params.h"
 #include "sdkconfig.h"
 
+/* What the module is called on the screen (Settings, About); luckfox/ builds these pages for Linux. */
+#if CONFIG_BOARD_LUCKFOX_LUME
+#define HMI_MODULE_NAME "Allwinner T153"
+#define HMI_SDK_NAME    "System"
+#define HMI_RAM_NAME    "RAM"
+#else
+#define HMI_MODULE_NAME "ESP32-P4"
+#define HMI_SDK_NAME    "ESP-IDF"
+#define HMI_RAM_NAME    "PSRAM"
+#endif
+
 /* ---- Colour tokens: Windows 11 Fluent light (v3, user 2026-12-07: "thanh thoát như Windows") ----
  * The panel shows RGB565, which widens green to 6 bits and red and blue to 5: most light greys then
  * come out pink (#FBFBFB shows as 255/251/255). The greys below are the Windows ones moved to the

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Send one console command to the running ehmi (as typed at 'ecat>' on the ESP boards) and show
+# what it printed: ehmi-cmd topo | ehmi-cmd "axis 1 on" | ehmi-cmd help
+LOG=/var/log/ehmi.log
+FIFO=/run/ehmi.cmd
+[ -p "$FIFO" ] || { echo "ehmi is not running (no $FIFO)"; exit 1; }
+[ $# -gt 0 ] || { echo "usage: ehmi-cmd <command>"; exit 1; }
+start=$(wc -c < "$LOG" 2>/dev/null || echo 0)
+echo "$*" > "$FIFO"
+sleep "${EHMI_CMD_WAIT:-1}"
+tail -c +"$((start + 1))" "$LOG"

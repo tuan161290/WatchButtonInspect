@@ -214,7 +214,7 @@ static mbm_result_t iob_request(uint16_t outputs, uint16_t *regs)
 static void lost_alarm(bool active, const char *why)
 {
     char src[64], cause[128];
-    snprintf(src, sizeof(src), "IO board \xC2\xB7 Modbus address %d \xC2\xB7 UART1 GPIO%d/%d", IOB_ID,
+    snprintf(src, sizeof(src), "IO board \xC2\xB7 Modbus address %d \xC2\xB7 " BOARD_IOB_UART_NAME " GPIO%d/%d", IOB_ID,
              BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO);
     snprintf(cause, sizeof(cause), "No valid reply to %d requests in a row (%s). Every input reads as open: "
              "emergency stop.", CONFIG_PANEL_IOB_FAIL_LIMIT, why);
@@ -224,7 +224,7 @@ static void lost_alarm(bool active, const char *why)
         .title = "IO board not answering",
         .source = src,
         .cause = cause,
-        .remedy = "Check the IO board power and its TX, RX and GND wires to header JP1 (pins 21 and 19, TX to RX). "
+        .remedy = "Check the IO board power and its TX, RX and GND wires to " BOARD_IOB_WIRES ". "
                   "Then Reset and ORG. Console: 'mio'.",
     };
     machine_alarm_update(&spec, active);
@@ -866,7 +866,7 @@ static int cmd_mio(int argc, char **argv)
     l = s_link;
     s_link.gap_max_us = 0; /* each 'mio' starts a new window for the longest gap */
     taskEXIT_CRITICAL(&s_mux);
-    printf("IO board: %s, Modbus address %d, UART1 TX GPIO%d RX GPIO%d, %d baud\n",
+    printf("IO board: %s, Modbus address %d, " BOARD_IOB_UART_NAME " TX GPIO%d RX GPIO%d, %d baud\n",
            l.ok ? "answering" : "NOT ANSWERING", IOB_ID, BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO, CONFIG_PANEL_IOB_BAUD);
     printf("  this side: %" PRIu32 " requests, %" PRIu32 " failed%s%s%s, lost %" PRIu32 " times\n", l.requests,
            l.failures, *l.last_error ? " (last: " : "", l.last_error, *l.last_error ? ")" : "", l.losses);
@@ -966,7 +966,7 @@ esp_err_t panel_start(void)
 #if CONFIG_APP_ECAT_CONSOLE
     console_register();
 #endif
-    ESP_LOGI(TAG, "IO board: Modbus address %d on UART1 (TX GPIO%d, RX GPIO%d, %d baud), task on core %d; STOP %s, "
+    ESP_LOGI(TAG, "IO board: Modbus address %d on " BOARD_IOB_UART_NAME " (TX GPIO%d, RX GPIO%d, %d baud), task on core %d; STOP %s, "
              "watch sensor %s", IOB_ID, BOARD_IOB_TX_GPIO, BOARD_IOB_RX_GPIO, CONFIG_PANEL_IOB_BAUD,
              CONFIG_PANEL_TASK_CORE, s_cfg.stop_nc ? "NC" : "NO", s_cfg.use_watch ? "used" : "not used");
     if (HAS_BRAKE) {

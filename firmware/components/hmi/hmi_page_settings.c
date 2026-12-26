@@ -209,7 +209,7 @@ static void machine_update(void)
 {
     char up[24], t[96];
     uptime_text(up, sizeof(up));
-    snprintf(t, sizeof(t), "Firmware %s \xC2\xB7 ESP32-P4 \xC2\xB7 %s", esp_app_get_description()->version, up);
+    snprintf(t, sizeof(t), "Firmware %s \xC2\xB7 " HMI_MODULE_NAME " \xC2\xB7 %s", esp_app_get_description()->version, up);
     hmi_set_text(s_list.caption, t);
 
     hmi_bus_status_t st = {.state = HMI_BUS_STARTING};

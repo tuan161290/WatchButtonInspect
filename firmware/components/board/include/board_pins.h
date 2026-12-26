@@ -69,6 +69,8 @@
 #define BOARD_IOB_RX_GPIO         32
 #define BOARD_IOB_TX_PIN          21   /* header JP1 pin, for the alarm text */
 #define BOARD_IOB_RX_PIN          19
+#define BOARD_IOB_UART_NAME       "UART1"
+#define BOARD_IOB_WIRES           "header JP1 (pins 21 and 19, TX to RX)"
 /*
  * Channels of the IO board (terminals INn / OUTn), given by the user on 2026-12-05. An input reads 1
  * with 24 V on its terminal (the contact closed); an output is 1 = on. IN6 and IN8 do not exist on

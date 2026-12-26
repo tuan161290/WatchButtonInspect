@@ -8,7 +8,10 @@
  */
 
 #include "app_core.h"
+#include "sdkconfig.h"
+#if !CONFIG_BOARD_LUCKFOX_LUME /* no chart link there (user, 2026-12-23) */
 #include "chartlink.h"
+#endif
 #include "esp_err.h"
 #include "esp_log.h"
 #include "inspect.h"
@@ -63,11 +66,13 @@ void app_main(void)
     if (res != ESP_OK) {
         ESP_LOGE(TAG, "results not started completely (%s)", esp_err_to_name(res));
     }
+#if !CONFIG_BOARD_LUCKFOX_LUME
     /* The curves for the web page on a PC; nothing depends on it. */
     const esp_err_t chart = chartlink_start();
     if (chart != ESP_OK) {
         ESP_LOGE(TAG, "chart link not started (%s)", esp_err_to_name(chart));
     }
+#endif
     /* Without the ADC the machine still homes, jogs and runs dry; only measuring is refused. */
     const esp_err_t err = loadcell_start();
     if (err == ESP_OK) {

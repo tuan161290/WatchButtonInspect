@@ -2,6 +2,8 @@
 
 Cập nhật: 2026-12-05. Dự án độc lập: firmware ESP32 chỉ cần ESP-IDF 6.1 (mục 3), firmware board IO STM32 cần STM32CubeIDE 1.18 (mục 5). Cả hai build được; test trên PC qua 129/129 (trình tự), 14/14 (file kết quả) và 86/86 (Modbus). Màn hình, cảm ứng và loadcell đã chạy trên board. **Servo EtherCAT thật đã vào OP nhưng chưa chạy trục lần nào**, nên chu trình đo mới chỉ được kiểm trên PC và trong simulator. **Board IO (STM32, Modbus RTU) đã giao tiếp với ESP32 ngày 2026-12-05**; một phần nút, còi và hai van chưa thử (mục 7). Chu trình chạy hiện tại (kẹp bằng hai van, đánh giá lực tại 3 vị trí) ở mục 6 › Chu trình đo.
 
+**Bản Luckfox Lume (T153) + 5-DSI-TOUCH-B:** cùng mã nguồn, phần riêng ở [`luckfox/`](luckfox/README.md) (đấu dây, nạp image, build). Tính đến 2026-12-23 màn hình và cảm ứng đã chạy trên board thật; chưa thử với servo, loadcell và board IO thật.
+
 Người tiếp nhận nên đọc theo thứ tự:
 1. File này.
 2. Mục 10 (quy tắc kiến trúc), trước khi sửa code chạy trên core 1 hoặc code ghi flash.
