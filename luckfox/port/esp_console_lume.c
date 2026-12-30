@@ -161,7 +161,8 @@ static void repl_task(void *arg)
                     continue;
                 }
                 while (fgets(line, (int)repl->max_line + 1, f) != NULL) {
-                    printf("%s %s", repl->prompt, line);
+                    static const char secret[] = "vnc password"; /* not into the log */
+                    printf("%s %s", repl->prompt, strncmp(line, secret, sizeof(secret) - 1) ? line : "vnc password ...\n");
                     run_line(line);
                 }
                 fclose(f);

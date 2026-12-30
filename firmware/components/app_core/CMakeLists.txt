@@ -14,5 +14,5 @@ idf_component_register(
     SRCS "app_core.c" "app_console.c" "app_alarms.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "."
-    PRIV_REQUIRES board hmi soem ecat machine esp_timer esp_eth nvs_flash console
+    PRIV_REQUIRES board hmi soem ecat inspect machine esp_timer esp_eth nvs_flash console
 )

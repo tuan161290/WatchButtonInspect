@@ -1,7 +1,6 @@
 /*
- * HMI simulator: the machine as the pages see it. The bench bus of 2026-10-11 (7x L5N,
- * 2x CL3B-EC507, one R1EC with 2x SC-3200-1 + SC-0032-N-1) in OP, AX1 enabled and homed, a few
- * alarms. Catalog, topology rules, parameters and alarms are the firmware's
+ * HMI simulator: the machine as the pages see it. Two servos in OP (phone button
+ * machine, user 2026-12-27): AX1 = X, the press, and AX2 = Y, along the phone; a few alarms. Catalog, topology rules, parameters and alarms are the firmware's
  * own code (sim_build.py REAL); the machine store keeps values in RAM.
  */
 
@@ -105,33 +104,36 @@ esp_err_t machine_clock_set_local(const struct tm *local)
     return ESP_OK;
 }
 
+bool machine_clock_last(struct tm *local)
+{
+    *local = (struct tm){.tm_year = 126, .tm_mon = 11, .tm_mday = 28, .tm_hour = 17, .tm_min = 5};
+    return true;
+}
+
 /* ---- EtherCAT ---- */
 
 #define VENDOR_LEADSHINE 0x00004321u
 #define PRODUCT_L5N      0x000000F0u
-#define PRODUCT_CL3B     0x00000800u
-#define PRODUCT_R1EC     0x61400015u
+#define SIM_AXES         2
+#define SIM_X_UNITS      11214 /* where X and Y stand, as sim_inspect.c says too (P5, pressing) */
+#define SIM_Y_UNITS      38500
 
-static const uint32_t s_rack[] = {0x71101045u, 0x71101045u, 0x71101405u};
 static ecat_topology_t s_topo;
 
 static void topo_build(void)
 {
     ecat_topology_t *t = &s_topo;
     memset(t, 0, sizeof(*t));
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < SIM_AXES; i++) {
         ecat_topo_slave_t *s = &t->slave[i];
         s->position = (uint16_t)(i + 1);
         s->vendor = VENDOR_LEADSHINE;
-        s->product = i < 7 ? PRODUCT_L5N : i < 9 ? PRODUCT_CL3B : PRODUCT_R1EC;
-        s->revision = i < 9 ? 1 : 0x22092010u;
-        s->kind = i < 7 ? ECAT_KIND_SERVO : i < 9 ? ECAT_KIND_STEPPER : ECAT_KIND_COUPLER;
-        s->rack = i < 9 ? ECAT_TOPO_NO_RACK : 0;
+        s->product = PRODUCT_L5N;
+        s->revision = 1;
+        s->kind = ECAT_KIND_SERVO;
+        s->rack = ECAT_TOPO_NO_RACK;
     }
-    t->n_slaves = 10;
-    t->n_racks = 1;
-    t->rack[0].n_modules = 3;
-    memcpy(t->rack[0].ident, s_rack, sizeof(s_rack));
+    t->n_slaves = SIM_AXES;
     ecat_topology_assign_names(t, NULL, NULL);
 }
 
@@ -155,32 +157,47 @@ void ecat_busview_read(ecat_busview_t *out)
     ecat_topology_compare(&out->saved, &out->bus, &out->cmp);
 }
 
-/* ---- Axes: AX1 and AX2 servo on ---- */
+/* ---- Axes: both servos on; SIM_FAULT=1: AX1 in fault ---- */
 
-static const int32_t s_pos[2] = {-154220, -28790}; /* AX1, AX2 */
+static struct {
+    bool init, off, fault;
+} s_drv[SIM_AXES];
+
+static const int32_t s_pos[SIM_AXES] = {SIM_X_UNITS, SIM_Y_UNITS}; /* as inspect_view() */
 
 void ecat_axes_read(ecat_axes_status_t *out)
 {
     memset(out, 0, sizeof(*out));
+    if (getenv("SIM_NOBUS")) {
+        return;
+    }
     out->in_op = true;
     out->bus_ok = true;
-    out->n_axes = 9;
-    for (int i = 0; i < 9; i++) {
+    out->n_axes = SIM_AXES;
+    if (!s_drv[0].init) {
+        s_drv[0].init = true;
+        s_drv[0].fault = getenv("SIM_FAULT") != NULL;
+        s_drv[0].off = s_drv[1].off = getenv("SIM_OFF") != NULL;
+    }
+    for (int i = 0; i < SIM_AXES; i++) {
         ecat_axis_status_t *a = &out->axis[i];
-        const bool on = i < 2;
         strlcpy(a->name, s_topo.slave[i].name, sizeof(a->name));
         a->slave = (uint16_t)(i + 1);
         a->kind = s_topo.slave[i].kind;
         a->available = true;
-        a->enabled = on;
-        a->homed = i == 0;
-        a->cia_state = on ? ECAT_CIA_OP_ENABLED : ECAT_CIA_READY;
+        a->enabled = !s_drv[i].off && !s_drv[i].fault;
+        a->homed = getenv("SIM_UNHOMED") == NULL;
+        a->cia_state = s_drv[i].fault ? ECAT_CIA_FAULT : a->enabled ? ECAT_CIA_OP_ENABLED : ECAT_CIA_READY;
+        a->error = s_drv[i].fault ? ECAT_AXERR_FAULT : ECAT_AXERR_NONE;
+        a->error_code = s_drv[i].fault ? 0x821B : 0;
         a->job = ECAT_JOB_IDLE;
         a->mode_display = 1;
-        a->statusword = on ? 0x1637 : 0x0631;
-        a->controlword = on ? 0x000F : 0x0006;
-        a->position = on ? s_pos[i] : (int32_t)(i * 125430 - 154220);
+        a->statusword = 0x1637;
+        a->controlword = 0x000F;
+        a->position = s_pos[i];
         a->units_per_rev = 10000;
+        const char *di = getenv(i ? "SIM_DI2" : "SIM_DI1"); /* 0x60FD */
+        a->digital_inputs = di ? strtoul(di, NULL, 0) : 0x03000000;
         a->home_method = 23;
         a->home_method_valid = true;
     }
@@ -212,7 +229,18 @@ const char *ecat_axis_job_text(uint8_t job)
 
 bool ecat_axis_command(const ecat_axis_cmd_t *cmd)
 {
-    (void)cmd;
+    if (cmd->axis < SIM_AXES && cmd->code != ECAT_AXIS_SET_SCALE) {
+        const char *t = cmd->code == ECAT_AXIS_ENABLE    ? "ENABLE"
+                        : cmd->code == ECAT_AXIS_DISABLE ? "DISABLE"
+                        : cmd->code == ECAT_AXIS_RESET   ? "RESET"
+                        : cmd->code == ECAT_AXIS_HOME    ? "HOME"
+                        : cmd->code == ECAT_AXIS_STOP    ? "STOP"
+                                                         : "MOVE";
+        fprintf(stderr, "axis %d: %s\n", cmd->axis + 1, t);
+        s_drv[cmd->axis].off = cmd->code == ECAT_AXIS_DISABLE || (cmd->code != ECAT_AXIS_ENABLE && s_drv[cmd->axis].off) ||
+                               (cmd->code == ECAT_AXIS_RESET && s_drv[cmd->axis].fault);
+        s_drv[cmd->axis].fault = s_drv[cmd->axis].fault && cmd->code != ECAT_AXIS_RESET;
+    }
     return true;
 }
 
@@ -231,7 +259,11 @@ bool ecat_sdo_submit(const ecat_sdo_job_t *job, uint32_t *ticket)
         ecat_sdo_item_t *it = &s_job.item[i];
         it->ok = true;
         if (!it->write) {
-            it->value = it->index == 0x6092 && it->sub == 1 ? 10000 : 1000;
+            static const int32_t din[] = {0, 23, 24, 22, 1, 2, 25};
+            it->value = it->index == 0x6092 && it->sub == 1 ? 10000
+                        : it->index == 0x2152               ? din[it->sub]
+                        : it->index == 0x6098               ? (s_job.slave == 1 ? 17 : 27)
+                                                            : 1000;
         }
     }
     *ticket = 1;
@@ -253,7 +285,7 @@ bool hmi_bus_request(hmi_bus_req_t req)
 
 bool hmi_bus_status_read(hmi_bus_status_t *out)
 {
-    *out = (hmi_bus_status_t){.state = HMI_BUS_OP, .slaves = 10, .cycle_us = 1000, .jitter_us = 1,
+    *out = (hmi_bus_status_t){.state = HMI_BUS_OP, .slaves = SIM_AXES, .cycle_us = 1000, .jitter_us = 1,
                               .rtt_avg_us = 125, .rtt_max_us = 141};
     return true;
 }
@@ -262,18 +294,28 @@ bool hmi_bus_status_read(hmi_bus_status_t *out)
 
 void sim_fake_init(void)
 {
+    /* As app_alarms.c and result.c raise them */
+    static const char todo[] = "Look up the code in the drive manual and remove the cause. Then press Reset, then ORG.";
     static const machine_alarm_spec_t a101 = {
-        "A101", MACHINE_ALARM_ERROR, "Servo AX1 drive fault", "Slave 1 \xC2\xB7 AX1 \xC2\xB7 drive error 0x821B",
-        "The drive reports error 0x821B (vendor code 0x081B).", "Remove the cause, then press Reset."};
-    static const machine_alarm_spec_t a108 = {
-        "A108", MACHINE_ALARM_ERROR, "Servo AX8 drive fault", "Slave 8 \xC2\xB7 AX8 \xC2\xB7 drive error 0x821B",
-        "The drive reports error 0x821B.", "Remove the cause, then press Reset."};
-    static const machine_alarm_spec_t w001 = {"W001", MACHINE_ALARM_WARNING, "Clock not set", "RTC RX8025T",
-                                              "The RTC lost its time (backup cell empty or removed).",
-                                              "Set the clock in Settings \xE2\x80\xBA Results and USB."};
+        "A101", MACHINE_ALARM_ERROR, "Servo AX1 drive fault", "Device 1 · AX1 · drive error 0x821B",
+        "The drive reports error 0x821B (vendor code 0x081B).", todo};
+    static const machine_alarm_spec_t a102 = {
+        "A102", MACHINE_ALARM_ERROR, "Servo AX2 drive fault", "Device 2 · AX2 · drive error 0x821B",
+        "The drive reports error 0x821B (vendor code 0x081B).", todo};
+    static const machine_alarm_spec_t w001 = {"W303", MACHINE_ALARM_WARNING, "Clock not set", "Results",
+                                              "The clock lost its time while the power was off. "
+                                              "The results are saved without date and time.",
+                                              "Tap the clock at the top right and set date and time."};
     topo_build();
+    for (int i = 0; i < SIM_AXES; i++) { /* 10 mm a turn: 1000 units a mm */
+        machine_axis_cfg_t cfg;
+        machine_axis_get(s_topo.slave[i].name, &cfg);
+        cfg.unit = MACHINE_UNIT_MM;
+        cfg.dist_per_rev = 10.0f;
+        (void)machine_axis_set(s_topo.slave[i].name, &cfg);
+    }
     machine_alarm_init();
     machine_alarm_update(&a101, true);
-    machine_alarm_update(&a108, true);
+    machine_alarm_update(&a102, true);
     machine_alarm_update(&w001, true);
 }

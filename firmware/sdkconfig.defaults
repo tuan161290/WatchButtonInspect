@@ -4,7 +4,7 @@
 # board, merged with this machine's own (2026-11-29). After a change, delete the build folder's
 # sdkconfig (D:\esp\build\ehmi_watchbtn\sdkconfig) so IDF regenerates it.
 CONFIG_IDF_TARGET="esp32p4"
-CONFIG_HMI_MACHINE_NAME="Watch Button Inspect"
+CONFIG_HMI_MACHINE_NAME="Phone Button Inspect"
 # The Main page shows no mockup values: this machine has a real sequence.
 CONFIG_HMI_DEMO_DATA=n
 
@@ -100,6 +100,8 @@ CONFIG_LV_ATTRIBUTE_FAST_MEM_USE_IRAM=n
 CONFIG_LV_USE_FLOAT=y
 # Selawik and the Fluent icons are rendered from the embedded TTF files
 CONFIG_LV_USE_TINY_TTF=y
+# As the LVGL default without the full stop: a number such as 1.000 mm must not be split over two lines
+CONFIG_LV_TXT_BREAK_CHARS=" ,;:-_)]}"
 # Every object is styled by components/hmi; no Material default theme, no monochrome theme
 CONFIG_LV_USE_THEME_DEFAULT=n
 CONFIG_LV_USE_THEME_MONO=n

@@ -227,7 +227,7 @@ static void weight_done_cb(double v, void *user)
 static void weight_cb(lv_event_t *e)
 {
     (void)e;
-    hmi_keypad("Known force", "gf", s_lc.weight_gf, 1.0, 50000.0, 1, weight_done_cb, NULL);
+    hmi_keypad("Weight", "gf", s_lc.weight_gf, 1.0, 50000.0, 1, weight_done_cb, NULL);
 }
 
 static void apply_sheet_cb(lv_event_t *e)
@@ -271,7 +271,7 @@ static void calibrate_cb(lv_event_t *e)
 
 static void measured(int32_t avg)
 {
-    char t[128];
+    char t[240];
     const int op = s_lc.op;
     s_lc.op = OP_NONE;
     if (op == OP_ZERO) {
@@ -282,7 +282,8 @@ static void measured(int32_t avg)
         loadcell_status(&z);
         const double off = z.calibrated ? fabs((double)(avg - z.zero) / z.counts_per_gf) : 0.0;
         if (off > ZERO_WARN_GF) {
-            snprintf(t, sizeof(t), "Zero set with %.0f gf on it. Is the probe free? If not, take the load off and set it again.", off);
+            snprintf(t, sizeof(t), "Zero set with %.0f gf on it. Is the probe free? If not, take the load off and "
+                                   "set it again.", off);
             message(t, true);
         } else {
             message("Zero set. Put the known force on the probe, then Calibrate.", false);
@@ -427,7 +428,7 @@ static void pause_cb(lv_event_t *e)
 {
     (void)e;
     s_g.paused = !s_g.paused;
-    hmi_set_text(s_g.pause, s_g.paused ? "Run" : "Pause");
+    hmi_set_text(s_g.pause, s_g.paused ? "Run" : "Stop");
     s_g.due_ok = false;
 }
 
@@ -456,7 +457,7 @@ static void build_graph(lv_obj_t *b)
     lv_obj_set_width(seg, HMI_S(200));
     hmi_spacer(r);
     lv_obj_t *p = hmi_control(r, HMI_S(90), HMI_S(36));
-    s_g.pause = hmi_label(p, s_g.paused ? "Run" : "Pause", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
+    s_g.pause = hmi_label(p, s_g.paused ? "Run" : "Stop", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(p, pause_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *area = hmi_box(b, -1, 0);
@@ -530,7 +531,7 @@ static void build_left(lv_obj_t *row)
     lv_obj_t *t = hmi_box(c, LV_FLEX_FLOW_ROW, HMI_S(8));
     lv_obj_set_width(t, LV_PCT(100));
     lv_obj_set_flex_align(t, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    hmi_card_title(t, "Live");
+    hmi_card_title(t, "Force");
     s_lc.tag = hmi_tag(t, false);
     lv_obj_t *f = hmi_box(c, LV_FLEX_FLOW_ROW, HMI_S(6));
     lv_obj_set_width(f, LV_PCT(100));
@@ -545,7 +546,7 @@ static void build_left(lv_obj_t *row)
     hmi_spacer(c);
     lv_obj_t *b = hmi_box(c, LV_FLEX_FLOW_ROW, HMI_GAP);
     lv_obj_set_width(b, LV_PCT(100));
-    wide_button(b, "Tare", false, tare_cb);
+    wide_button(b, "Zero", false, tare_cb);
     wide_button(b, "Invert", false, invert_cb);
 }
 

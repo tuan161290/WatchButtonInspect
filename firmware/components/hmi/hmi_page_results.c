@@ -30,15 +30,16 @@
 
 /* Columns of the list, px; the QR code takes the rest */
 #define COL_RES  HMI_S(70)
-#define COL_TIME HMI_S(88)
-#define COL_NG   HMI_S(150)
-#define COL_TACT HMI_S(60)
+#define COL_TIME HMI_S(104) /* "12-08 11:20" fits */
+#define COL_NG   HMI_S(156)
+#define COL_TACT HMI_S(72)
 #define COL_NO   HMI_S(70)
 #define COL_GAP  HMI_S(12)
 
 /* Columns of the dialog */
-#define DT_NAME  HMI_S(128)
-#define DT_RES   HMI_S(104) /* "Measured" fits */
+#define DT_NAME  HMI_S(144) /* "10 · FUNCTION" fits */
+#define DT_NAME_PX HMI_S(15)
+#define DT_RES   HMI_S(100) /* "Measured" fits */
 #define DT_MODE  HMI_S(60)
 #define DT_ROW_H HMI_S(36)
 
@@ -80,8 +81,25 @@ static void add(char *t, size_t len, size_t *n, const char *fmt, ...)
     *n = k < 0 ? *n : *n + (size_t)k >= len ? len - 1 : *n + (size_t)k;
 }
 
-/* Where a watch was NG: "P1 click 42.0 %", "P1 no click", "P2 not touched", "P2 limit"; points joined
- * with ", " */
+/* The settings of point `no` of a record, NULL when its recipe is not the active one */
+static const inspect_point_t *rec_point(const result_rec_t *r, int no)
+{
+    return strcmp(r->model, s_rcp.name) == 0 && no >= 1 && no <= s_rcp.n_points ? &s_rcp.pt[no - 1] : NULL;
+}
+
+/* An NG click point: was it Max Force (A), the Click Rate, or both? The history has no limits, so this
+ * goes by the recipe as it is now; when that explains nothing (another recipe, limits changed since), the
+ * rate. */
+static void ng_why(const result_rec_t *r, const result_pt_t *p, bool *force, bool *rate)
+{
+    const inspect_point_t *q = rec_point(r, p->no);
+    *force = q && ((q->press.force_min_gf > 0.0f && p->a_gf < q->press.force_min_gf) ||
+                   (q->press.force_max_gf > 0.0f && p->a_gf > q->press.force_max_gf));
+    *rate = (q && p->click && !inspect_press_rate_ok(&q->press, p->pct)) || !*force;
+}
+
+/* Where a phone was NG: "P1 291 gf", "P1 click 29.6 %", "P1 no click", "P2 not touched", "P2 limit"; points
+ * joined with ", " */
 static void ng_text(const result_rec_t *r, char *t, size_t len)
 {
     size_t n = 0;
@@ -99,7 +117,14 @@ static void ng_text(const result_rec_t *r, char *t, size_t len)
         } else if (p->mode == INSPECT_MODE_CLICK && !p->click) {
             add(t, len, &n, " no click");
         } else if (p->mode == INSPECT_MODE_CLICK) {
-            add(t, len, &n, " click %.1f %%", (double)p->pct);
+            bool force, rate;
+            ng_why(r, p, &force, &rate);
+            if (force) {
+                add(t, len, &n, " %.1f gf", (double)p->a_gf);
+            }
+            if (rate) {
+                add(t, len, &n, " click %.1f %%", (double)p->pct);
+            }
         }
     }
 }
@@ -118,7 +143,7 @@ static void time_text(const struct tm *tm, bool full, char *t, size_t len)
         localtime_r(&now, &n);
         today = n.tm_year == tm->tm_year && n.tm_mon == tm->tm_mon && n.tm_mday == tm->tm_mday;
     }
-    strftime(t, len, full ? "%Y-%m-%d %H:%M:%S" : today ? "%H:%M:%S" : "%m-%d %H:%M", tm);
+    strftime(t, len, full ? "%d/%m/%Y %H:%M:%S" : today ? "%H:%M:%S" : "%d/%m %H:%M", tm);
 }
 
 static void verdict_badge(lv_obj_t *b, uint8_t v)
@@ -195,14 +220,15 @@ static void pager_set(lv_obj_t *b, bool on)
 static void show(void)
 {
     static const char *const names[F_COUNT] = {"All", "OK", "NG"};
-    char t[96];
+    char t[160];
+    inspect_recipe_get(&s_rcp); /* the limits, for ng_text() */
     for (int f = 0; f < F_COUNT; f++) {
         snprintf(t, sizeof(t), "%s %d", names[f], s_h.count[f]);
         hmi_selector_bar_set_text(s_h.bar, f, t);
     }
     if (s_h.n > 0) {
         const int last = s_h.first + ROWS < s_h.n ? s_h.first + ROWS : s_h.n;
-        snprintf(t, sizeof(t), "%d\xE2\x80\x93%d of %d", s_h.first + 1, last, s_h.n);
+        snprintf(t, sizeof(t), "%d\xE2\x80\x93%d / %d", s_h.first + 1, last, s_h.n);
     } else {
         t[0] = '\0';
     }
@@ -234,9 +260,9 @@ static void show(void)
     hmi_show(s_h.empty, empty);
     if (empty) {
         if (s_h.count[F_ALL] == 0) {
-            hmi_set_text(s_h.empty_title, "No watches since power on");
+            hmi_set_text(s_h.empty_title, "No phone measured since start-up");
         } else {
-            snprintf(t, sizeof(t), "No %s watch among the last %d", names[s_h.filter], s_h.count[F_ALL]);
+            snprintf(t, sizeof(t), "No %s phone among the last %d", names[s_h.filter], s_h.count[F_ALL]);
             hmi_set_text(s_h.empty_title, t);
         }
     }
@@ -333,7 +359,21 @@ static void dt_nav(void)
 
 static const char *point_name(const result_rec_t *r, int no)
 {
-    return strcmp(r->model, s_rcp.name) == 0 && no >= 1 && no <= s_rcp.n_points ? s_rcp.pt[no - 1].name : "";
+    const inspect_point_t *p = rec_point(r, no);
+    return p ? p->name : "";
+}
+
+/* "5 · VOL-DOWN": the points of a phone are named "VOL-DOWN 5", the number once is enough */
+static void point_text(const result_rec_t *r, int no, char *t, size_t n)
+{
+    const char *name = point_name(r, no);
+    char tail[8];
+    const int m = snprintf(tail, sizeof(tail), " %d", no);
+    int len = (int)strlen(name);
+    if (len > m && strcmp(name + len - m, tail) == 0) {
+        len -= m;
+    }
+    snprintf(t, n, len > 0 ? "%d · %.*s" : "%d", no, len, name);
 }
 
 /* A value of the dialog table, centred: red on light red for what made the point NG, green for an OK
@@ -359,13 +399,13 @@ static void dt_fill(void)
         dt_close(); /* dropped out of the history */
         return;
     }
-    char t[160];
-    snprintf(t, sizeof(t), "Watch %" PRIu32, s_rec.counter);
+    char t[200];
+    snprintf(t, sizeof(t), "Phone %" PRIu32, s_rec.counter);
     hmi_set_text(s_h.dt_title, t);
     verdict_badge(s_h.dt_badge, s_rec.verdict);
     time_text(&s_rec.local, true, t, sizeof(t));
     size_t n = strlen(t);
-    add(t, sizeof(t), &n, " \xC2\xB7 %s \xC2\xB7 Tact %.1f s", s_rec.model, s_rec.tact_ms / 1000.0);
+    add(t, sizeof(t), &n, " · %s · Tact %.1f s", s_rec.model, s_rec.tact_ms / 1000.0);
     hmi_set_text(s_h.dt_line, t);
     snprintf(t, sizeof(t), s_rec.qr[0] ? "QR %s" : "No QR code", s_rec.qr);
     hmi_set_text(s_h.dt_qr, t);
@@ -381,7 +421,7 @@ static void dt_fill(void)
     cell(h, DT_RES, "Result", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
     cell(h, DT_MODE, "Method", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
     /* "Click Rate": (A - B) / A, named as on Home (user, 2026-12-15) */
-    static const char *const heads[] = {"A, gf", "B, gf", "Click Rate", "Peak, gf", "Travel, mm"};
+    static const char *const heads[] = {"A, gf", "B, gf", "Click Rate", "Peak, gf", "Depth"};
     for (size_t k = 0; k < sizeof(heads) / sizeof(heads[0]); k++) {
         lv_obj_t *c = cell(h, 0, heads[k], HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
         lv_obj_set_style_text_align(c, LV_TEXT_ALIGN_CENTER, 0);
@@ -392,8 +432,8 @@ static void dt_fill(void)
         lv_obj_t *r = list_row(s_h.dt_table, DT_ROW_H);
         lv_obj_set_style_pad_hor(r, HMI_S(4), 0);
         lv_obj_set_style_pad_column(r, HMI_S(4), 0);
-        snprintf(t, sizeof(t), "P%u %s", p->no, point_name(&s_rec, p->no));
-        cell(r, DT_NAME, t, HMI_FS_TEXT, HMI_SEMIBOLD, HMI_TEXT, false);
+        point_text(&s_rec, p->no, t, sizeof(t));
+        cell(r, DT_NAME, t, DT_NAME_PX, HMI_SEMIBOLD, HMI_TEXT, false);
         lv_obj_t *bc = hmi_box(r, LV_FLEX_FLOW_ROW, 0);
         lv_obj_set_width(bc, DT_RES);
         verdict_badge(hmi_badge(bc), p->verdict);
@@ -422,9 +462,13 @@ static void dt_fill(void)
             snprintf(peak, sizeof(peak), "No contact");
             snprintf(travel, sizeof(travel), NONE);
         }
-        dt_cell(r, a, false, false);
+        bool force = false, rate = false;
+        if (click && touched && ng && !p->limit_hit) {
+            ng_why(&s_rec, p, &force, &rate);
+        }
+        dt_cell(r, a, force, false);
         dt_cell(r, b, false, false);
-        dt_cell(r, pct, click && touched && ng && !p->limit_hit, click && p->verdict == INSPECT_V_OK);
+        dt_cell(r, pct, rate, click && p->verdict == INSPECT_V_OK);
         dt_cell(r, peak, ng && (!touched || p->limit_hit), false);
         dt_cell(r, travel, false, false);
     }
@@ -548,7 +592,7 @@ void hmi_page_results_create(lv_obj_t *page)
     cell(h, 0, "QR code", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
     cell(h, COL_NG, "NG at", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, false);
     cell(h, COL_TACT, "Tact", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, true);
-    cell(h, COL_NO, "Counter", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, true);
+    cell(h, COL_NO, "No.", HMI_FS_CAPTION, HMI_SEMIBOLD, HMI_TEXT_2, true);
     for (int k = 0; k < ROWS; k++) {
         row_t *w = &s_h.row[k];
         w->obj = list_row(s_h.card, ROW_H);
@@ -574,9 +618,8 @@ void hmi_page_results_create(lv_obj_t *page)
     lv_obj_set_flex_align(s_h.empty, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     hmi_icon(s_h.empty, HMI_ICON_HISTORY, HMI_S(48), HMI_TEXT_3);
     s_h.empty_title = hmi_label(s_h.empty, "", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT_2);
-    char t[128];
-    snprintf(t, sizeof(t), "The last %d watches are listed here until the power is switched off; the USB disk "
-             "keeps them all.", RESULT_HIST_MAX);
+    char t[200];
+    snprintf(t, sizeof(t), "Shows the last %d phones, cleared at power-off. The USB disk keeps all.", RESULT_HIST_MAX);
     s_h.empty_text = hmi_label(s_h.empty, t, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_3);
     lv_obj_set_width(s_h.empty_text, LV_PCT(100));
     lv_obj_set_style_text_align(s_h.empty_text, LV_TEXT_ALIGN_CENTER, 0);

@@ -159,9 +159,17 @@ file(GLOB PORT_SRC CONFIGURE_DEPENDS ${LUME}/port/*.c ${LUME}/board/*.c)
 
 add_executable(ehmi
     ${LUME}/main/main.c ${LUME}/../firmware/main/main.c
-    ${APP_SRC} ${HMI_SRC} ${EMBED_S} ${LUME}/hmi/hmi_lume.c ${PORT_SRC}
+    ${APP_SRC} ${HMI_SRC} ${EMBED_S} ${LUME}/hmi/hmi_lume.c ${LUME}/hmi/hmi_remote_lume.c ${PORT_SRC}
 )
 target_include_directories(ehmi PRIVATE ${INC})
 target_link_libraries(ehmi PRIVATE soem lvgl m pthread)
+
+# Every text is copied before a draw thread gets it: luckfox/port/label_copy_lume.c
+target_link_options(ehmi PRIVATE -Wl,--wrap=lv_draw_label)
 target_link_options(ehmi PRIVATE -Wl,--gc-sections -pthread)
+# What the remote screen (VNC) may not do is refused in front of these: luckfox/hmi/hmi_remote_lume.c
+foreach(f inspect_run inspect_reset inspect_hold inspect_valve inspect_auto_set ecat_axis_command panel_force_mode panel_force_set panel_force_ch
+        panel_brake_hold panel_cfg_set hmi_axis_refusal hmi_confirm hmi_strip_say)
+    target_link_options(ehmi PRIVATE -Wl,--wrap=${f})
+endforeach()
 install(TARGETS ehmi RUNTIME DESTINATION bin)

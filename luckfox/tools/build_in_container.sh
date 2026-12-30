@@ -6,11 +6,11 @@
 # source root: the repo copy holding luckfox/ and firmware/ (default: two levels above this script);
 # LVGL 9.6 is taken from firmware/managed_components/lvgl__lvgl, or LVGL_DIR.
 # The compiler is the SDK's Buildroot toolchain: LUME_CROSS, or found under LUME_SDK (default
-# /work/Lume-sdk). EHMI_VERSION names the build on the About page. Output: <build folder>/ehmi (default /work/watch-build/ehmi).
+# /work/Lume-sdk). EHMI_VERSION names the build on the About page. Output: <build folder>/ehmi (default /work/phone-build/ehmi).
 set -euo pipefail
 
 SRC=${1:-$(cd "$(dirname "$0")/../.." && pwd)}
-BUILD=${2:-/work/watch-build}
+BUILD=${2:-/work/phone-build}
 LUME_SDK=${LUME_SDK:-/work/Lume-sdk}
 LVGL_DIR=${LVGL_DIR:-$SRC/firmware/managed_components/lvgl__lvgl}
 

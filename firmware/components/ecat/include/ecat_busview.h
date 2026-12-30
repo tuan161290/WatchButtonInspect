@@ -20,7 +20,7 @@ typedef enum {
     ECAT_BUS_PHASE_OP,       /*!< Cyclic process data */
 } ecat_bus_phase_t;
 
-#define ECAT_BUSVIEW_MSG_LEN 96
+#define ECAT_BUSVIEW_MSG_LEN 160
 
 typedef struct {
     uint32_t gen;      /*!< +1 on every publish */

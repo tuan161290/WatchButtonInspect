@@ -15,6 +15,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <time.h>
 #include <unistd.h>
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -172,6 +173,12 @@ esp_err_t msc_host_vfs_register(msc_host_device_handle_t dev, const char *base_p
         return ESP_FAIL;
     }
     (void)umount2(base_path, MNT_DETACH); /* left by a run that did not end properly */
+    /* As card_lume.c: the files' times in local time, and a damaged file does not make the disk read-only */
+    const time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    char opt[96];
+    snprintf(opt, sizeof(opt), "iocharset=iso8859-1,shortname=mixed,errors=continue,time_offset=%ld", tm.tm_gmtoff / 60);
     int last = 0;
     for (int part = 1; part <= 5; part++) { /* 5: the whole disk, without a partition table */
         char node[32];
@@ -183,8 +190,7 @@ esp_err_t msc_host_vfs_register(msc_host_device_handle_t dev, const char *base_p
         if (access(node, F_OK) != 0) {
             continue;
         }
-        if (mount(node, base_path, "vfat", MS_NOATIME | MS_NOEXEC | MS_NOSUID | MS_NODEV,
-                  "iocharset=iso8859-1,shortname=mixed,errors=remount-ro") == 0) {
+        if (mount(node, base_path, "vfat", MS_NOATIME | MS_NOEXEC | MS_NOSUID | MS_NODEV, opt) == 0) {
             snprintf(s_vfs.path, sizeof(s_vfs.path), "%s", base_path);
             *out = &s_vfs;
             ESP_LOGI(TAG, "%s on %s", node, base_path);

@@ -111,7 +111,7 @@ static const row_def_t s_rows[N_GROUPS][N_ROWS] = {
         {"Jog speed (high)", -1, K_HMI_JOG, true, NULL, "HMI"},
     },
     {
-        {"Soft limit \xE2\x88\x92", O_607D1, K_POS, true, NULL, "0x607D:1"},
+        {"Soft limit −", O_607D1, K_POS, true, NULL, "0x607D:1"},
         {"Soft limit +", O_607D2, K_POS, true, NULL, "0x607D:2"},
         {"Torque limit", O_6072, K_TORQUE, true, "%", "0x6072"},
         {"Following error window", O_6065, K_POS_U, true, NULL, "0x6065"},
@@ -126,7 +126,7 @@ static const row_def_t s_rows[N_GROUPS][N_ROWS] = {
         {"Unit", -1, K_HMI_UNIT, true, "", "HMI"},
         {"Pulse/Rev", O_60921, K_PULSE, true, "pulse", "0x6092:1"},
         {"Distance/Rev", -1, K_HMI_DIST, true, NULL, "HMI"},
-        {"Encoder resolution", O_608F1, K_UNITS, false, "inc/rev", "0x608F:1"},
+        {"Encoder resolution", O_608F1, K_UNITS, false, "pulse/rev", "0x608F:1"},
         {"Direction", O_607E, K_DIR, true, "", "0x607E"},
     },
 };
@@ -495,7 +495,7 @@ static void row_cb(lv_event_t *e)
         return;
     }
     s_edit = r;
-    char title[64];
+    char title[96];
     const drive_t *d = drive();
     snprintf(title, sizeof(title), "%s \xC2\xB7 %s", d ? d->name : "", r->name);
     hmi_scale_t sc;
@@ -588,7 +588,7 @@ static void start_read(void)
     }
     job.n = O_COUNT;
     if (submit(&job, PH_READ)) {
-        message("Reading from the drive\xE2\x80\xA6", false);
+        message("Reading from the drive…", false);
     }
 }
 
@@ -607,7 +607,7 @@ static void start_write(bool store)
     const drive_t *d = drive();
     const ecat_axis_status_t *a = axis_of(d, NULL);
     if (a && a->enabled) {
-        char t[64];
+        char t[96];
         snprintf(t, sizeof(t), "Switch the servo of %s off first.", d->name);
         message(t, true);
         return;
@@ -638,7 +638,7 @@ static void start_write(bool store)
     }
     s_s.store_after = store;
     if (submit(&job, PH_WRITE)) {
-        message("Writing to the drive\xE2\x80\xA6", false);
+        message("Writing to the drive…", false);
     }
 }
 
@@ -655,10 +655,10 @@ static void job_poll(void)
     const phase_t ph = s_s.phase;
     s_s.phase = PH_IDLE;
     if (st != ECAT_SDO_DONE) {
-        message("The drive could not be reached (bus busy, or the slave changed). Try again.", true);
+        message("The drive could not be reached (bus busy, or the device changed). Try again.", true);
         return;
     }
-    char t[96];
+    char t[240];
     if (ph == PH_READ) {
         int n_ok = 0;
         for (int o = 0; o < O_COUNT && o < job.n; o++) {
@@ -741,7 +741,7 @@ static void save_cb(lv_event_t *e)
     }
     if (s_s.cfg_dirty) {
         if (machine_axis_set(d->name, &s_s.cfg) != ESP_OK) {
-            message("Saving the HMI settings failed: see the console log.", true);
+            message("Saving the HMI settings failed.", true);
             return;
         }
         s_s.cfg_dirty = false;
@@ -778,13 +778,15 @@ static void axis_pick_cb(int index, void *user)
 static void axis_combo_cb(lv_event_t *e)
 {
     (void)e;
-    static char opts[ECAT_MAX_AXES * (ECAT_TOPO_NAME_LEN + 1)];
+    static char opts[ECAT_MAX_AXES * (HMI_AXIS_LABEL_LEN + 1)];
     opts[0] = '\0';
     for (int i = 0; i < s_s.n; i++) {
         if (i) {
             strlcat(opts, "\n", sizeof(opts));
         }
-        strlcat(opts, s_s.d[i].name, sizeof(opts));
+        char label[HMI_AXIS_LABEL_LEN];
+        hmi_axis_label(s_s.d[i].name, label);
+        strlcat(opts, label, sizeof(opts));
     }
     hmi_choice("Axis", opts, s_sel, axis_pick_cb, NULL);
 }
@@ -798,14 +800,14 @@ static void status_update(void)
         return;
     }
     const ecat_axis_status_t *a = axis_of(d, NULL);
-    char t[128];
+    char t[200];
     uint32_t dot = HMI_RING;
     if (a) {
-        snprintf(t, sizeof(t), "Slave %u \xC2\xB7 %s \xC2\xB7 %s \xC2\xB7 %s \xC2\xB7 Error 0x%04X", d->slave, d->name, d->device,
+        snprintf(t, sizeof(t), "Device %u · %s · %s · %s · Error 0x%04X", d->slave, d->name, d->device,
                  a->available ? ecat_cia_state_text(a->cia_state) : "Unavailable", a->error_code);
         dot = a->cia_state == ECAT_CIA_FAULT ? HMI_CRITICAL : a->enabled ? HMI_SUCCESS : HMI_TEXT_2;
     } else {
-        snprintf(t, sizeof(t), "Slave %u \xC2\xB7 %s \xC2\xB7 %s \xC2\xB7 %s", d->slave, d->name, d->device,
+        snprintf(t, sizeof(t), "Device %u · %s · %s · %s", d->slave, d->name, d->device,
                  s_bv->phase == ECAT_BUS_PHASE_HELD ? "PRE-OP" : "starting");
     }
     hmi_set_text(s_s.status_text, t);
@@ -942,7 +944,7 @@ static void build(void)
         hmi_set_text(s_s.status_text, "");
         hmi_info_card(root, "No drives",
                       s_bv->bus.n_slaves ? "The scanned bus has no servo or stepper drive."
-                                        : "Scan the bus and accept the topology in Settings \xE2\x80\xBA EtherCAT first.",
+                                        : "Scan the bus and accept the topology in Settings › EtherCAT first.",
                       "Open EtherCAT settings", open_ethercat_cb);
         return;
     }
@@ -956,7 +958,9 @@ static void build(void)
     lv_obj_t *combo = hmi_control(row, AXIS_COMBO_W, HMI_BTN_H);
     lv_obj_set_flex_align(combo, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_hor(combo, HMI_S(14), 0);
-    hmi_label(combo, d->name, HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
+    char label[HMI_AXIS_LABEL_LEN];
+    hmi_axis_label(d->name, label);
+    hmi_label(combo, label, HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
     hmi_icon(combo, HMI_ICON_CHEVRON_DOWN, HMI_S(16), HMI_TEXT_2);
     lv_obj_add_event_cb(combo, axis_combo_cb, LV_EVENT_CLICKED, NULL);
     hmi_spacer(row);

@@ -1,0 +1,34 @@
+/*
+ * Ports of this machine on a stock Luckfox Lume image (its own display kit image): what image/patch_sdk.py sets in
+ * the kernel's device tree, as an overlay that S85ehmi-ports loads at boot. SPI1: ADS1220 (pins 19, 21, 23, 24);
+ * UART3: IO board (pins 15, 13); UART6: QR scanner (pin 16, PC7; the stock tree has RX on PA15).
+ *   dtc -@ -I dts -O dtb -o ehmi-ports.dtbo ehmi-ports.dts
+ */
+/dts-v1/;
+/plugin/;
+/ {
+	fragment@0 {
+		target-path = "/soc@3000000/pinctrl@3604000/uart3_pins@0";
+		__overlay__ { bias-pull-up; };
+	};
+	fragment@1 {
+		target-path = "/soc@3000000/pinctrl@3604000/uart6_pins@0";
+		__overlay__ { pins = "PC6", "PC7"; bias-pull-up; };
+	};
+	fragment@2 {
+		target-path = "/soc@3000000/pinctrl@3604000/uart6_pins@1";
+		__overlay__ { pins = "PC6", "PC7"; };
+	};
+	fragment@3 {
+		target-path = "/soc@3000000/uart@2603000";
+		__overlay__ { status = "okay"; };
+	};
+	fragment@4 {
+		target-path = "/soc@3000000/uart@2606000";
+		__overlay__ { status = "okay"; };
+	};
+	fragment@5 {
+		target-path = "/soc@3000000/spi@4026000";
+		__overlay__ { status = "okay"; };
+	};
+};

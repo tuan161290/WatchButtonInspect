@@ -15,6 +15,10 @@
  *   (result_log.h, partition "reslog"), saving on or off. result_copy() writes it to the flash disk
  *   as the same files, in the folder HISTORY (user, 2026-12-15: the customer copies the history now
  *   and then). The newest RESULT_HIST_MAX of it are the Results page after a start-up.
+ * - With save_card (boards with a memory card slot, card_fitted: the Luckfox Lume) every watch of that history
+ *   also goes to "RESULTS/<date>_<model>.csv" on the card, by itself. Watches tested without a card follow when
+ *   there is one, also after a power off. result_copy_card() copies the card's files to the flash disk, folder
+ *   RESULTS (user, 2026-12-28).
  *
  * Core 0 only. Nothing here blocks on the disk except the task of this component.
  */
@@ -36,6 +40,7 @@ typedef struct {
     bool save_usb;  /*!< Write the results to the flash disk */
     bool need_qr;   /*!< No cycle without a scanned code */
     uint32_t baud;  /*!< Scanner, 8N1 */
+    bool save_card; /*!< Write the results to the memory card (card_fitted) */
 } result_cfg_t;
 
 typedef enum {
@@ -73,8 +78,19 @@ typedef struct {
     struct tm hist_first, hist_last; /*!< Its oldest and newest watch; tm_year 0: none, or no clock */
     uint8_t copy;          /*!< result_copy_t */
     bool copy_all;         /*!< The last copy was "all" */
+    bool copy_card;        /*!< The last copy was of the memory card: copy_done and _total count files */
     uint32_t copy_done, copy_total;
-    char copy_why[64];     /*!< RESULT_COPY_FAILED: why */
+    uint32_t copy_written; /*!< copy_card: files that were new on the disk, or longer */
+    char copy_why[96];     /*!< RESULT_COPY_FAILED: why */
+    /* Memory card */
+    bool card_fitted;      /*!< This board has a slot for one */
+    uint8_t card;          /*!< result_disk_t */
+    bool card_error;       /*!< The last write failed: tried again */
+    bool card_full;        /*!< ... because it is full */
+    uint32_t card_total_mb, card_free_mb;
+    char card_file[48];    /*!< Last file written since start-up, "" none */
+    uint32_t card_written; /*!< Lines since start-up */
+    uint32_t card_waiting; /*!< Watches of the history not on the card yet */
 } result_status_t;
 
 /** Load the settings, register with inspect.h, start the scanner and the USB host. After inspect_start(). */
@@ -99,6 +115,18 @@ void result_counter_reset(void);
  * else those not copied yet (appended). Runs in the results task; result_status() shows how far.
  */
 void result_copy(bool all);
+
+/**
+ * Copy the memory card's files to the flash disk, folder RESULTS: new files, and what was added to the others
+ * since the last copy; nothing on the disk is overwritten. Runs in the results task, shown as result_copy().
+ */
+void result_copy_card(void);
+
+/** Write what is waiting, then release the memory card so that it can be taken out. Returns at once. */
+void result_card_eject(void);
+
+/** Saving to the memory card is on and there is no usable card. */
+bool result_card_missing(const result_cfg_t *cfg, const result_status_t *st);
 
 /** Flash erases of the history: allowed only while erase_begin() says so (app_core.h); pdo(): pause
  *  between page programs. Before result_start(). NULL: never erased, always paced. */

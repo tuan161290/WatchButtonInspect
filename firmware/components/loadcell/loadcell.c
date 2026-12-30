@@ -11,14 +11,26 @@
  *     register 3: I1MUX[7:5], I2MUX[4:2], DRDYM[1], reserved[0] = 0;
  *   - in continuous mode DRDY falls when a result is ready; the 24-bit two's-complement result is
  *     clocked out MSB first with DIN held low, no RDATA needed;
- *   - after RESET wait 50 us + 32 modulator clocks before the next command.
+ *   - after RESET wait 50 us + 32 modulator clocks before the next command;
+ *   - one false edge on SCLK shifts every bit after it. CS going high ends that; with CS not connected
+ *     only the chip's SPI time-out does (about 55 ms without SCLK), which reading every 1 ms never gives.
  * The register values come from Kconfig (menu "Load cell (ADS1220)").
  *
  * Threads: the DRDY interrupt wakes the task; the task reads the sample with a polling SPI
  * transfer (the bus is acquired once, it is the only device) and updates the state under a
  * spinlock. Readers copy the state under the same lock.
+ *
+ * Link check (2026-12-29: the bits had slipped by 7, the force jumped by thousands of gf for minutes and
+ * was taken for real; then the converter lost its supply and all zeros read as 0.00 gf): the registers are
+ * read back every CHECK_EVERY samples, at once when a sample moves by LOOK_COUNTS or stays the same, and before a
+ * tare or measurement is taken. If they are not what was written, the force is "no reading" until the converter,
+ * left alone for QUIET_MS and set up again, answers.
+ * One bad look is not enough (2026-12-29: 18 in a day, each with a right sample before it, and three cycles stopped by
+ * them): the next samples are looked at too, DOUBT_MAX in a row. Until then a sample close to the one before is taken
+ * (slipped bits would have moved it), any other is left out.
  */
 
+#include <inttypes.h>
 #include <math.h>
 #include <string.h>
 #include "board_pins.h"
@@ -43,8 +55,16 @@ static const char *TAG = "loadcell";
 
 #define TASK_STACK     3072
 #define TASK_PRIO      8      /* above the inspection task (6) and LVGL (4), core 0 */
-#define WAIT_MS        10     /* no DRDY for this long: look at the pin, restart if needed */
-#define RETRY_US       1000000
+#define WAIT_MS        10     /* no DRDY for this long: the converter stopped */
+#define LATE_MAX       3      /* so many of them in a row: it has stopped */
+#define QUIET_MS       70     /* no SCLK for longer than the SPI time-out before it is set up again */
+#define RETRY_MS       500    /* between two attempts when the first did not help */
+#define CHECK_EVERY    32     /* samples between two looks at the registers */
+#define LOOK_COUNTS    5000   /* from one sample to the next (13 gf; the noise is 300): look at the registers at once.
+                                 Slipped bits can stay below JUMP_COUNTS for some samples */
+#define DOUBT_MAX      5      /* samples in a row with registers that read back wrong: now it is true */
+#define JUMP_COUNTS    100000 /* from one sample to the next: no force does that (260 gf in 1 ms) */
+#define SAME_MAX       8      /* the same count so often: no converter behind it (its noise is 300 counts) */
 #define NOISE_BLOCK    512
 #define FILTER_MAX     64
 #define RAW_LIMIT      8388000 /* an average beyond it: the input is outside the ADC's range */
@@ -333,40 +353,90 @@ static void take_sample(int32_t raw, int64_t now)
     }
 }
 
+/* The registers read back as written: the bits are in step and the converter has its supply. Twice, for
+ * one disturbed transfer. If not, `got` (may be NULL) is what came back last. */
+static bool link_ok(uint8_t got[4])
+{
+    const uint8_t cfg[4] = {reg0(), reg1(), reg2(), reg3()};
+    const uint8_t tx[5] = {CMD_RREG(0, 4), 0, 0, 0, 0};
+    for (int i = 0; i < 2; i++) {
+        uint8_t rx[5] = {0};
+        if (xfer(tx, rx, sizeof(rx)) == ESP_OK && memcmp(&rx[1], cfg, sizeof(cfg)) == 0) {
+            return true;
+        }
+        if (got) {
+            memcpy(got, &rx[1], sizeof(cfg));
+        }
+    }
+    return false;
+}
+
+/* `found` with what depends on it: the average and a tare or measurement under way start over, without
+ * the samples from before. */
+static void link_set(bool ok)
+{
+    taskENTER_CRITICAL(&s_mux);
+    s_st.found = ok;
+    s_st.link_errors += !ok;
+    s_ring_n = 0;
+    s_ring_i = 0;
+    s_ring_sum = 0;
+    s_acc_count = 0;
+    s_acc_sum = 0;
+    taskEXIT_CRITICAL(&s_mux);
+}
+
 static void loadcell_task(void *arg)
 {
     (void)arg;
     ESP_ERROR_CHECK(spi_device_acquire_bus(s_spi, portMAX_DELAY));
     s_rate_t0 = esp_timer_get_time();
-    int64_t last_retry = 0;
+    int32_t prev = 0;
+    int same = 0, check = 0, late = 0, doubt = 0;
+    uint8_t got[4] = {0}; /* the registers as they came back when in doubt */
+    bool fresh = true;    /* no sample yet since it was set up: nothing to compare the next one with */
+    bool dropped = false; /* the sample before was left out */
+    bool told = !s_st.found; /* the log has it already */
+    int64_t up_since = 0;
     for (;;) {
         if (s_diag_req) {
             s_diag_req = false;
             s_diag_err = diag_run(&s_diag);
-            const bool ok = configure(false) == ESP_OK;
-            taskENTER_CRITICAL(&s_mux);
-            s_st.found = ok;
-            taskEXIT_CRITICAL(&s_mux);
+            if (configure(false) != ESP_OK) {
+                link_set(false);
+            }
+            fresh = true;
             (void)ulTaskNotifyTake(pdTRUE, 0); /* a result of the other settings */
             xSemaphoreGive(s_diag_done);
         }
-        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WAIT_MS)) == 0 && gpio_get_level(BOARD_ADC_DRDY_GPIO) != 0) {
-            /* No result for a while and none waiting: the converter stopped (unplugged, brown-out,
-             * not fitted). Set it up again once a second; meanwhile the reading is stale and refused. */
-            const int64_t now = esp_timer_get_time();
-            if (now - last_retry >= RETRY_US) {
-                last_retry = now;
-                const bool ok = configure(false) == ESP_OK;
-                taskENTER_CRITICAL(&s_mux);
-                const bool was = s_st.found;
-                s_st.found = ok;
-                taskEXIT_CRITICAL(&s_mux);
-                if (ok != was) {
-                    ESP_LOGW(TAG, "ADS1220 %s", ok ? "answers again, converting" : "stopped answering");
-                }
+        if (!s_st.found) { /* written by this task only */
+            const bool again = esp_timer_get_time() - up_since < RETRY_MS * 1000; /* it did not last */
+            vTaskDelay(pdMS_TO_TICKS(told || again ? RETRY_MS : QUIET_MS));
+            if (configure(false) == ESP_OK) {
+                (void)ulTaskNotifyTake(pdTRUE, 0);
+                fresh = true;
+                doubt = 0;
+                told = false;
+                up_since = esp_timer_get_time();
+                link_set(true);
+                ESP_LOGW(TAG, "ADS1220 answers, converting");
+            } else {
+                told = true;
             }
             continue;
         }
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WAIT_MS)) == 0) {
+            /* No result for a while, whatever level DRDY is at: unplugged, brown-out, no supply. Once or
+             * twice with a converter that still answers: this program was late, not the converter. */
+            if (++late < LATE_MAX && link_ok(NULL)) {
+                continue;
+            }
+            late = 0;
+            ESP_LOGW(TAG, "ADS1220 stopped converting: no force until it answers (check its supply and wires)");
+            link_set(false);
+            continue;
+        }
+        late = 0;
         static const uint8_t zeros[3] = {0, 0, 0};
         uint8_t rx[3];
         if (xfer(zeros, rx, sizeof(rx)) != ESP_OK) {
@@ -379,7 +449,47 @@ static void loadcell_task(void *arg)
         if (raw & 0x800000) {
             raw -= 0x1000000; /* sign of the 24-bit result */
         }
-        take_sample(raw, esp_timer_get_time());
+        const int64_t now = esp_timer_get_time();
+        const int32_t moved = raw > prev ? raw - prev : prev - raw;
+        const bool jump = !fresh && moved > JUMP_COUNTS;
+        same = !fresh && raw == prev ? same + 1 : 0;
+        taskENTER_CRITICAL(&s_mux);
+        const bool zeroes = s_acc != ACC_NONE && s_acc_count + 1 >= s_acc_n; /* a slip stays: all its samples */
+        taskEXIT_CRITICAL(&s_mux);
+        if (fresh || moved > LOOK_COUNTS || zeroes || same >= SAME_MAX || doubt || ++check >= CHECK_EVERY) {
+            check = 0;
+            if (!link_ok(got)) {
+                const bool close = !fresh && moved <= LOOK_COUNTS && same < SAME_MAX;
+                if (++doubt >= DOUBT_MAX) {
+                    ESP_LOGW(TAG, "ADS1220 out of step (sample %" PRId32 " after %" PRId32 ", registers %02X %02X %02X "
+                             "%02X): no force until it is set up again (check CS, SCLK, 3.3 V, and AGND to DGND)", raw,
+                             prev, got[0], got[1], got[2], got[3]);
+                    link_set(false);
+                    continue;
+                }
+                if (!close || zeroes) {
+                    continue; /* not taken before a look that is right */
+                }
+            } else {
+                if (doubt) {
+                    ESP_LOGW(TAG, "ADS1220 registers read back wrong %d time(s), %02X %02X %02X %02X, the samples stayed "
+                             "right (%" PRId32 "): force kept", doubt, got[0], got[1], got[2], got[3], raw);
+                    taskENTER_CRITICAL(&s_mux);
+                    s_st.link_doubts++;
+                    taskEXIT_CRITICAL(&s_mux);
+                }
+                doubt = 0;
+                same = 0;
+            }
+        }
+        if (jump && !dropped) {
+            dropped = true; /* one disturbed transfer; a force that is really there is in the next one too */
+            continue;
+        }
+        dropped = false;
+        fresh = false;
+        prev = raw;
+        take_sample(raw, now);
     }
 }
 
@@ -393,7 +503,7 @@ void loadcell_status(loadcell_status_t *out)
     const int64_t age = s_last_us ? (now - s_last_us) / 1000 : INT32_MAX;
     taskEXIT_CRITICAL(&s_mux);
     out->age_ms = age > UINT32_MAX ? UINT32_MAX : (uint32_t)age;
-    out->running = out->samples > 0 && out->age_ms < LOADCELL_STALE_MS;
+    out->running = out->found && out->samples > 0 && out->age_ms < LOADCELL_STALE_MS;
     out->calibrated = out->counts_per_gf != 0.0f;
 }
 
@@ -401,7 +511,8 @@ bool loadcell_read_gf(float *gf)
 {
     const int64_t now = esp_timer_get_time();
     taskENTER_CRITICAL(&s_mux);
-    const bool ok = s_st.counts_per_gf != 0.0f && !s_st.saturated && s_last_us && now - s_last_us < LOADCELL_STALE_MS * 1000;
+    const bool ok = s_st.found && s_ring_n > 0 && s_st.counts_per_gf != 0.0f && !s_st.saturated && s_last_us &&
+                    now - s_last_us < LOADCELL_STALE_MS * 1000;
     *gf = s_st.gf;
     taskEXIT_CRITICAL(&s_mux);
     return ok;

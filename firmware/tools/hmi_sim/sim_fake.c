@@ -44,6 +44,13 @@ struct tm *gmtime_r(const time_t *t, struct tm *out)
     return gmtime_s(out, t) == 0 ? out : NULL;
 }
 
+/* ---- luckfox/hmi/hmi_remote_lume.c ---- */
+
+void hmi_net_text(char *t, size_t len)
+{
+    snprintf(t, len, "192.168.1.50 \xC2\xB7 remote screen on");
+}
+
 /* ---- ESP-IDF ---- */
 
 const char *esp_err_to_name(esp_err_t code)
@@ -152,19 +159,19 @@ const esp_app_desc_t *esp_app_get_description(void)
 
 void esp_chip_info(esp_chip_info_t *out)
 {
-    *out = (esp_chip_info_t){.revision = 103, .cores = 2};
+    *out = (esp_chip_info_t){.revision = 103, .cores = 4};
 }
 
 esp_err_t esp_flash_get_size(esp_flash_t *chip, uint32_t *out_size)
 {
     (void)chip;
-    *out_size = 16u << 20;
+    *out_size = 256u << 20;
     return ESP_OK;
 }
 
 const char *esp_get_idf_version(void)
 {
-    return "v6.1";
+    return "Linux";
 }
 
 esp_err_t esp_efuse_mac_get_default(uint8_t *mac)
@@ -176,7 +183,7 @@ esp_err_t esp_efuse_mac_get_default(uint8_t *mac)
 
 size_t esp_psram_get_size(void)
 {
-    return 32u << 20;
+    return 128u << 20;
 }
 
 /* ---- Board ---- */

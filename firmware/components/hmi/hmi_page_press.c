@@ -19,9 +19,9 @@
 
 enum { PR_STANDBY, PR_SEARCH, PR_COUNT };
 
-static const char *const s_name[PR_COUNT] = {"Standby before Start", "Contact search past Start"};
+static const char *const s_name[PR_COUNT] = {"Standby before contact", "Search past contact"};
 static const char *const s_desc[PR_COUNT] = {
-    "Impact waits here, the load cell zeroes, the press starts slowly from here",
+    "X waits here, the load cell zeroes, the press starts slowly from here",
     "Not touched by then: NG, not touched",
 };
 static const float s_max[PR_COUNT] = {INSPECT_APPROACH_MM_MAX, INSPECT_SEARCH_MM_MAX};
@@ -45,15 +45,15 @@ static void show(void)
     }
     inspect_machine_t m;
     inspect_machine_get(&m);
-    char t[240];
+    char t[480];
     for (int k = 0; k < PR_COUNT; k++) {
         snprintf(t, sizeof(t), "%.2f mm", (double)*field(&m, k));
         hmi_set_text(s_pr.val[k], t);
     }
     snprintf(t, sizeof(t),
-             "Every point: Impact stops %.2f mm before Start, then presses slowly until the contact force, at most "
-             "%.2f mm past Start. The standby must stay clear of the highest button, or the load cell is zeroed "
-             "under load. Taken at the next start.",
+             "Every point: X stops %.2f mm before the contact, then presses slowly until the contact force, at most "
+             "%.2f mm past the taught contact. The standby must stay clear of the highest button, or the load cell "
+             "is zeroed under load. Takes effect from the next cycle.",
              (double)m.approach_mm, (double)m.search_mm);
     hmi_set_text(s_pr.note, t);
     lv_obj_set_style_text_color(s_pr.note, HMI_C(HMI_TEXT_2), 0);
@@ -72,7 +72,7 @@ static bool busy(void)
 {
     inspect_view(&s_view);
     if (s_view.seq.busy) {
-        refuse("A run is in progress: stop it first, then change the distances.");
+        refuse("The machine is running: stop it first.");
         return true;
     }
     return false;
@@ -88,7 +88,7 @@ static void done_cb(double value, void *user)
     inspect_machine_get(&m);
     *field(&m, k) = (float)value;
     if (inspect_machine_put(&m) != ESP_OK) {
-        refuse("Not saved: the settings store is full while EtherCAT is in OP.");
+        refuse("Not saved: the settings memory is full while EtherCAT runs.");
         return;
     }
     show();

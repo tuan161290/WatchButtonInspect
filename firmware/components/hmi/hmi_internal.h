@@ -8,6 +8,8 @@
 #include <time.h>
 #include "board_display.h"
 #include "hmi.h"
+#include "inspect.h"
+#include "inspect_recipe.h"
 #include "lvgl.h"
 #include "machine_params.h"
 #include "sdkconfig.h"
@@ -15,7 +17,7 @@
 /* What the module is called on the screen (Settings, About); luckfox/ builds these pages for Linux. */
 #if CONFIG_BOARD_LUCKFOX_LUME
 #define HMI_MODULE_NAME "Allwinner T153"
-#define HMI_SDK_NAME    "System"
+#define HMI_SDK_NAME    "Operating system"
 #define HMI_RAM_NAME    "RAM"
 #else
 #define HMI_MODULE_NAME "ESP32-P4"
@@ -100,14 +102,6 @@
 #define HMI_HDR_BTN_H  HMI_S(42) /* buttons in a page header or a card title row */
 #define HMI_ICON_BTN   HMI_S(20) /* icon inside a button */
 
-/* Machine state chip of the title bar. */
-typedef enum {
-    HMI_STATUS_NEUTRAL,
-    HMI_STATUS_SUCCESS,
-    HMI_STATUS_CAUTION,
-    HMI_STATUS_CRITICAL,
-} hmi_status_t;
-
 /* ---- Fonts: Selawik 400/600 (Microsoft's open stand-in for Segoe UI) rendered by TinyTTF ---- */
 typedef enum {
     HMI_REGULAR,
@@ -186,6 +180,8 @@ void hmi_fmt_us(uint32_t us, char *out, size_t len);
 
 /** Change the text of one segment. */
 void hmi_segmented_set_text(lv_obj_t *seg, int index, const char *text);
+/** Text size of the segments, px (HMI_FS_TEXT until then). */
+void hmi_segmented_set_px(lv_obj_t *seg, int px);
 /** Dimmed segments are shown but cannot be selected. */
 void hmi_segmented_set_enabled(lv_obj_t *seg, bool enabled);
 
@@ -267,6 +263,9 @@ void hmi_show(lv_obj_t *obj, bool show);
 
 /** Set the text of a label only if it differs (no needless redraw). */
 void hmi_set_text(lv_obj_t *label, const char *text);
+
+/** `v` with `dec` decimals. What rounds to zero has no minus sign: "0.0", never "-0.0". */
+void hmi_number(char *t, size_t n, int dec, double v);
 
 /** 1 px divider (black 6 %) on the top edge of `obj`. */
 void hmi_divider_top(lv_obj_t *obj);
@@ -353,8 +352,7 @@ void hmi_shell_show(hmi_page_t page);
 /** Build `page` again even when it is the one shown (Manual view changes). */
 void hmi_shell_reshow(hmi_page_t page);
 hmi_page_t hmi_shell_page(void);
-/** Show or hide the navigation rail (the menu button of the title bar): hidden, the page takes the
- *  full width. Not kept over a restart. */
+/** Open or close the menu of MANUAL: closed, the page takes the full width. Not kept over a restart. */
 void hmi_shell_set_rail(bool shown);
 bool hmi_shell_rail_shown(void);
 
@@ -371,22 +369,23 @@ esp_err_t hmi_machine_name_set(const char *name);
 #define HMI_MENU_PW_MAX 15
 esp_err_t hmi_menu_password_set(const char *pw);
 
-/** Machine mode/state shown in the title-bar chips. */
-void hmi_shell_set_machine(bool auto_mode, bool running);
-/** Machine state chip: any short text and its colour ("Running" counts as running when SUCCESS). */
-void hmi_shell_set_status(const char *text, hmi_status_t kind);
-bool hmi_shell_auto_mode(void);
-bool hmi_shell_running(void);
-
 /** Page header row: title, then optional caption; returns the row so pages can add actions. */
 lv_obj_t *hmi_page_header(lv_obj_t *page, const char *title, const char *caption, uint32_t caption_color);
 
 void hmi_page_main_create(lv_obj_t *page);
 /** The last watches: list, filter, the forces of one (hmi_page_results.c). */
 void hmi_page_results_create(lv_obj_t *page);
-/** Follow the inspection sequence in the title-bar state chip (shell timer, every page). */
+/** A start of the machine's buttons that was refused is explained on every page (shell timer). */
 void hmi_inspect_tick(void);
+/** The dialog that says why something was refused and what to do; `err`, `why` as inspect_run() gave them. */
+void hmi_refusal_show(const char *title, int err, const char *why);
+/** ORG: asks, then homes the axes. */
+void hmi_home_ask(void);
+/** Date and time: the dialog that sets them. */
+void hmi_clock_ask(void);
 void hmi_page_io_create(lv_obj_t *page);
+/** Its second view: IN1..IN6 of the servo drives, limit and home wiring (hmi_page_io_drives.c). */
+lv_obj_t *hmi_io_drives_create(lv_obj_t *parent);
 void hmi_page_alarms_create(lv_obj_t *page);
 void hmi_page_settings_create(lv_obj_t *page);
 
@@ -400,12 +399,12 @@ typedef enum {
 void hmi_page_manual_create(lv_obj_t *page, hmi_manual_view_t view);
 /** Show a view of the Manual page; asynchronous, after the calling event. */
 void hmi_manual_open(hmi_manual_view_t view);
-/** Manual page header: the view's title; returns the row. */
-lv_obj_t *hmi_manual_header(lv_obj_t *root, hmi_manual_view_t view);
 /** Teaching view inside the Manual page root (hmi_page_teach.c). */
 void hmi_teach_create(lv_obj_t *root);
+/** The message line of a page; "" clears it. */
+typedef void (*hmi_say_t)(const char *text, bool bad);
 /** Where the brake button says why it was refused: the page's message line. */
-typedef void (*hmi_brake_say_t)(const char *text, bool bad);
+typedef hmi_say_t hmi_brake_say_t;
 /** Hold-to-run button that opens the IO board's motor brake with the servo off (hmi_brake.c, panel.h);
  *  NULL if this firmware has no brake output. */
 lv_obj_t *hmi_brake_button(lv_obj_t *parent, int32_t w, int32_t h, hmi_brake_say_t say);
@@ -414,24 +413,122 @@ lv_obj_t *hmi_brake_button(lv_obj_t *parent, int32_t w, int32_t h, hmi_brake_say
  *  46 px (title bar, rail hidden), the mark 55 px (Settings), mark and name 213 px (About). */
 extern const lv_image_dsc_t hmi_logo_corner, hmi_logo_bar, hmi_logo_mark, hmi_logo_full;
 
-/** The watch seen from the top (user, 2026-12-14), RGB565 273 x 278 on the 7" (hmi_watch_img.c, made by
- *  tools/hmi_watch/make_watch.py): Home marks its buttons with the result of their point. */
-extern const lv_image_dsc_t hmi_watch_img;
+/** The upper left of the phone frame with its four keys (user, 2026-12-27), RGB565 made for the 720 px high
+ *  display (hmi_phone_img.c, made by tools/hmi_phone/make_phone.py): Home draws the arrows of points 1 to 12
+ *  to the keys. */
+extern const lv_image_dsc_t hmi_phone_img;
+/** Where a key lies on hmi_phone_img: its upper and lower end, as fractions of the picture's height */
+typedef struct {
+    float top, bottom;
+} hmi_phone_key_t;
+extern const hmi_phone_key_t hmi_phone_keys[INSPECT_KEYS]; /* in the order of inspect_key_name() */
+/** The outer side of the keys, as a fraction of the picture's width */
+extern const float hmi_phone_edge;
 
 /** The Timers dialog (title bar): the fixed waits of the cycle in the machine setup (hmi_timers.c). */
 void hmi_timers_open(void);
 
-/** Step size (displayed position unit) and speed (motor rpm) of the jog buttons, the same on Manual and Teaching. */
-double hmi_manual_step(void);
-double hmi_manual_speed_rpm(const char *axis_name);
-#define HMI_JOG_STEPS  4 /* 0.01, 0.1, 1.0, 10 */
-#define HMI_JOG_SPEEDS 3 /* Low, Mid, High */
-extern const char *const hmi_jog_step_labels[HMI_JOG_STEPS];
+/* ---- The phone picture with its 12 arrows (hmi_phone.c) ---- */
+
+/* What a point shows, on the picture, the charts and the table */
+typedef enum {
+    HMI_PT_OFF,      /* left out of the cycle, or not in the recipe */
+    HMI_PT_NONE,     /* not measured yet; Teaching: not taught */
+    HMI_PT_NOW,      /* being measured: blinks */
+    HMI_PT_OK,       /* Teaching: taught */
+    HMI_PT_NG,
+    HMI_PT_MEASURED, /* Linear: the customer judges */
+    HMI_PT_FAILED,   /* the run stopped at it */
+    HMI_PT_SEL,      /* Teaching: the point being taught */
+} hmi_pt_t;
+
+#define HMI_BLINK_MS 400 /* the arrow of the point being pressed: on, off */
+
+typedef void (*hmi_phone_tap_t)(int point, void *user);
+
+/* Owned by the page, as long as its objects live */
+typedef struct {
+    lv_obj_t *arrows;
+    lv_obj_t *pill[INSPECT_KEYS], *pill_text[INSPECT_KEYS]; /* the names of the keys */
+    int16_t cy[INSPECT_PHONE_POINTS], ty[INSPECT_PHONE_POINTS]; /* the middle of a number; where it points */
+    int16_t cx, tx; /* the same across, for all of them */
+    uint8_t state[INSPECT_PHONE_POINTS]; /* hmi_pt_t drawn */
+    bool blink_on;
+    int8_t pill_look[INSPECT_KEYS]; /* drawn: 0 plain, 1 at work, 2 OK, 3 NG; -1 not yet */
+    bool show_result; /* AUTO: the name of a key turns green or red, hmi_key_result() (Teaching: OK is "taught") */
+    hmi_phone_tap_t tap;
+    void *user;
+} hmi_phone_t;
+
+/** Fill `area` (an hmi_box already laid out) with the picture. `tap` gets the point tapped, NULL: none. */
+void hmi_phone_create(hmi_phone_t *ph, lv_obj_t *area, hmi_phone_tap_t tap, void *user);
+/** Show the points; call it every poll (the one being measured blinks). */
+void hmi_phone_set(hmi_phone_t *ph, const uint8_t state[INSPECT_PHONE_POINTS]);
+
+/** HMI_PT_NG: a point of `key` is NG or the run stopped at it; HMI_PT_OK: every one that is tested is OK; else
+ *  HMI_PT_NONE. `state` as for hmi_phone_set() */
+hmi_pt_t hmi_key_result(const uint8_t state[INSPECT_PHONE_POINTS], int key);
+
+/** "Point 5 \xC2\xB7 VOL-DOWN" */
+const char *hmi_point_title(int point, char *buf, size_t n);
+
+/** The curve and the values of a point (hmi_page_main.c); in MANUAL with Test and Correct contact. `test`: ask
+ *  to test it at once. */
+void hmi_point_details(int point, bool test);
+void hmi_point_details_close(void);
+
+/* ---- Jog of the MANUAL pages (hmi_jog.c) ---- */
+#define HMI_JOG_STEPS  5 /* 0.01, 0.1, 1, 10, hold to run */
+#define HMI_JOG_HOLD   4 /* the last one */
+#define HMI_JOG_SPEEDS 3
+typedef enum {
+    HMI_JOG_UP,   /* Y towards VOL-UP */
+    HMI_JOG_DOWN, /* Y towards FUNCTION */
+    HMI_JOG_OUT,  /* X away from the phone */
+    HMI_JOG_IN,   /* X towards the phone */
+} hmi_jog_way_t;
+/** Labels of the steps, with "mm" once the axes have that unit */
+const char *const *hmi_jog_step_labels(void);
 extern const char *const hmi_jog_speed_labels[HMI_JOG_SPEEDS];
-int hmi_manual_step_index(void);
-void hmi_manual_set_step(int index);
-int hmi_manual_speed_index(void);
-void hmi_manual_set_speed(int index);
+int hmi_jog_step(void);
+void hmi_jog_set_step(int index);
+int hmi_jog_speed(void);
+void hmi_jog_set_speed(int index);
+/** The speed chosen, motor rpm, for this axis */
+double hmi_jog_rpm(const char *axis_name);
+/** Sign of the axis position (+1, -1) for a way */
+int hmi_jog_sign(hmi_jog_way_t way);
+/** The way of Y follows from taught points; else hmi_jog_flip_y() turns it round. */
+bool hmi_jog_y_known(void);
+esp_err_t hmi_jog_flip_y(void);
+/** Make `button` move the axis; `say` gets why it does not ("" when it starts). */
+void hmi_jog_attach(lv_obj_t *button, hmi_jog_way_t way, hmi_say_t say);
+/** Every poll of the page: says when the guard stopped an axis. */
+void hmi_jog_poll(hmi_say_t say);
+/** Let go of a button held (the page closes, a dialog opens). */
+void hmi_jog_release(void);
+/** Why the guard refused or stopped a move */
+const char *hmi_jog_guard_text(inspect_jog_t why);
+/** Buttons (in the order of hmi_jog_way_t) that would do nothing now are drawn pale; a tap still says why. */
+void hmi_jog_pale(lv_obj_t *const jog[4], const inspect_view_t *v);
+
+/** The line of a MANUAL page: what was done or refused stands there for some seconds, else what the machine
+ *  does or needs, else what a tap on an arrow does. Owned by the page. */
+typedef struct {
+    lv_obj_t *box, *text;
+    char notice[200];
+    bool bad;
+    uint32_t at; /* 0: no notice */
+} hmi_strip_t;
+void hmi_strip_create(hmi_strip_t *s, lv_obj_t *parent);
+/** "" clears it. */
+void hmi_strip_say(hmi_strip_t *s, const char *text, bool bad);
+void hmi_strip_update(hmi_strip_t *s, const inspect_view_t *v);
+/** Stop a run, a jog and every axis: STOP of the MANUAL pages (hmi_page_manual.c). */
+void hmi_stop_all(void);
+
+/** The arrow on a jog button: up, down, left (X away), right (X towards the phone) */
+lv_obj_t *hmi_jog_arrow(lv_obj_t *parent, hmi_jog_way_t way, int32_t size, uint32_t color);
 
 /* ---- Settings sub-pages ---- */
 typedef enum {
@@ -467,6 +564,8 @@ void hmi_press_create(lv_obj_t *root, lv_obj_t *head);
 
 /** Settings > About: memory, firmware, chip, uptime (hmi_page_info.c). */
 void hmi_info_create(lv_obj_t *root, lv_obj_t *head);
+/** Luckfox Lume: the LAN address and whether the remote screen (VNC) is on (luckfox/hmi/hmi_remote_lume.c). */
+void hmi_net_text(char *t, size_t len);
 
 /** Topology request to the EtherCAT task (hmi_config_t.bus_request). @return false if refused */
 bool hmi_bus_request(hmi_bus_req_t req);
@@ -496,6 +595,10 @@ typedef struct {
 void hmi_axis_scale(const char *name, uint32_t units_per_rev, hmi_scale_t *out);
 /** The same from settings not saved yet (Settings > Servo while editing). */
 void hmi_scale_of(const machine_axis_cfg_t *cfg, uint32_t units_per_rev, hmi_scale_t *out);
+
+#define HMI_AXIS_LABEL_LEN 16
+/** Name of a drive as the operator knows it: "X · AX1" for one the machine setup gives a role, else "AX1". */
+void hmi_axis_label(const char *name, char out[HMI_AXIS_LABEL_LEN]);
 /** Short name of a unit: "rev", "mm", "deg". */
 const char *hmi_unit_name(uint8_t unit);
 double hmi_to_pos(const hmi_scale_t *s, int32_t units);
@@ -516,9 +619,12 @@ bool hmi_run_in_progress(void);
 /**
  * Queue a command for axis `index` (speed in motor rpm). The speed is limited to the axis' Max
  * speed and the ramps follow its Acc/Dec times (Settings > Servo).
- * @return false if refused (hmi_axis_refusal()) or the queue is full
+ * A move of X or Y is asked of the guard first (inspect_jog_ask()), which may also slow it down.
+ * @return false if refused (hmi_axis_refusal(), the guard) or the queue is full: hmi_axis_why()
  */
 bool hmi_axis_cmd(int index, const char *name, uint32_t upr, uint8_t code, int8_t dir, int32_t position, double rpm);
+/** Why the last hmi_axis_cmd() returned false */
+const char *hmi_axis_why(void);
 /** Tell the axis its new units per revolution after Pulse/Rev was written to the drive. */
 bool hmi_axis_set_units_per_rev(int index, uint32_t units_per_rev);
 

@@ -6,7 +6,8 @@
  * oldest text is overwritten first.
  *
  * Times in a run are seconds since its start (+0.000); positions are in the units of the header
- * (Impact mm, X rev, A deg as set in Settings > Servo); forces in gf since the last tare.
+ * (as set in Settings > Servo), X = the Impact role, Y = along the phone, A only on a machine that has
+ * it; forces in gf since the last tare.
  */
 
 #include <inttypes.h>
@@ -25,7 +26,7 @@
 #define BB_DUMP   40  /* of them in a failure report: 80 ms */
 #define LINE_LEN  320
 
-#define AX_X INSPECT_AX_X
+#define AX_Y INSPECT_AX_Y
 #define AX_A INSPECT_AX_A
 #define AX_I INSPECT_AX_IMPACT
 
@@ -63,7 +64,7 @@ static struct {
     int8_t press_point;
     uint32_t printed; /* bit per point: its result line is written (after the release) */
     uint32_t move_n[INSPECT_AX_COUNT];
-    uint8_t xa_tries; /* how often the sequence sent X or A to the point again (inspect_seq_t) */
+    uint8_t ya_tries; /* how often the sequence sent Y or A to the point again (inspect_seq_t) */
 } L;
 
 /* ---- The ring ---- */
@@ -162,8 +163,17 @@ static void kind_text(const inspect_request_t *rq, const inspect_recipe_t *r, ch
         if (p < 0) {
             snprintf(b, n, "Go to the load position");
         } else {
-            snprintf(b, n, "Go to P%d%s%s%s", p + 1, name[0] ? " " : "", name, rq->standby ? ", Impact to standby" : "");
+            snprintf(b, n, "Go to P%d%s%s%s", p + 1, name[0] ? " " : "", name, rq->standby ? ", X to standby" : "");
         }
+        break;
+    case INSPECT_RUN_TOUCH:
+        snprintf(b, n, "Find contact P%d%s%s", p + 1, name[0] ? " " : "", name);
+        break;
+    case INSPECT_RUN_BACK:
+        snprintf(b, n, "X to Ready");
+        break;
+    case INSPECT_RUN_INIT:
+        snprintf(b, n, "Init");
         break;
     default:
         snprintf(b, n, "Run %u", rq->run);
@@ -190,12 +200,22 @@ static const char *pname(const inspect_recipe_t *r, int i, char *b, size_t n)
     return b;
 }
 
+/* The A part of a line, "" on a machine without that axis; `form` has one %f. */
+static const char *a_part(const inspect_seq_t *s, char b[24], const char *form, double v)
+{
+    b[0] = '\0';
+    if (inspect_axis_fitted(&s->m, AX_A)) {
+        snprintf(b, 24, form, v);
+    }
+    return b;
+}
+
 static void point_line(const inspect_seq_t *s, int i)
 {
     char nm[INSPECT_NAME_LEN + 8];
     const inspect_point_t *p = &s->r.pt[i];
     const inspect_press_t *q = &p->press;
-    char opt[128];
+    char opt[160];
     if (q->mode == INSPECT_MODE_CLICK) {
         char rng[48] = "A not judged";
         if (q->force_min_gf > 0.0f || q->force_max_gf > 0.0f) {
@@ -203,28 +223,35 @@ static void point_line(const inspect_seq_t *s, int i)
             snprintf(rng, sizeof(rng), "%s%sA %.0f..%.0f gf", k, *k ? " " : "", (double)q->force_min_gf,
                      (double)q->force_max_gf);
         }
-        snprintf(opt, sizeof(opt), "Click: OK at %.1f %% or above, %s, drop %.1f, rise %.1f gf",
-                 (double)q->click_min_pct, rng, (double)q->click_drop_gf, (double)q->click_rise_gf);
+        char rate[32] = "or above";
+        if (q->click_max_pct > 0.0f) {
+            snprintf(rate, sizeof(rate), "to %.1f %%", (double)q->click_max_pct);
+        }
+        snprintf(opt, sizeof(opt), "Click: OK at %.1f %% %s, %s, drop %.1f, rise %.1f gf",
+                 (double)q->click_min_pct, rate, rng, (double)q->click_drop_gf, (double)q->click_rise_gf);
     } else {
         snprintf(opt, sizeof(opt), "Linear, dwell %u ms", q->dwell_ms);
     }
     const char *near = !p->near_next                   ? ""
-                       : !inspect_near_valid(&s->r, i) ? "; Clear near chosen, but X/A changed since: not used"
+                       : !inspect_near_valid(&s->r, i) ? "; Clear near chosen, but Y changed since: not used"
                        : !inspect_near_used(&s->r, i)  ? "; Clear near to the next point (not in this run)"
                        : s->m.use_near                 ? "; to the next point by Clear near"
                                                        : "; Clear near chosen, not taught: by Clear far";
-    lprintf("  %s%s: X %.4f, A %.4f, Start %.4f, %s, at most %.3f mm past the contact at %.2f mm/s, contact "
+    char a[24];
+    lprintf("  %s%s: Y %.4f%s, Start %.4f, %s, at most %.3f mm past the contact at %.2f mm/s, contact "
             "%.1f gf, limit %.0f gf, x%u%s",
-            pname(&s->r, i, nm, sizeof(nm)), p->enabled ? "" : " (off)", P(AX_X, p->pos[AX_X]), P(AX_A, p->pos[AX_A]),
-            P(AX_I, p->pos[AX_I]), opt, (double)q->stroke_mm, (double)q->press_mm_s, (double)q->contact_gf,
+            pname(&s->r, i, nm, sizeof(nm)), p->enabled ? "" : " (off)", P(AX_Y, p->pos[AX_Y]),
+            a_part(s, a, ", A %.4f", P(AX_A, p->pos[AX_A])), P(AX_I, p->pos[AX_I]), opt, (double)q->stroke_mm, (double)q->press_mm_s, (double)q->contact_gf,
             (double)q->limit_gf, q->repeat, near);
 }
 
-/* X and A from the point being worked on, units: "X +0, A -3" */
-static void xa_from_point(const inspect_seq_t *s, const inspect_in_t *in, char *b, size_t n)
+/* Y (and A) from the point being worked on, units: "Y +0, A -3" */
+static void ya_from_point(const inspect_seq_t *s, const inspect_in_t *in, char *b, size_t n)
 {
     const inspect_point_t *p = &s->r.pt[s->st.point];
-    snprintf(b, n, "X %+" PRId32 ", A %+" PRId32, in->ax[AX_X].pos - p->pos[AX_X], in->ax[AX_A].pos - p->pos[AX_A]);
+    char a[24];
+    snprintf(b, n, "Y %+" PRId32 "%s", in->ax[AX_Y].pos - p->pos[AX_Y],
+             a_part(s, a, ", A %+.0f", (double)in->ax[AX_A].pos - p->pos[AX_A]));
 }
 
 static void result_line(const inspect_seq_t *s, int i)
@@ -282,16 +309,18 @@ static void run_begin(const inspect_seq_t *s, const inspect_in_t *in, const ecat
     wall(w, sizeof(w));
     new_entry();
     lprintf("==== Run %" PRIu32 ": %s ==== %s, up %.1f s", L.runs, kind, w, now / 1000.0);
-    lprintf("  Recipe \"%s\"; axes X = %s, A = %s, Impact = %s; positions X %s, A %s, Impact %s", s->r.name,
-            s->m.axis[AX_X], s->m.axis[AX_A], s->m.axis[AX_I], s_unit[AX_X], s_unit[AX_A], s_unit[AX_I]);
-    if (s->rq.run != INSPECT_RUN_HOME) {
+    const bool has_a = inspect_axis_fitted(&s->m, AX_A);
+    lprintf("  Recipe \"%s\"; axes X = %s, Y = %s%s%s; positions X %s, Y %s%s%s", s->r.name, s->m.axis[AX_I],
+            s->m.axis[AX_Y], has_a ? ", A = " : "", has_a ? s->m.axis[AX_A] : "", s_unit[AX_I], s_unit[AX_Y],
+            has_a ? ", A " : "", has_a ? s_unit[AX_A] : "");
+    if (s->rq.run != INSPECT_RUN_HOME && s->rq.run != INSPECT_RUN_INIT) {
         for (int i = 0; i < s->r.n_points; i++) {
             if (s->rq.point >= 0 ? i == s->rq.point : s->r.pt[i].enabled) {
                 point_line(s, i);
             }
         }
     }
-    char fixture[40];
+    char fixture[40], a[24];
     char clear[64];
     const size_t k = (size_t)(s->m.use_clear ? snprintf(clear, sizeof(clear), ", clear far %.4f", P(AX_I, s->m.clear_impact))
                                              : snprintf(clear, sizeof(clear), ", no clear far"));
@@ -300,27 +329,30 @@ static void run_begin(const inspect_seq_t *s, const inspect_in_t *in, const ecat
     } else {
         snprintf(clear + k, sizeof(clear) - k, ", no clear near");
     }
-    if (s->m.use_clamp) {
+    if (s->m.use_clamp == INSPECT_HOLD_TOGETHER) {
+        snprintf(fixture, sizeof(fixture), "clamp and fix together, %u ms",
+                 s->m.clamp_ms > s->m.fix_ms ? s->m.clamp_ms : s->m.fix_ms);
+    } else if (s->m.use_clamp) {
         snprintf(fixture, sizeof(fixture), "clamp %u ms + fix %u ms", s->m.clamp_ms, s->m.fix_ms);
     } else {
         snprintf(fixture, sizeof(fixture), "fix only, %u ms", s->m.fix_ms);
     }
     lprintf("  Machine: settle %u ms, tare %u ms, standby %.3f mm before Start, contact searched up to %.3f mm past "
-            "Start, collision %.0f gf, %s; speed X %u%%, A %u%%, Impact %u%%; Impact %+d towards the button, "
+            "Start, collision %.0f gf, %s; speed X %u%%, Y %u%%%s; X %+d towards the button, "
             "safe %.4f%s",
             s->m.settle_ms, s->m.tare_ms, (double)s->m.approach_mm, (double)s->m.search_mm, (double)s->m.collision_gf,
             fixture,
-            s->m.rapid_pct[AX_X], s->m.rapid_pct[AX_A], s->m.rapid_pct[AX_I], s->m.impact_dir,
+            s->m.rapid_pct[AX_I], s->m.rapid_pct[AX_Y], a_part(s, a, ", A %.0f%%", s->m.rapid_pct[AX_A]), s->m.impact_dir,
             P(AX_I, s->m.safe_impact), clear);
     if (in->force_ok) {
         snprintf(force, sizeof(force), "%.1f gf", (double)in->force_gf);
     } else {
         snprintf(force, sizeof(force), "no reading");
     }
-    lprintf("  Now: Impact %.4f, X %.4f, A %.4f; force %s; fix %s, clamp %s", P(AX_I, in->ax[AX_I].pos),
-            P(AX_X, in->ax[AX_X].pos), P(AX_A, in->ax[AX_A].pos), force, s->st.fix ? "on" : "off",
+    lprintf("  Now: X %.4f, Y %.4f%s; force %s; fix %s, clamp %s", P(AX_I, in->ax[AX_I].pos),
+            P(AX_Y, in->ax[AX_Y].pos), a_part(s, a, ", A %.4f", P(AX_A, in->ax[AX_A].pos)), force, s->st.fix ? "on" : "off",
             s->st.clamp ? "on" : "off");
-    lprintf("  time     state                  point   Impact     X          A          force (gf)");
+    lprintf("  time     state                  point   X          Y          %sforce (gf)", has_a ? "A          " : "");
 }
 
 static void state_line(const inspect_seq_t *s, const inspect_in_t *in, uint8_t state, uint32_t t)
@@ -331,9 +363,9 @@ static void state_line(const inspect_seq_t *s, const inspect_in_t *in, uint8_t s
                  (double)in->force_gf);
         L.tare_open = false;
     } else if (state == INSPECT_ST_APPROACH && s->st.point >= 0 && s->st.point < s->r.n_points) {
-        char xa[40];
-        xa_from_point(s, in, xa, sizeof(xa));
-        snprintf(extra, sizeof(extra), " | %s units from the point", xa);
+        char ya[40];
+        ya_from_point(s, in, ya, sizeof(ya));
+        snprintf(extra, sizeof(extra), " | %s units from the point", ya);
     } else if (state == INSPECT_ST_DWELL && L.press_point >= 0) {
         const inspect_result_t *r = &s->st.res[L.press_point];
         if (s->contact) {
@@ -348,9 +380,10 @@ static void state_line(const inspect_seq_t *s, const inspect_in_t *in, uint8_t s
     if (s->st.point >= 0 && s->st.point < s->r.n_points) {
         snprintf(where, sizeof(where), "P%d#%u", s->st.point + 1, s->st.press);
     }
-    lprintf("  %+8.3f %-22s %-7s %-10.4f %-10.4f %-10.4f %.1f%s", T(t), inspect_state_text(state), where,
-            P(AX_I, in->ax[AX_I].pos), P(AX_X, in->ax[AX_X].pos), P(AX_A, in->ax[AX_A].pos), (double)in->force_gf,
-            extra);
+    char a[24];
+    lprintf("  %+8.3f %-22s %-7s %-10.4f %-10.4f %s%.1f%s", T(t), inspect_state_text(state), where,
+            P(AX_I, in->ax[AX_I].pos), P(AX_Y, in->ax[AX_Y].pos),
+            a_part(s, a, "%-10.4f ", P(AX_A, in->ax[AX_A].pos)), (double)in->force_gf, extra);
 }
 
 static void move_lines(const ecat_axes_status_t *ax, const int idx[INSPECT_AX_COUNT], uint32_t now)
@@ -378,6 +411,9 @@ static void move_lines(const ecat_axes_status_t *ax, const int idx[INSPECT_AX_CO
 static void axis_detail(const inspect_seq_t *s, const ecat_axes_status_t *ax, const int idx[INSPECT_AX_COUNT],
                         int role)
 {
+    if (!inspect_axis_fitted(&s->m, role)) {
+        return;
+    }
     if (idx[role] < 0) {
         lprintf("       %-6s not on the bus", inspect_axis_role_text(role));
         return;
@@ -424,13 +460,15 @@ static void fail_block(const inspect_seq_t *s, const inspect_in_t *in, const eca
     lprintf("       force %.1f gf%s, peak of the press %.1f gf", (double)in->force_gf, in->force_ok ? "" : " (no reading)",
             (double)s->peak_gf);
     const uint32_t n = s_bb_n < BB_DUMP ? s_bb_n : BB_DUMP;
-    lprintf("       last %" PRIu32 " steps, newest last (time, state, Impact and its statusword, X, A, force; "
+    lprintf("       last %" PRIu32 " steps, newest last (time, state, X and its statusword, Y, force; "
             "* = the axis moves):", n);
     for (uint32_t j = n; j > 0; j--) {
         const snap_t *b = &s_bb[(s_bb_n - j) % BB_N];
-        lprintf("       %+8.3f %-20.20s I %.4f %04X%s X %.4f%s A %.4f%s F %.1f", T(b->t), inspect_state_text(b->state),
-                P(AX_I, b->pos[AX_I]), b->sw[AX_I], (b->busy & (1u << AX_I)) ? "*" : " ", P(AX_X, b->pos[AX_X]),
-                (b->busy & (1u << AX_X)) ? "*" : " ", P(AX_A, b->pos[AX_A]), (b->busy & (1u << AX_A)) ? "*" : " ",
+        char a[24];
+        lprintf("       %+8.3f %-20.20s X %.4f %04X%s Y %.4f%s%s F %.1f", T(b->t), inspect_state_text(b->state),
+                P(AX_I, b->pos[AX_I]), b->sw[AX_I], (b->busy & (1u << AX_I)) ? "*" : " ", P(AX_Y, b->pos[AX_Y]),
+                (b->busy & (1u << AX_Y)) ? "*" : " ",
+                a_part(s, a, (b->busy & (1u << AX_A)) ? " A %.4f*" : " A %.4f", P(AX_A, b->pos[AX_A])),
                 (double)b->gf);
     }
 }
@@ -495,14 +533,14 @@ void inspect_log_step(inspect_seq_t *s, const inspect_in_t *in, const ecat_axes_
         run_begin(s, in, ax, idx, now_ms);
     }
     if (L.busy) {
-        if (s->xa_tries > L.xa_tries && s->st.state == INSPECT_ST_XA_SETTLE && s->st.point >= 0) {
-            char xa[40];
-            xa_from_point(s, in, xa, sizeof(xa));
-            const bool x = s->xa_sent & (1u << INSPECT_AX_X), a = s->xa_sent & (1u << INSPECT_AX_A);
-            lprintf("  %+8.3f   X/A not exactly on the point (%s units): %s sent to it again%s", T(now_ms), xa,
-                    x && a ? "X and A" : x ? "X" : "A", s->xa_tries > 1 ? " (once more)" : "");
+        if (s->ya_tries > L.ya_tries && s->st.state == INSPECT_ST_YA_SETTLE && s->st.point >= 0) {
+            char ya[40];
+            ya_from_point(s, in, ya, sizeof(ya));
+            const bool y = s->ya_sent & (1u << INSPECT_AX_Y), a = s->ya_sent & (1u << INSPECT_AX_A);
+            lprintf("  %+8.3f   Not exactly on the point (%s units): %s sent to it again%s", T(now_ms), ya,
+                    y && a ? "Y and A" : y ? "Y" : "A", s->ya_tries > 1 ? " (once more)" : "");
         }
-        L.xa_tries = s->xa_tries;
+        L.ya_tries = s->ya_tries;
         move_lines(ax, idx, now_ms);
         if (s->sent_tare && !L.sent_tare && s->st.state == INSPECT_ST_TARE && in->force_ok) {
             L.pre_tare = in->force_gf; /* read before this step, so before the tare */
@@ -522,6 +560,10 @@ void inspect_log_step(inspect_seq_t *s, const inspect_in_t *in, const ecat_axes_
                 st != INSPECT_ST_STOPPING) {
                 result_line(s, L.press_point);
                 L.printed |= 1u << L.press_point;
+            }
+            if (st == INSPECT_ST_HIT) {
+                lprintf("  %+8.3f !! X ran into the key %.3f mm before Start: %s is NG, the cycle goes on", T(now_ms),
+                        -(double)s->st.res[s->st.point].limit_mm, s->r.pt[s->st.point].name);
             }
             if (st == INSPECT_ST_PRESS) {
                 L.press_point = s->st.point;

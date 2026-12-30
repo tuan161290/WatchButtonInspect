@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
+#include "vnc_lume.h"
 
 static const char *TAG = "lume";
 
@@ -27,8 +28,9 @@ int main(void)
     if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
         ESP_LOGW(TAG, "mlockall failed (not root?): the EtherCAT cycle may stall on page faults");
     }
-    ESP_LOGI(TAG, "Watch button inspection, Luckfox Lume, " LUME_PANEL_NAME);
+    ESP_LOGI(TAG, "Phone button inspection, Luckfox Lume, " LUME_PANEL_NAME);
     app_main();
+    lume_vnc_start();
     for (;;) {
         pause();
     }

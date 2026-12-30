@@ -48,6 +48,7 @@ void inspect_press_set_mode(inspect_press_t *q, int mode)
         q->stroke_mm = INSPECT_CLICK_STROKE_MM;
         q->limit_gf = INSPECT_CLICK_LIMIT_GF;
         q->click_min_pct = INSPECT_CLICK_MIN_PCT;
+        q->click_max_pct = 0.0f;
         q->click_drop_gf = INSPECT_CLICK_DROP_GF;
         q->click_rise_gf = INSPECT_CLICK_RISE_GF;
     } else if (mode == INSPECT_MODE_LINEAR) {
@@ -59,8 +60,8 @@ void inspect_press_set_mode(inspect_press_t *q, int mode)
 bool inspect_press_set_key(inspect_press_t *q, char kind)
 {
     switch (kind) {
-    case 's': q->force_min_gf = INSPECT_SIDE_MIN_GF; q->force_max_gf = INSPECT_SIDE_MAX_GF; return true;
-    case 'c': q->force_min_gf = INSPECT_CROWN_MIN_GF; q->force_max_gf = INSPECT_CROWN_MAX_GF; return true;
+    case 'v': q->force_min_gf = INSPECT_VOLUME_MIN_GF; q->force_max_gf = INSPECT_VOLUME_MAX_GF; return true;
+    case 'p': q->force_min_gf = INSPECT_POWER_MIN_GF; q->force_max_gf = INSPECT_POWER_MAX_GF; return true;
     case 'n': q->force_min_gf = 0.0f; q->force_max_gf = 0.0f; return true;
     default: return false;
     }
@@ -68,13 +69,53 @@ bool inspect_press_set_key(inspect_press_t *q, char kind)
 
 const char *inspect_press_key_text(const inspect_press_t *q)
 {
-    if (q->force_min_gf == INSPECT_SIDE_MIN_GF && q->force_max_gf == INSPECT_SIDE_MAX_GF) {
-        return "Side key";
+    if (q->force_min_gf == INSPECT_VOLUME_MIN_GF && q->force_max_gf == INSPECT_VOLUME_MAX_GF) {
+        return "Volume key";
     }
-    if (q->force_min_gf == INSPECT_CROWN_MIN_GF && q->force_max_gf == INSPECT_CROWN_MAX_GF) {
-        return "Crown key";
+    if (q->force_min_gf == INSPECT_POWER_MIN_GF && q->force_max_gf == INSPECT_POWER_MAX_GF) {
+        return "Power/Function key";
     }
     return q->force_min_gf > 0.0f || q->force_max_gf > 0.0f ? "" : "-";
+}
+
+bool inspect_press_rate_ok(const inspect_press_t *q, float pct)
+{
+    return pct >= q->click_min_pct && !(q->click_max_pct > 0.0f && !(pct <= q->click_max_pct));
+}
+
+/* As typed in: 40 or 40.5 */
+static int pct_decimals(float v)
+{
+    return fabsf(v - roundf(v)) < 0.05f ? 0 : 1;
+}
+
+void inspect_press_rate_text(const inspect_press_t *q, char *buf, size_t n)
+{
+    const float lo = q->click_min_pct, hi = q->click_max_pct;
+    if (hi > 0.0f) {
+        snprintf(buf, n, "OK %.*f-%.*f %%", pct_decimals(lo), (double)lo, pct_decimals(hi), (double)hi);
+    } else {
+        snprintf(buf, n, "OK from %.*f %%", pct_decimals(lo), (double)lo);
+    }
+}
+
+void inspect_recipe_to_v7(const inspect_recipe_t *r, inspect_recipe_v7_t *o)
+{
+    memcpy(o->head, r, sizeof(o->head));
+    for (int i = 0; i < INSPECT_MAX_POINTS; i++) {
+        memcpy(o->pt[i].point, &r->pt[i], sizeof(o->pt[i].point));
+        memcpy(o->pt[i].press, &r->pt[i].press, sizeof(o->pt[i].press));
+    }
+}
+
+void inspect_recipe_from_v7(const inspect_recipe_v7_t *o, inspect_recipe_t *r)
+{
+    memset(r, 0, sizeof(*r));
+    memcpy(r, o->head, sizeof(o->head));
+    for (int i = 0; i < INSPECT_MAX_POINTS; i++) {
+        memcpy(&r->pt[i], o->pt[i].point, sizeof(o->pt[i].point));
+        memcpy(&r->pt[i].press, o->pt[i].press, sizeof(o->pt[i].press));
+    }
 }
 
 const char *inspect_mode_text(int mode)
@@ -86,9 +127,11 @@ void inspect_machine_defaults(inspect_machine_t *m)
 {
     memset(m, 0, sizeof(*m));
     for (int i = 0; i < INSPECT_AX_COUNT; i++) {
-        snprintf(m->axis[i], sizeof(m->axis[i]), "AX%d", i + 1);
         m->rapid_pct[i] = 50;
     }
+    /* X, the first drive of the chain, presses; Y, the second, runs along the phone; no A */
+    snprintf(m->axis[INSPECT_AX_IMPACT], sizeof(m->axis[0]), "AX1");
+    snprintf(m->axis[INSPECT_AX_Y], sizeof(m->axis[0]), "AX2");
     m->impact_dir = 1;
     m->settle_ms = 100;
     m->tare_ms = 100;
@@ -97,7 +140,7 @@ void inspect_machine_defaults(inspect_machine_t *m)
     m->search_mm = INSPECT_SEARCH_MM_DEF;
     m->clamp_ms = 300;
     m->fix_ms = 300;
-    m->use_clamp = 0; /* only the fix solenoid (user, 2026-12-06) */
+    m->use_clamp = INSPECT_HOLD_TOGETHER;
     m->use_clear = 0; /* Impact back to safe between the points until Clear far is taught */
     m->use_near = 0;
 }
@@ -143,6 +186,34 @@ int inspect_recipe_add(inspect_recipe_t *r, int at, const char *name, const int3
     return at;
 }
 
+const char *inspect_key_name(int key)
+{
+    static const char *const names[INSPECT_KEYS] = {"VOL-UP", "VOL-DOWN", "POWER", "FUNCTION"};
+    return key >= 0 && key < INSPECT_KEYS ? names[key] : "";
+}
+
+void inspect_recipe_phone(inspect_recipe_t *r, const char *name)
+{
+    inspect_recipe_init(r, name);
+    for (int i = 0; i < INSPECT_PHONE_POINTS; i++) {
+        const int key = i / INSPECT_KEY_POINTS;
+        char n[INSPECT_NAME_LEN];
+        snprintf(n, sizeof(n), "%s %d", inspect_key_name(key), i + 1);
+        const int at = inspect_recipe_add(r, -1, n, NULL);
+        inspect_press_set_key(&r->pt[at].press, key < 2 ? 'v' : 'p');
+    }
+}
+
+bool inspect_axis_fitted(const inspect_machine_t *m, int role)
+{
+    return role != INSPECT_AX_A || m->axis[INSPECT_AX_A][0] != '\0';
+}
+
+bool inspect_point_taught(const inspect_point_t *p)
+{
+    return p->pos[INSPECT_AX_Y] != 0 || p->pos[INSPECT_AX_A] != 0 || p->pos[INSPECT_AX_IMPACT] != 0;
+}
+
 bool inspect_recipe_remove(inspect_recipe_t *r, int i)
 {
     if (i < 0 || i >= r->n_points) {
@@ -181,6 +252,7 @@ static void press_sanitize(inspect_press_t *p)
     p->stroke_mm = clampf(p->stroke_mm, 0.0f, INSPECT_STROKE_MM_MAX);
     p->mode = p->mode < INSPECT_MODE_COUNT ? p->mode : INSPECT_MODE_CLICK;
     p->click_min_pct = clampf(p->click_min_pct, 0.0f, 100.0f);
+    p->click_max_pct = clampf(p->click_max_pct, 0.0f, 100.0f);
     p->force_min_gf = clampf(p->force_min_gf, 0.0f, INSPECT_FORCE_GF_MAX);
     p->force_max_gf = clampf(p->force_max_gf, 0.0f, INSPECT_FORCE_GF_MAX);
     p->click_drop_gf = clampf(p->click_drop_gf, 0.0f, INSPECT_FORCE_GF_MAX);
@@ -228,7 +300,9 @@ void inspect_machine_sanitize(inspect_machine_t *m)
     if (m->fix_ms > INSPECT_SETTLE_MS_MAX) {
         m->fix_ms = INSPECT_SETTLE_MS_MAX;
     }
-    m->use_clamp = m->use_clamp ? 1 : 0;
+    if (m->use_clamp > INSPECT_HOLD_TOGETHER) {
+        m->use_clamp = INSPECT_HOLD_TOGETHER;
+    }
     memset(m->reserved, 0, sizeof(m->reserved));
     m->use_clear = m->use_clear ? 1 : 0;
     m->use_near = m->use_near ? 1 : 0;
@@ -246,7 +320,7 @@ uint16_t inspect_near_key(const inspect_recipe_t *r, int i)
     if (i < 0 || i + 1 >= r->n_points) {
         return 0;
     }
-    const int32_t v[4] = {r->pt[i].pos[INSPECT_AX_X], r->pt[i].pos[INSPECT_AX_A], r->pt[i + 1].pos[INSPECT_AX_X],
+    const int32_t v[4] = {r->pt[i].pos[INSPECT_AX_Y], r->pt[i].pos[INSPECT_AX_A], r->pt[i + 1].pos[INSPECT_AX_Y],
                           r->pt[i + 1].pos[INSPECT_AX_A]};
     uint32_t h = 2166136261u; /* FNV-1a over the 16 bytes, little end first */
     for (int k = 0; k < 4; k++) {
@@ -282,11 +356,14 @@ bool inspect_near_set(inspect_recipe_t *r, int i, bool on)
 static const char *point_check(const inspect_point_t *p, const inspect_machine_t *m)
 {
     const inspect_press_t *q = &p->press;
+    if (!inspect_point_taught(p)) { /* before the others: Start 0 may well lie in front of Ready */
+        return "Not taught yet";
+    }
     if (!inspect_impact_past(m, m->safe_impact, p->pos[INSPECT_AX_IMPACT])) {
-        return "Start is behind Ready: check Ready or I+ / I-";
+        return "The contact is behind Ready: teach this point or Ready again";
     }
     if (m->use_clear && !inspect_impact_past(m, m->clear_impact, p->pos[INSPECT_AX_IMPACT])) {
-        return "Start is behind Clear far: teach Clear far again";
+        return "The contact is behind Clear far: teach Clear far again";
     }
     if (!(q->stroke_mm >= 0.01f)) {
         return "The travel past the contact must be above 0";
@@ -304,6 +381,9 @@ static const char *point_check(const inspect_point_t *p, const inspect_machine_t
         if (q->force_max_gf > 0.0f && !(q->limit_gf > q->force_max_gf)) {
             return "Limit force must be above Max Force max";
         }
+        if (q->click_max_pct > 0.0f && q->click_min_pct > q->click_max_pct) {
+            return "Click rate: from is above to";
+        }
         if (!(q->click_drop_gf >= 1.0f)) {
             return "Click drop must be 1 gf or more";
         }
@@ -320,6 +400,9 @@ const char *inspect_recipe_check(const inspect_recipe_t *r, const inspect_machin
         *bad_point = -1;
     }
     for (int a = 0; a < INSPECT_AX_COUNT; a++) {
+        if (!inspect_axis_fitted(m, a)) {
+            continue;
+        }
         if (m->axis[a][0] == '\0') {
             return "An axis of the machine setup has no name";
         }
@@ -376,8 +459,8 @@ const char *inspect_clear_check(const inspect_recipe_t *r, const inspect_machine
         return NULL;
     }
     for (int i = 0; i < r->n_points; i++) {
-        if (only >= 0 ? i != only : !r->pt[i].enabled) {
-            continue;
+        if ((only >= 0 ? i != only : !r->pt[i].enabled) || !inspect_point_taught(&r->pt[i])) {
+            continue; /* not taught: inspect_recipe_check() says so */
         }
         int bad = -1;
         const char *why = NULL;

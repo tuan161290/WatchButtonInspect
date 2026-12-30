@@ -46,16 +46,16 @@ static void bus_alarms(const app_bus_info_t *b, int64_t now)
 {
     static uint32_t last_wkc;
     static int wkc_hold;
-    char src[64], cause[128];
+    char src[MACHINE_ALARM_SOURCE_LEN], cause[MACHINE_ALARM_CAUSE_LEN];
 
-    report("A001", MACHINE_ALARM_ERROR, "EtherCAT cable not connected", "HMI RJ45 \xC2\xB7 IN port of the first slave",
-           "There is no Ethernet link to the first EtherCAT slave.",
-           "Check the cable from the HMI to the IN port of the first slave, and that the slave has power.",
+    report("A001", MACHINE_ALARM_ERROR, "EtherCAT cable not connected", "HMI RJ45 · IN port of the first device",
+           "There is no Ethernet link to the first EtherCAT device.",
+           "Check the cable from the HMI to the IN port of the first device, and that the device has power.",
            !b->link_up && now > LINK_GRACE_US);
 
-    report("A002", MACHINE_ALARM_ERROR, "EtherCAT not running", "Settings \xE2\x80\xBA EtherCAT",
+    report("A002", MACHINE_ALARM_ERROR, "EtherCAT not running", "Settings › EtherCAT",
            "The bus is held in PRE-OP: no topology is accepted yet, or the bus differs from the accepted one.",
-           "Open Settings \xE2\x80\xBA EtherCAT, check the differences, then Re-check, or Scan and Accept.",
+           "Open Settings › EtherCAT, check the differences, then Re-check, or Scan and Accept.",
            b->holding && b->link_up);
 
     if (!b->in_op) {
@@ -69,14 +69,14 @@ static void bus_alarms(const app_bus_info_t *b, int64_t now)
     }
     snprintf(src, sizeof(src), "EtherCAT \xC2\xB7 %" PRIu32 " frame(s) with errors since OP", b->wkc_errors);
     report("A003", MACHINE_ALARM_ERROR, "EtherCAT communication error", src,
-           "Frames came back with a wrong working counter: a slave did not answer (cable, power or noise).",
-           "Check the cables and the 24 V of every slave. Axes switch off after 3 bad cycles in a row.",
+           "Frames came back with a wrong working counter: a device did not answer (cable, power or noise).",
+           "Check the cables and the 24 V of every device. Axes switch off after 3 bad cycles in a row.",
            wkc_hold > 0);
 
-    snprintf(cause, sizeof(cause), "%u slave(s) came back after a fault but are not the accepted device.",
+    snprintf(cause, sizeof(cause), "%u device(s) came back after a fault but are not the accepted device.",
              (unsigned)b->n_blocked);
-    report("A004", MACHINE_ALARM_ERROR, "EtherCAT slave held in PRE-OP", "EtherCAT \xC2\xB7 slave recovery", cause,
-           "Stop the machine, then Re-check in Settings \xE2\x80\xBA EtherCAT.", b->in_op && b->n_blocked > 0);
+    report("A004", MACHINE_ALARM_ERROR, "EtherCAT device held in PRE-OP", "EtherCAT · device recovery", cause,
+           "Stop the machine, then Re-check in Settings › EtherCAT.", b->in_op && b->n_blocked > 0);
 }
 
 static bool stop_error(uint8_t err)
@@ -98,7 +98,8 @@ static bool stop_error(uint8_t err)
 
 static void axis_alarms(void)
 {
-    char code[8], title[48] = "", src[64] = "", cause[128] = "";
+    char code[8], title[MACHINE_ALARM_TITLE_LEN] = "", src[MACHINE_ALARM_SOURCE_LEN] = "";
+    char cause[MACHINE_ALARM_CAUSE_LEN] = "";
     ecat_axes_read(s_ax);
     for (int i = 0; i < ECAT_MAX_AXES; i++) {
         const bool present = s_ax->in_op && i < s_ax->n_axes;
@@ -109,41 +110,42 @@ static void axis_alarms(void)
         snprintf(code, sizeof(code), "A1%02d", i + 1);
         if (fault) {
             snprintf(title, sizeof(title), "Servo %s drive fault", a->name);
-            snprintf(src, sizeof(src), "Slave %u \xC2\xB7 %s \xC2\xB7 drive error 0x%04X", a->slave, a->name, a->error_code);
+            snprintf(src, sizeof(src), "Device %u · %s · drive error 0x%04X", a->slave, a->name, a->error_code);
             snprintf(cause, sizeof(cause), "The drive reports error 0x%04X (vendor code 0x%04X).", a->error_code,
                      a->vendor_error);
         }
         report(code, MACHINE_ALARM_ERROR, title, src, cause,
-               "Look up the code in the drive manual and remove the cause. Then press Reset and home the axis.",
+               "Look up the code in the drive manual and remove the cause. Then press Reset, then ORG.",
                fault);
 
         const bool stopped = present && a->available && stop_error(a->error);
         snprintf(code, sizeof(code), "A2%02d", i + 1);
         if (stopped) {
             snprintf(title, sizeof(title), "Servo %s stopped", a->name);
-            snprintf(src, sizeof(src), "Slave %u \xC2\xB7 %s \xC2\xB7 %s", a->slave, a->name,
+            snprintf(src, sizeof(src), "Device %u · %s · %s", a->slave, a->name,
                      ecat_cia_state_text(a->cia_state));
             snprintf(cause, sizeof(cause), "%s.", ecat_axis_error_text(a->error));
         }
         report(code, MACHINE_ALARM_ERROR, title, src, cause,
-               "Check STO, the 24 V and main power of the drive. Reset, switch the servo on again, and home if asked.",
+               "Check STO, the 24 V and main power of the drive. Press Reset, then ORG.",
                stopped);
 
         const bool unusable = present && !a->available;
         snprintf(code, sizeof(code), "A3%02d", i + 1);
         if (unusable) {
             snprintf(title, sizeof(title), "Servo %s not usable", a->name);
-            snprintf(src, sizeof(src), "Slave %u \xC2\xB7 %s", a->slave, a->name);
+            snprintf(src, sizeof(src), "Device %u · %s", a->slave, a->name);
             strlcpy(cause, "The drive did not take the expected PDO layout, so it is not controlled.", sizeof(cause));
         }
         report(code, MACHINE_ALARM_ERROR, title, src, cause,
-               "See the ecat_drv lines of the start-up log, then Re-check in Settings \xE2\x80\xBA EtherCAT.", unusable);
+               "See the ecat_drv lines of the start-up log, then Re-check in Settings › EtherCAT.", unusable);
     }
 }
 
 static void io_alarms(void)
 {
-    char code[8], title[48] = "", src[64] = "", cause[128] = "";
+    char code[8], title[MACHINE_ALARM_TITLE_LEN] = "", src[MACHINE_ALARM_SOURCE_LEN] = "";
+    char cause[MACHINE_ALARM_CAUSE_LEN] = "";
     ecat_io_layout_read(s_io_l);
     ecat_io_image_read(s_io);
     for (int k = 0; k < ECAT_IO_MAX_COUPLERS; k++) {
@@ -152,11 +154,11 @@ static void io_alarms(void)
         snprintf(code, sizeof(code), "A4%02d", k + 1);
         if (st) {
             snprintf(title, sizeof(title), "Remote IO %s fault", s_io_l->c[k].name);
-            snprintf(src, sizeof(src), "Slave %u \xC2\xB7 %s \xC2\xB7 Device Status 0x%08" PRIX32, s_io_l->c[k].slave,
+            snprintf(src, sizeof(src), "Device %u · %s · Device Status 0x%08" PRIX32, s_io_l->c[k].slave,
                      s_io_l->c[k].name, st);
             snprintf(cause, sizeof(cause),
-                     "The coupler reports Device Status 0x%08" PRIX32 ": a module fault or missing field supply. "
-                     "Its inputs are not trusted.", st);
+                     "The coupler reports Device Status 0x%08" PRIX32 ": a module fault or missing field supply. Its inputs are "
+                                        "not trusted.", st);
         }
         report(code, MACHINE_ALARM_ERROR, title, src, cause,
                "Check the module LEDs and the 24 V field supply of the rack, then Re-check the bus.", st != 0);

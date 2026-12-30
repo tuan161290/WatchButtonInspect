@@ -42,6 +42,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lume_port.h"
+#include "vnc_lume.h"
 
 static const char *TAG = "lcd";
 
@@ -806,6 +807,7 @@ esp_err_t esp_lcd_touch_read_data(esp_lcd_touch_handle_t tp)
     if (!lume_touch_read(&x, &y, &s_touch.pressed)) {
         return ESP_FAIL;
     }
+    lume_vnc_touch(&x, &y, &s_touch.pressed); /* the mouse of the remote screen */
     s_touch.pt = (esp_lcd_touch_point_data_t){.x = (uint16_t)x, .y = (uint16_t)y};
     return ESP_OK;
 }

@@ -52,10 +52,10 @@ static const struct {
     [SUB_ETHERCAT] = {"EtherCAT", "Bus state, topology, scan", HMI_ICON_NETWORK},
     [SUB_SYSTEM] = {"Display", "Brightness, colours, screen off", HMI_ICON_BRIGHTNESS},
     [SUB_INFO] = {"About", "Firmware, memory, uptime", HMI_ICON_INFO},
-    [SUB_IO] = {"IO monitor", "Buttons, lamps, clamp, buzzer", HMI_ICON_CHIP},
+    [SUB_IO] = {"IO board", "Buttons, lamps, clamp, buzzer", HMI_ICON_CHIP},
     [SUB_LOADCELL] = {"Load cell", "Live force, calibration, filter", HMI_ICON_SCALES},
     [SUB_RESULT] = {"Results and USB", "USB disk, QR code, clock, counter", HMI_ICON_USB},
-    [SUB_PRESS] = {"Impact press", "Standby, contact search, timers", HMI_ICON_WRENCH},
+    [SUB_PRESS] = {"Key press (X axis)", "Standby, contact search, timers", HMI_ICON_WRENCH},
 };
 
 /* The list: two columns of sections, SUB_LIST ends a section (no page yet: no card) */
@@ -207,15 +207,15 @@ static void uptime_text(char *t, size_t n)
 /* The machine card: firmware and uptime, bus and IO board */
 static void machine_update(void)
 {
-    char up[24], t[96];
+    char up[48], t[160];
     uptime_text(up, sizeof(up));
-    snprintf(t, sizeof(t), "Firmware %s \xC2\xB7 " HMI_MODULE_NAME " \xC2\xB7 %s", esp_app_get_description()->version, up);
+    snprintf(t, sizeof(t), "Version %s · %s", esp_app_get_description()->version, up);
     hmi_set_text(s_list.caption, t);
 
     hmi_bus_status_t st = {.state = HMI_BUS_STARTING};
     (void)hmi_bus_status_read(&st);
     switch (st.state) {
-    case HMI_BUS_OP: hmi_tag_set(s_list.bus, "EtherCAT OP", HMI_SUCCESS_BG, HMI_SUCCESS); break;
+    case HMI_BUS_OP: hmi_tag_set(s_list.bus, "EtherCAT", HMI_SUCCESS_BG, HMI_SUCCESS); break;
     case HMI_BUS_OP_FAULT: hmi_tag_set(s_list.bus, "EtherCAT errors", HMI_CAUTION_BG, HMI_CAUTION); break;
     case HMI_BUS_NO_LINK: hmi_tag_set(s_list.bus, "EtherCAT no link", HMI_CRITICAL_BG, HMI_CRITICAL); break;
     case HMI_BUS_HELD: hmi_tag_set(s_list.bus, "EtherCAT held", HMI_CRITICAL_BG, HMI_CRITICAL); break;
@@ -290,7 +290,7 @@ static void pw_again_cb(const char *text, void *user)
         hmi_confirm("Password not changed", "The machine store could not be written. Try again.", "OK", false, NULL,
                     NULL);
     } else {
-        hmi_confirm("Password changed", "The menu now opens with the new password.", "OK", false, NULL, NULL);
+        hmi_confirm("Password changed", "MANUAL now opens with the new password.", "OK", false, NULL, NULL);
     }
     memset(s_new_pw, 0, sizeof(s_new_pw));
 }
@@ -302,14 +302,14 @@ static void pw_new_cb(const char *text, void *user)
         return;
     }
     strlcpy(s_new_pw, text, sizeof(s_new_pw));
-    hmi_text_input("Menu password", "The same password again", "", true, HMI_MENU_PW_MIN, HMI_MENU_PW_MAX,
+    hmi_text_input("MANUAL password", "The same password again", "", true, HMI_MENU_PW_MIN, HMI_MENU_PW_MAX,
                    pw_again_cb, NULL);
 }
 
 static void pw_cb(lv_event_t *e)
 {
     (void)e;
-    hmi_text_input("Menu password", "New password, 4 to 15 characters", "", true, HMI_MENU_PW_MIN, HMI_MENU_PW_MAX,
+    hmi_text_input("MANUAL password", "New password, 4 to 15 characters", "", true, HMI_MENU_PW_MIN, HMI_MENU_PW_MAX,
                    pw_new_cb, NULL);
 }
 
@@ -473,7 +473,7 @@ static int timeout_index(uint16_t s)
 
 static void timeouts_show(const hmi_display_t *d)
 {
-    char t[16];
+    char t[32];
     timeout_text(d->dim_s, t, sizeof(t));
     hmi_set_text(s_dim_val, t);
     timeout_text(d->off_s, t, sizeof(t));
@@ -533,7 +533,8 @@ static void screen_card(lv_obj_t *side)
     lv_obj_t *head = hmi_box(card, LV_FLEX_FLOW_COLUMN, HMI_S(2));
     lv_obj_set_width(head, LV_PCT(100));
     hmi_label(head, "Screen", HMI_FS_STRONG, HMI_SEMIBOLD, HMI_TEXT);
-    lv_obj_t *note = hmi_label(head, "Counted from the last touch, never while the machine runs. A touch on a dark screen only lights it.",
+    lv_obj_t *note = hmi_label(head, "Counted from the last touch, never while the machine runs. A touch on a dark "
+                                     "screen only lights it.",
                                HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(note, LV_PCT(100));
     s_dim_val = timeout_field(card, "Dim after", false);

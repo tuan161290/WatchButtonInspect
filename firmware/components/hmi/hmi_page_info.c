@@ -54,12 +54,18 @@ typedef enum {
     DEV_CHIP,
     DEV_FLASH,
     DEV_MAC,
+#if CONFIG_BOARD_LUCKFOX_LUME
+    DEV_NET, /* address for the PC, and whether the remote screen is on */
+#endif
     DEV_UPTIME,
     DEV_ETHERCAT,
     DEV_COUNT,
 } dev_t_;
 
 static const char *const s_dev_names[DEV_COUNT] = {"Firmware", HMI_SDK_NAME, "Chip", "Flash / " HMI_RAM_NAME, "MAC",
+#if CONFIG_BOARD_LUCKFOX_LUME
+                                                    "LAN",
+#endif
                                                     "Uptime",   "EtherCAT"};
 
 static EXT_RAM_BSS_ATTR struct {
@@ -82,13 +88,13 @@ static void store_show(void)
 {
     machine_store_info_t st;
     machine_store_info(&st);
-    char u[16], t[16], line[96];
+    char u[16], t[16], line[160];
     fmt_size(st.used, u, sizeof(u));
     fmt_size(st.size, t, sizeof(t));
     snprintf(line, sizeof(line), "%s used of %s", u, t);
     hmi_set_text(s_in.free[MEM_STORE], st.ok ? line : "Not available");
-    snprintf(line, sizeof(line), "%u settings \xC2\xB7 tidied up %u time%s%s", st.keys, (unsigned)st.gen, st.gen == 1 ? "" : "s",
-             st.waiting ? " \xC2\xB7 some wait for EtherCAT to leave OP" : "");
+    snprintf(line, sizeof(line), "%u settings · tidied up %u time(s)%s", st.keys, (unsigned)st.gen,
+             st.waiting ? " · some wait for EtherCAT to leave OP" : "");
     hmi_set_text(s_in.detail[MEM_STORE], line);
     const int used = st.size ? (int)((uint64_t)st.used * 100 / st.size) : 0;
     lv_bar_set_value(s_in.bar[MEM_STORE], used, LV_ANIM_OFF);
@@ -104,14 +110,14 @@ static void mem_show(mem_t m)
     const uint32_t caps = s_mem[m].caps;
     const size_t total = heap_caps_get_total_size(caps);
     const size_t free_b = heap_caps_get_free_size(caps);
-    char f[16], t[16], lo[16], big[16], line[96];
+    char f[16], t[16], lo[16], big[16], line[160];
     fmt_size(free_b, f, sizeof(f));
     fmt_size(total, t, sizeof(t));
     fmt_size(heap_caps_get_minimum_free_size(caps), lo, sizeof(lo));
     fmt_size(heap_caps_get_largest_free_block(caps), big, sizeof(big));
     snprintf(line, sizeof(line), "%s free of %s", f, t);
     hmi_set_text(s_in.free[m], line);
-    snprintf(line, sizeof(line), "Lowest %s \xC2\xB7 largest block %s", lo, big);
+    snprintf(line, sizeof(line), "Lowest %s · largest block %s", lo, big);
     hmi_set_text(s_in.detail[m], line);
     const int used = total ? (int)((total - free_b) * 100 / total) : 0;
     lv_bar_set_value(s_in.bar[m], used, LV_ANIM_OFF);
@@ -130,11 +136,15 @@ static void dev_dynamic(void)
         snprintf(t, sizeof(t), "%02d:%02d:%02d", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
     }
     hmi_set_text(s_in.dev[DEV_UPTIME], t);
+#if CONFIG_BOARD_LUCKFOX_LUME
+    hmi_net_text(t, sizeof(t));
+    hmi_set_text(s_in.dev[DEV_NET], t);
+#endif
 
     hmi_bus_status_t b = {.state = HMI_BUS_STARTING};
     (void)hmi_bus_status_read(&b);
     if (b.state == HMI_BUS_OP || b.state == HMI_BUS_OP_FAULT) {
-        snprintf(t, sizeof(t), "OP \xC2\xB7 %u slaves \xC2\xB7 %u \xC2\xB5s", b.slaves, (unsigned)b.cycle_us);
+        snprintf(t, sizeof(t), "OP · %u devices · %u µs", b.slaves, (unsigned)b.cycle_us);
     } else {
         snprintf(t, sizeof(t), "%s", b.state == HMI_BUS_HELD      ? "Held in PRE-OP"
                                      : b.state == HMI_BUS_NO_LINK ? "No link"
@@ -213,7 +223,7 @@ static void mem_card(lv_obj_t *body)
     }
     lv_obj_t *note = hmi_label(card,
                                "Lowest: the least that was ever free since start-up. A new block must fit in the "
-                               "largest free block. Console: 'mem' adds the stack reserve of each task.",
+                               "largest free block.",
                                HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(note, LV_PCT(100));
 }

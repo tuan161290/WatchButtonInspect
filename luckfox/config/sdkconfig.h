@@ -8,7 +8,7 @@
 #define CONFIG_APP_HMI 1
 #define CONFIG_APP_ECAT_CONSOLE 1
 #define CONFIG_FREERTOS_HZ 1000
-#define CONFIG_HMI_MACHINE_NAME "Watch Button Inspect"
+#define CONFIG_HMI_MACHINE_NAME "Phone Button Inspect"
 #define CONFIG_HMI_TASK_PRIORITY 4
 #define CONFIG_HMI_BRIGHTNESS 80
 #define CONFIG_HMI_DIM_AFTER_S 120
@@ -107,7 +107,7 @@
 #define CONFIG_LV_CACHE_DEF_SIZE 0
 #define CONFIG_LV_IMAGE_HEADER_CACHE_DEF_CNT 0
 #define CONFIG_LV_TXT_ENC_UTF8 1
-#define CONFIG_LV_TXT_BREAK_CHARS " ,.;:-_)]}"
+#define CONFIG_LV_TXT_BREAK_CHARS " ,;:-_)]}"
 #define CONFIG_LV_TXT_LINE_BREAK_LONG_LEN 0
 #define CONFIG_LV_TXT_COLOR_CMD "#"
 #define CONFIG_LV_FONT_MONTSERRAT_14 1
@@ -191,6 +191,6 @@
 #define CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 1200
 /* Options newer than the ESP build this file was made from: the defaults of components/panel/Kconfig. */
 #ifndef CONFIG_PANEL_BRAKE_OUT
-#define CONFIG_PANEL_BRAKE_OUT 14
+#define CONFIG_PANEL_BRAKE_OUT (-1)
 #endif
 #include "lume_config.h"

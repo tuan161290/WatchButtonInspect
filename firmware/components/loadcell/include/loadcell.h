@@ -25,8 +25,8 @@ extern "C" {
 #endif
 
 typedef struct {
-    bool found;            /*!< The ADS1220 read back its configuration at start-up */
-    bool running;          /*!< A sample arrived within the last LOADCELL_STALE_MS */
+    bool found;            /*!< The ADS1220 reads back its configuration (looked at all the time) */
+    bool running;          /*!< Found, and a sample arrived within the last LOADCELL_STALE_MS */
     bool calibrated;       /*!< counts_per_gf is set */
     bool taring;           /*!< A tare is collecting samples */
     bool saturated;        /*!< `average` is at the ADC's limit: no bridge signal (open or wrong wire), no force */
@@ -41,6 +41,8 @@ typedef struct {
     uint32_t rate_sps;     /*!< Samples in the last full second */
     uint32_t age_ms;       /*!< Since the last sample */
     uint32_t read_errors;  /*!< SPI transfers that failed */
+    uint32_t link_errors;  /*!< Times the ADS1220 stopped or lost step since start-up, and was set up again */
+    uint32_t link_doubts;  /*!< Times its registers read back wrong and then right again: the force was kept */
 } loadcell_status_t;
 
 #define LOADCELL_STALE_MS 20 /*!< No sample for this long: the reading is not valid */
@@ -50,7 +52,8 @@ esp_err_t loadcell_start(void);
 
 void loadcell_status(loadcell_status_t *out);
 
-/** Force since the last tare. @return false if not running, stale, saturated or not calibrated */
+/** Force since the last tare. @return false if the ADS1220 does not answer or has lost step, or the reading
+ *  is stale, saturated or not calibrated */
 bool loadcell_read_gf(float *gf);
 
 /** Zero the reading with the next CONFIG_LOADCELL_TARE_SAMPLES samples (returns at once). A

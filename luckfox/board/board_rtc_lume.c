@@ -1,6 +1,6 @@
 /*
  * The Lume's real-time clock through Linux (/dev/rtc0: the T153's RTC, kept by the cell on the
- * board's 2-pin RTC header; not checked on the board yet). Implements board_rtc.h for
+ * board's 2-pin RTC header; it kept the time over a short power-off on 2026-12-28). Implements board_rtc.h for
  * machine_clock.c. The RTC holds UTC, as on the ESP boards.
  */
 

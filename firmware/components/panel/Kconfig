@@ -49,10 +49,11 @@ menu "Machine IO board (panel)"
     config PANEL_BRAKE_OUT
         int "IO board output of a holding brake relay (-1: none)"
         range -1 15
-        default 14
+        default -1
         help
-            On this machine the relay of the Z axis' motor brake is on OUT14 (user, 2026-12-09), not on
-            the drive's own brake output. The output is on (brake released) while the drive named
+            The phone button machine has none: both axes lie flat (user, 2026-12-27), and OUT14 is the FIX
+            solenoid again. On the watch button machine the relay of the Z axis' motor brake was on OUT14
+            (user, 2026-12-09), not on the drive's own brake output. The output is on (brake released) while the drive named
             below is in Operation enabled, or while the operator holds the brake button of the
             Manual or Teaching page; off at once on EMG STOP, and off by the IO board's watchdog
             when the HMI stops talking to it. The IO monitor cannot force it. Must not be the

@@ -7,6 +7,8 @@
 #include <string.h>
 #include "result_csv.h"
 
+#define HDR_START "Date,Time,"
+
 typedef struct {
     char *out;
     size_t len, n;
@@ -92,7 +94,11 @@ size_t result_csv_header(const result_rec_t *r, char *out, size_t len)
     for (int i = 0; i < r->n; i++) {
         put(&b, ",P%u", r->pt[i].no);
     }
-    put(&b, ",Counter\r\n");
+    put(&b, ",Counter");
+    for (int i = 0; i < r->n; i++) {
+        put(&b, ",P%u Click Rate %%", r->pt[i].no);
+    }
+    put(&b, "\r\n");
     return b.full ? 0 : b.n;
 }
 
@@ -123,15 +129,42 @@ size_t result_csv_line(const result_rec_t *r, char *out, size_t len)
         }
         put(&b, "%s", verdict_text(p->verdict));
     }
-    put(&b, ",%lu\r\n", (unsigned long)r->counter);
+    put(&b, ",%lu", (unsigned long)r->counter);
+    for (int i = 0; i < r->n; i++) {
+        const result_pt_t *p = &r->pt[i];
+        if (p->mode == INSPECT_MODE_LINEAR || p->no_contact || !p->click || p->pct != p->pct) {
+            put(&b, ",x");
+        } else {
+            put(&b, ",%.1f", p->pct > 0.0f ? (double)p->pct : 0.0);
+        }
+    }
+    put(&b, "\r\n");
     return b.full ? 0 : b.n;
+}
+
+void result_csv_look(FILE *in, char *hdr, bool *cut)
+{
+    /* line by line; a line longer than the buffer comes in pieces, of which only the first can be a header */
+    char piece[RESULT_HDR_MAX];
+    bool start = true;
+    hdr[0] = '\0';
+    *cut = false;
+    while (fgets(piece, sizeof(piece), in) != NULL) {
+        const size_t n = strlen(piece);
+        const bool end = n > 0 && piece[n - 1] == '\n';
+        if (start && end && strncmp(piece, HDR_START, sizeof(HDR_START) - 1) == 0) {
+            memcpy(hdr, piece, n + 1);
+        }
+        start = end;
+        *cut = !end;
+    }
 }
 
 size_t result_csv_name(const result_rec_t *r, char *out, size_t len)
 {
     buf_t b = {.out = out, .len = len};
     if (r->local.tm_year > 0) {
-        put(&b, "%04d%02d%02d_", r->local.tm_year + 1900, r->local.tm_mon + 1, r->local.tm_mday);
+        put(&b, "%04d-%02d-%02d_", r->local.tm_year + 1900, r->local.tm_mon + 1, r->local.tm_mday);
     } else {
         put(&b, "NODATE_");
     }

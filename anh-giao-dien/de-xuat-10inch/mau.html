@@ -1,0 +1,143 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Phone Button Inspect, 10 inch mock-up 10.1-DSI-TOUCH-B (1280 x 720)</title>
+<!-- Mock-up only, not the machine's program. mau.html?p=auto-run | auto-ng | auto-ready | auto-home | jog | teach -->
+<style>
+@font-face{font-family:S;font-weight:400;src:url(../../firmware/components/hmi/fonts/Selawik-Regular.ttf)}
+@font-face{font-family:S;font-weight:600;src:url(../../firmware/components/hmi/fonts/Selawik-Semibold.ttf)}
+@font-face{font-family:I;src:url(../../firmware/components/hmi/fonts/FluentIcons-Regular.ttf)}
+@font-face{font-family:F;src:url(../../firmware/components/hmi/fonts/FluentIcons-Filled.ttf)}
+:root{--t:#1b1b1b;--t2:#5a5a5a;--t3:#8a8a8a;--b:#005fb8;--bb:#deecf9;--g:#0f7b0f;--gb:#dff6dd;--r:#c42b1c;--rb:#fde7e9;--a:#9d5d00;--ab:#fff4ce;--am:#b06c00;--st:#ea580c;--line:#bfbfbf;--bg:#d6d8da}
+*{box-sizing:border-box;margin:0}
+body{width:1280px;height:720px;overflow:hidden;background:var(--bg);font:400 20px/1.2 S;color:var(--t);position:relative}
+b{font-weight:600}.i{font-family:I;font-weight:400;font-style:normal;line-height:1}.f{font-family:F}
+.abs{position:absolute}.card{position:absolute;background:#fff;border:1px solid var(--line);border-radius:10px}
+.btn{position:absolute;display:flex;align-items:center;justify-content:center;gap:10px;background:#fff;border:1px solid var(--line);border-bottom-color:#999;border-radius:9px;font-weight:600;font-size:20px;white-space:nowrap}
+.btn.blue{background:var(--b);color:#fff;border-color:#004a90}.btn.green{background:var(--g);color:#fff;border-color:#0a5a0a}.btn.stop{background:var(--st);color:#fff;border-color:#b84308}
+.btn.amb{background:var(--am);color:#fff;border-color:#7c4c00}.btn.off{background:#e3e3e3;color:#a4a4a4;border-color:#d0d0d0}.btn.on{background:var(--gb);color:var(--g)}
+.top{position:absolute;left:0;top:0;width:1280px;height:60px;background:#f1f1f1;border-bottom:1px solid var(--line)}
+.man .top{background:#fff4ce;border-bottom:3px solid #c98500}
+.sw{position:absolute;left:84px;top:7px;width:258px;height:46px;border-radius:9px;background:#dedede;display:flex;padding:3px;font-size:21px;font-weight:600;color:var(--t2)}
+.sw>*{flex:1;border-radius:7px;display:flex;align-items:center;justify-content:center}.sw .s{background:var(--b);color:#fff}.man .sw .s{background:var(--am)}
+.badge{background:var(--r);color:#fff;border-radius:12px;min-width:24px;height:24px;font-size:16px;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
+.cap{font-size:17px;color:var(--t2)}
+.rail{position:absolute;left:0;top:63px;width:104px;height:657px;background:#f1f1f1;border-right:1px solid var(--line)}
+.rail div{position:absolute;left:7px;width:90px;height:88px;border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;font-size:17px;color:var(--t2)}
+.rail .s{background:#ffe5a8;color:var(--t);font-weight:600}.rail .i{font-size:28px}
+.seg{position:absolute;display:flex;background:#ebebeb;border:1px solid var(--line);border-radius:9px;padding:4px;font-size:19px;color:var(--t2)}
+.seg>*{flex:1;display:flex;align-items:center;justify-content:center;border-radius:6px}.seg .s{background:#fff;border:1px solid #d5d5d5;font-weight:600;color:var(--t)}
+.lamp{display:inline-flex;align-items:center;gap:8px;font-size:19px}.lamp:before{content:"";width:16px;height:16px;border-radius:9px;background:var(--g)}.lamp.o:before{background:#fff;border:1.5px solid var(--t3)}
+table{border-collapse:collapse}
+</style></head><body><script>
+const q=new URLSearchParams(location.search).get('p')||'auto-run';
+const C={g:'#0f7b0f',r:'#c42b1c',b:'#005fb8',x:'#8a8a8a'};
+const ic=(c,s,f)=>`<span class="i ${f?'f':''}" style="font-size:${s}px">&#x${c};</span>`;
+const at=(x,y,w,h)=>`left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+const btn=(x,y,w,h,t,c='',s='')=>`<div class="btn ${c}" style="${at(x,y,w,h)};${s}">${t}</div>`;
+const KEYS=['VOL-UP','VOL-DOWN','POWER','FUNCTION'],ROW=[[106,134],[139,166],[204,233],[257,288]];
+let H='';
+function bar(auto){
+ H+=`<div class="top"><img src="../../firmware/tools/hmi_logo/hoyeon_logo.png" style="position:absolute;left:16px;top:7px;height:46px">
+ <div class="sw"><div class="${auto?'s':''}">AUTO</div><div class="${auto?'':'s'}">MANUAL</div></div>
+ <b class="abs" style="left:362px;top:17px;font-size:22px">Phone Button Inspect</b>`;
+ if(auto)H+=btn(880,8,126,44,ic('F47E',22)+'Results','','font-weight:400')+btn(1018,8,150,44,ic('F114',22)+'Alarms<span class="badge">3</span>','','font-weight:400');
+ else H+=`<b class="abs" style="left:1040px;top:19px;color:var(--a)">START locked</b>`;
+ H+=`<div class="abs" style="right:16px;top:8px;text-align:right"><b style="font-size:23px">13:13</b><div style="font-size:14px;color:var(--t2)">28/12/2026</div></div></div>`;
+}
+/* phone picture and its 12 numbers; the picture's row y is drawn at (y-20)*k */
+function phone(x,y,w,h,st,now,nw=112){
+ const crop=[32,20],k=h/281,ex=x+nw,step=Math.min((h-3*8)/12,h>430?35:31.5),R=h>430?16:13;
+ H+=`<div class="abs" style="${at(ex-4*k,y,w-nw+4*k,h)};overflow:hidden"><img src="../../firmware/tools/hmi_phone/phone_frame.png" style="position:absolute;width:${422*k}px;left:${-32*k}px;top:${-20*k}px"></div>`;
+ let cy=ROW.map(r=>((r[0]+r[1])/2-20)*k),row=3*step;cy[3]=Math.min(cy[3],h-row/2);
+ for(let i=2;i>=0;i--)cy[i]=Math.min(cy[i],cy[i+1]-row-8);cy[0]=Math.max(cy[0],row/2);for(let i=1;i<4;i++)cy[i]=Math.max(cy[i],cy[i-1]+row+8);
+ let s=`<svg class="abs" style="left:${x}px;top:${y}px" width="${nw+4}" height="${h}">`;
+ for(let i=0;i<12;i++){const key=i/3|0,p=i%3,c=cy[key]+(p-1)*step,t=(ROW[key][0]+(ROW[key][1]-ROW[key][0])*(p+.5)/3-20)*k,n=i===now,col=C[st[i]],tx=nw-6;
+  s+=`<path d="M${2*R} ${c}h8L${tx-20} ${t}h12" fill="none" stroke="${col}" stroke-width="${n?5:2}"/><path d="M${tx} ${t}l-12 ${n?-7:-5}v${n?14:10}z" fill="${col}"/><circle cx="${R+1}" cy="${c}" r="${R}" fill="${col}"/><text x="${R+1}" y="${c+6}" text-anchor="middle" font-family="S" font-weight="600" font-size="17" fill="#fff">${i+1}</text>`}
+ H+=s+'</svg>';
+ ROW.forEach((r,i)=>{const a=now>=0&&(now/3|0)===i,yt=y+(r[0]-20)*k,yb=y+(r[1]-20)*k;
+  H+=`<div class="abs" style="${at(ex-4,yt,8,yb-yt)};background:#1b1b1b;border-radius:2px"></div><b class="abs" style="left:${ex+10}px;top:${(yt+yb)/2-14}px;height:28px;padding:3px 8px;border-radius:6px;font-size:17px;background:${a?C.b:'#fff'};color:${a?'#fff':'#1b1b1b'};border:1px solid ${a?C.b:'#bfbfbf'}">${KEYS[i]}</b>`});
+}
+const LINE=['#2563eb','#0d9488','#6b21a8'];
+function chart(x,y,w,h,key,vals,now){
+ const lo=key<2?300:330,hi=lo+80,bad=vals.some(v=>v&&v[2]),run=now>=0&&(now/3|0)===key;
+ const tag=run?`<span style="color:${C.b}">Point ${now+1}</span>`:bad?`<span style="color:${C.r}">NG</span>`:vals.every(v=>v)?`<span style="color:${C.g}">OK</span>`:'<span style="color:#8a8a8a">—</span>';
+ H+=`<div class="card" style="${at(x,y,w,h)};${run?'border:2px solid '+C.b:bad?'border:2px solid '+C.r:''}"></div><b class="abs" style="left:${x+14}px;top:${y+10}px;font-size:21px">${KEYS[key]}</b><b class="abs" style="left:${x}px;width:${w-14}px;text-align:right;top:${y+10}px;font-size:21px">${tag}</b>`;
+ const gx=x+12,gy=y+42,gw=w-24,gh=h-74,Y=f=>gh-6-f/450*(gh-10);
+ let s=`<svg class="abs" style="left:${gx}px;top:${gy}px" width="${gw}" height="${gh}"><rect x="0" width="${gw}" y="${Y(hi)}" height="${Y(lo)-Y(hi)}" fill="#dff6dd"/>`;
+ [0,100,200,300,400].forEach(f=>s+=`<path d="M0 ${Y(f)}H${gw}" stroke="${f?'#e4e4e4':'#8a8a8a'}"/>`);
+ vals.forEach((v,i)=>{if(!v)return;const A=v[0],B=A*(1-v[1]/100),P=[[0,2],[.08,2],[.2,A*.32],[.34,A*.68],[.46,A*.92],[.54,A],[.58,A*.93],[.66,B],[.78,B*1.07],[.8,B*.95],[.83,A*.9],[.89,2],[1,2]],m=v[3]||1;
+  s+=`<polyline fill="none" stroke="${v[2]?C.r:LINE[i]}" stroke-width="2.5" stroke-linejoin="round" points="${P.filter(p=>p[0]<=m).map(p=>p[0]*gw+','+Y(p[1])).join(' ')}"/>`});
+ s+=`<text x="6" y="${(Y(hi)+Y(lo))/2+6}" font-family="S" font-weight="600" font-size="16" fill="${C.g}">${lo}–${hi} gf</text>`;
+ if(!vals.some(v=>v))s+=`<text x="${gw/2}" y="${gh*.68}" text-anchor="middle" font-family="S" font-size="19" fill="#8a8a8a">Not measured</text>`;
+ H+=s+'</svg>'+`<div class="abs" style="left:${gx}px;top:${y+h-29}px;width:${gw}px;display:flex;justify-content:space-around;font-size:17px">`+[0,1,2].map(i=>`<span style="display:flex;align-items:center;gap:7px;${vals[i]?'':'color:#8a8a8a'}"><span style="width:18px;height:4px;border-radius:2px;background:${vals[i]&&vals[i][2]?C.r:LINE[i]};opacity:${vals[i]?1:.35}"></span>${key*3+i+1}</span>`).join('')+'</div>';
+}
+function auto(mode){
+ bar(true);
+ const full=[[341,43],[279,41,1],[352,44],[336,42],[348,45],[397,43,1],[372,40],[361,42],[384,43],[379,44],[366,41],[391,42]];
+ const now=mode==='run'?4:-1,V=mode==='run'?full.map((v,i)=>i<4?v:i===4?[352,44,0,.62]:null):mode==='ng'?full:full.map(()=>null);
+ const st=V.map((v,i)=>i===now?'b':!v?'x':v[2]?'r':'g');
+ const S={run:['5/12','MEASURING POINT 5 OF 12','Keep hands out of the machine',C.b,'#deecf9'],ng:['NG','POINTS 2 AND 6 OUT OF LIMIT','Set this phone aside, load the next one, press both START',C.r,'#fde7e9'],ready:['READY','PHONE LOADED','Press both START buttons together',C.g,'#dff6dd'],home:['WAIT','MACHINE NOT HOMED','Keep hands out, then press ORG','#9d5d00','#fff4ce']}[mode];
+ H+=`<div class="card" style="${at(16,70,1248,92)};background:${S[4]};border:2px solid ${S[3]};overflow:hidden"><div class="abs" style="left:0;top:0;width:236px;height:88px;background:${S[3]};color:#fff;font-weight:600;font-size:${S[0].length>4?58:68}px;display:flex;align-items:center;justify-content:center">${S[0]}</div>
+ <b class="abs" style="left:262px;top:12px;font-size:30px;color:${S[3]}">${S[1]}</b><div class="abs" style="left:262px;top:51px;font-size:21px">${S[2]}</div>
+ ${mode==='run'?`<div class="abs" style="left:236px;bottom:0;width:1010px;height:8px;background:#fff"></div><div class="abs" style="left:236px;bottom:0;width:370px;height:8px;background:${C.b}"></div>`:''}
+ <div class="abs" style="left:926px;top:12px;width:1px;height:62px;background:#0003"></div><div class="abs" style="left:946px;top:9px"><div class="cap">Force</div><b style="font-size:36px">${mode==='run'?'212.6':'0.2'}</b> <span class="cap">gf</span></div>
+ <div class="abs" style="left:1106px;top:9px"><div class="cap">Tact time</div><b style="font-size:36px">${mode==='run'?'11.7':mode==='ng'?'30.1':'—'}</b> <span class="cap">s</span></div></div>`;
+ const y=172,h=446;
+ H+=`<div class="card" style="${at(16,y,306,h)}"></div>`+btn(26,y+10,286,46,`<span style="flex:1;text-align:left;padding-left:12px">Phone Frame</span><span style="padding-right:12px;display:flex;color:${mode==='run'?'#a4a4a4':'#1b1b1b'}">${ic(mode==='run'?'E78F':'F2A3',20)}</span>`,'','font-size:19px');
+ phone(26,y+64,286,374,st,now,116);
+ [0,1,2,3].forEach(k=>chart(334+(k%2)*289,y+(k>>1)*227,277,219,k,V.slice(k*3,k*3+3),now));
+ H+=`<div class="card" style="${at(912,y,352,h)};overflow:hidden"><table style="width:350px;font-size:19px;text-align:center"><tr style="background:#1f2a3c;color:#fff;height:38px;font-size:17px;font-weight:600"><td style="width:104px">Key<td style="width:40px">No.<td>Max gf<td>Click %<td style="width:66px">Result</tr>`+
+ V.map((v,i)=>`<tr style="height:33.8px;border-top:1px solid ${i%3?'#e6e6e6':'#9a9a9a'}">`+(i%3?'':`<td rowspan="3" style="font-weight:600;font-size:17px;border-right:1px solid #e0e0e0">${KEYS[i/3|0]}</td>`)+
+ (i===now?`<td style="background:#deecf9"><b>${i+1}</b><td style="background:#deecf9"><td style="background:#deecf9"><td style="background:#deecf9;color:${C.b}"><b>Run</b>`:v?`<td ${v[2]?'style="background:#fde7e9"':''}>${i+1}<td ${v[2]?`style="background:#fde7e9;color:${C.r};font-weight:600"`:''}>${v[0]}<td ${v[2]?'style="background:#fde7e9"':''}>${v[1]}<td style="font-weight:600;color:${v[2]?C.r+';background:#fde7e9':C.g}">${v[2]?'NG':'OK'}`:`<td>${i+1}<td style="color:#8a8a8a">—<td style="color:#8a8a8a">—<td style="color:#8a8a8a">—`)+'</tr>').join('')+'</table></div>';
+ const b=628,bh=80;
+ H+=`<div class="card" style="${at(16,b,490,bh)}">`+[['Total','128','','#1b1b1b',20],['OK','121','94.5%',C.g,126],['NG','7','5.5%',C.r,270]].map(k=>`<div class="abs" style="left:${k[4]}px;top:9px"><div style="font-size:17px;color:${k[0]==='Total'?'#5a5a5a':k[3]};font-weight:${k[0]==='Total'?400:600}">${k[0]}</div><b style="font-size:33px;color:${k[3]}">${k[1]}</b> <span style="font-size:17px;color:${k[3]}">${k[2]}</span></div>`).join('')+`<div class="abs" style="left:388px;top:0;height:78px;width:100px;border-left:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font-size:16px">${ic('F13F',20)}Reset count</div></div>`;
+ const run=mode==='run',home=mode==='home';
+ H+=(home?btn(518,b,150,bh,ic('F480',28)+'ORG','blue','font-size:27px'):btn(518,b,150,bh,ic('F190',28)+'INIT','','font-size:27px'))+btn(680,b,164,bh,ic('F13F',26)+'RESET','','font-size:27px')+btn(856,b,200,bh,ic('F610',30,1)+'START',run||home?'off':'green','font-size:31px')+btn(1068,b,196,bh,ic('F742',30,1)+'STOP','stop','font-size:31px');
+}
+function rail(s){H+='<div class="rail">'+[['F8E5','Jog'],['F781','Teach'],['F47E','Results'],['F114','Alarms'],['F6A9','Settings']].map((r,i)=>`<div class="${i===s?'s':''}" style="top:${10+i*98}px">${ic(r[0],28)}${r[1]}${i===3?'<span class="badge" style="position:absolute;left:50px;top:8px">3</span>':''}</div>`).join('')+'</div>'}
+const arrow=(d,s)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" style="transform:rotate(${{l:0,u:90,r:180,d:270}[d]}deg)"><path d="M2 12 12 3v5.5h10v7H12V21z" fill="#fff"/></svg>`;
+/* the jog pad: the arrows lie as the machine moves, STOP in the middle */
+function pad(x,y,w,h,g=10){
+ const cw=(w-2*g)/3,ch=(h-2*g)/3,big='flex-direction:column;gap:4px;font-size:22px',t=(d,a,b)=>arrow(d,34)+a+`<span style="font-weight:400;font-size:16px">${b}</span>`;
+ H+=btn(x+cw+g,y,cw,ch,t('u','Y up','to VOL-UP'),'blue',big)+btn(x,y+ch+g,cw,ch,t('l','X out','off the key'),'blue',big)+btn(x+cw+g,y+ch+g,cw,ch,ic('F742',w<450?22:28,1)+'STOP','stop',w<450?'font-size:25px;gap:6px':'font-size:28px')+btn(x+2*(cw+g),y+ch+g,cw,ch,t('r','X in','onto the key'),'amb',big)+btn(x+cw+g,y+2*(ch+g),cw,ch,t('d','Y down','to FUNCTION'),'blue',big);
+}
+function force(x,y,w,f,zero=true){
+ const bw=w-32,X=v=>v/650*bw;
+ H+=`<div class="card" style="${at(x,y,w,112)}"><span class="cap abs" style="left:16px;top:12px">Force</span><div class="abs" style="left:78px;top:2px"><b style="font-size:36px">${f}</b> <span class="cap">gf</span></div>
+ <div class="abs" style="left:16px;top:56px;width:${bw}px;height:18px;border-radius:4px;overflow:hidden;background:linear-gradient(90deg,#dff6dd ${X(20)}px,#fff4ce ${X(20)}px ${X(600)}px,#f3b4ae ${X(600)}px);border:1px solid var(--line)"><div style="width:${Math.max(3,X(f))}px;height:100%;background:#1b1b1b"></div></div>
+ <div class="abs cap" style="left:16px;top:81px;width:${bw}px;font-size:16px"><span class="abs" style="left:${X(20)-4}px;white-space:nowrap">20 touches</span><span class="abs" style="left:${X(600)-78}px;white-space:nowrap">600 X stops</span></div></div>`;
+ if(zero)H+=btn(x+w-106,y+7,90,42,'Zero');
+}
+function axis(x,y,w,n,name,pos,sel){
+ H+=`<div class="card" style="${at(x,y,w,166)}"><b class="abs" style="left:16px;top:12px;font-size:22px">${n} · ${name}</b><span class="abs cap" style="right:16px;top:15px;color:var(--g);font-weight:600">Ready</span>
+ <div class="abs" style="left:16px;top:37px"><b style="font-size:46px">${pos}</b> <span class="cap" style="font-size:20px">mm</span></div>
+ <div class="abs" style="right:16px;top:57px;display:flex;gap:18px"><span class="lamp">Servo</span><span class="lamp">Homed</span><span class="lamp o">Alarm</span></div></div>`;
+ const bw=(w-32-3*8)/4;['Servo On','Servo Off','Reset','ORG'].forEach((t,i)=>H+=btn(x+16+i*(bw+8),y+101,bw,52,t,i?'':'on','font-size:19px'));
+}
+function jog(){
+ bar(false);rail(0);
+ H+=`<b class="abs" style="left:122px;top:76px;font-size:34px">Jog</b>`;
+ [['All Reset',130],['All Servo On',160],['All ORG',120],['All Servo Off',160]].reduce((x,b)=>(H+=btn(x,72,b[1],50,b[0]),x+b[1]+10),540);
+ H+=`<div class="abs" style="left:1154px;top:79px;height:36px;border-radius:18px;background:var(--gb);color:var(--g);font-weight:600;padding:0 13px;display:flex;align-items:center"><span class="lamp" style="color:var(--g)">2 axes</span></div>`;
+ axis(120,134,532,'X','Impact','9.500');axis(120,310,532,'Y','Travel','38.500');force(120,486,532,'0.2');
+ const y=608;['Clamp all','Clamp 1','Clamp 2'].forEach((t,i)=>H+=btn(120+i*122,y,114,48,t,'','font-size:19px'));
+ H+=btn(486,y,166,48,'<span style="font-weight:400">Sensor</span><span style="width:58px;height:30px;border-radius:15px;background:var(--b);position:relative"><span style="position:absolute;right:4px;top:4px;width:22px;height:22px;border-radius:11px;background:#fff"></span></span>','','font-size:19px');
+ [['Mode',['Continuous','Step'],1],['Step',['0.01 mm','0.1 mm','1 mm','10 mm'],1],['Speed',['Low','Mid','High'],1]].forEach((r,j)=>H+=`<span class="abs cap" style="left:670px;top:${149+j*60}px;font-size:19px">${r[0]}</span><div class="seg" style="${at(738,134+j*60,526,52)}">${r[1].map((t,i)=>`<div class="${i===r[2]?'s':''}">${t}</div>`).join('')}</div>`);
+ H+=`<div class="card" style="${at(670,316,594,340)}"></div>`;pad(682,326,570,320);
+ H+=`<div class="abs" style="${at(120,666,1000,42)};background:#ededed;border:1px solid var(--line);border-radius:8px;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:19px;color:var(--t2)">One tap moves 0.1 mm · X 10.0 mm/s · Y 10.0 mm/s</div>`+btn(1130,666,134,42,'Wrong way?','','font-weight:400;font-size:18px');
+}
+function teach(){
+ bar(false);rail(1);
+ H+=`<div class="card" style="${at(120,72,400,636)}"></div><b class="abs" style="left:136px;top:84px;font-size:22px">Tap a number to choose</b>`;
+ const st=Array(12).fill('x').map((c,i)=>i===4?'b':i<4?'g':'x');phone(136,118,374,456,st,4,136);
+ H+=`<b class="abs" style="left:136px;top:580px">4 of 12 points taught</b><div class="abs" style="${at(136,608,368,10)};border-radius:5px;background:#dcdcdc"><div style="width:33.3%;height:10px;border-radius:5px;background:var(--g)"></div></div>`+btn(136,630,178,64,'Ready position')+btn(326,630,178,64,'Hold phone');
+ H+=`<div class="card" style="${at(532,72,732,636)}"></div>`+btn(546,82,64,50,ic('F2AA',24))+btn(1186,82,64,50,ic('F2B0',24))+`<b class="abs" style="left:620px;width:556px;text-align:center;top:90px;font-size:28px">Point 5 · VOL-DOWN</b>`;
+ H+=`<table class="abs" style="left:546px;top:140px;width:300px;font-size:20px"><tr class="cap" style="height:30px"><td style="width:62px">mm<td>Saved<td>Now at</tr>`+[['Y','—','38.500'],['X','—','9.500']].map(r=>`<tr style="height:44px;border-top:1px solid #dcdcdc"><td><b style="font-size:24px">${r[0]}</b><td style="font-size:24px">${r[1]}<td><b style="font-size:27px">${r[2]}</b></tr>`).join('')+'</table>';
+ force(546,268,300,'0.2',false);
+ H+=`<span class="abs cap" style="left:546px;top:386px;font-size:18px">Step</span><div class="seg" style="${at(546,411,300,47)};font-size:17px"><div>0.01</div><div class="s">0.1</div><div>1</div><div>10</div><div style="flex:1.3">Hold</div></div>`;
+ pad(860,142,390,316,8);
+ H+=`<div class="abs" style="${at(546,468,704,40)};background:#ededed;border-radius:8px;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:19px;color:var(--t2)">One tap moves 0.1 mm · X 10.0 mm/s · Y 10.0 mm/s</div>`;
+ H+=btn(546,518,346,90,'Find contact','blue','font-size:28px')+btn(904,518,346,90,'Save point 5','green','font-size:28px');
+ ['Go to point','Test','Press settings'].forEach((t,i)=>H+=btn(546+i*238.7,620,226.6,74,t));
+}
+({'auto-run':()=>auto('run'),'auto-ng':()=>auto('ng'),'auto-ready':()=>auto('ready'),'auto-home':()=>auto('home'),jog,teach})[q]();
+document.body.className=q.startsWith('auto')?'':'man';document.body.innerHTML=H;
+</script></body></html>

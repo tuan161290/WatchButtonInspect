@@ -2,7 +2,8 @@
  * Results of the tested watches (result.h).
  *
  * Tasks, all on core 0: "result" owns the disk (mount, write, eject), the history in flash
- * (result_log.h: append, erase, copy to the disk), the stored counter and the alarms; "res_usb" runs the USB Host Library and the driver's own "USB MSC" task its transfers;
+ * (result_log.h: append, erase, copy to the disk), the memory card (fed from that history), the stored
+ * counter and the alarms; "res_usb" runs the USB Host Library and the driver's own "USB MSC" task its transfers;
  * "res_qr" reads the scanner. The hooks run in the inspection task and only copy.
  */
 
@@ -33,8 +34,16 @@
 #include "machine_lock.h"
 #include "machine_store.h"
 #include "result.h"
+#ifdef __linux__
+#include "result_xlsx.h"
+#endif
 #include "result_log.h"
 #include "sdkconfig.h"
+#if CONFIG_RESULT_CARD
+#include "lume_card.h"
+#include "nvs.h"
+#include "result_files.h"
+#endif
 #include "usb/msc_host.h"
 #include "usb/msc_host_vfs.h"
 #include "usb/usb_host.h"
@@ -62,6 +71,14 @@ static const char *TAG = "result";
 #define HIST_DIR       MNT "/HISTORY"
 #define COPY_FILES     128       /* files a "Copy all" writes anew; more are appended to */
 #define COPY_STEP      50        /* watches between two progress reports */
+#define KEY_CARD       "res_card"
+#define CARD_VERSION   1
+#define CARD_MNT       "/card"
+#define CARD_DIR       CARD_MNT "/RESULTS"
+#define CARD_COPY_DIR  MNT "/RESULTS"
+#define CARD_BATCH     50        /* watches written before they are made sure of; the queue is looked at between */
+#define CARD_SETTLE_US 1000000   /* a new card is given to list its partitions */
+#define CARD_RETRY_US  30000000  /* after a second failed write in a row (the first: RETRY_US) */
 
 typedef struct {
     uint16_t version;
@@ -75,7 +92,12 @@ typedef struct {
 } cnt_blob_t;
 
 typedef struct {
-    enum { EV_CONNECT, EV_GONE, EV_EJECT, EV_WAKE, EV_COPY_NEW, EV_COPY_ALL } id;
+    uint16_t version;
+    uint8_t save, reserved;
+} card_blob_t;
+
+typedef struct {
+    enum { EV_CONNECT, EV_GONE, EV_EJECT, EV_WAKE, EV_COPY_NEW, EV_COPY_ALL, EV_COPY_CARD, EV_CARD_EJECT, EV_CARD_TEST } id;
     uint8_t addr;
     msc_host_device_handle_t dev;
 } event_t;
@@ -106,9 +128,12 @@ static msc_host_vfs_handle_t s_vfs;
 static EXT_RAM_BSS_ATTR result_rec_t s_rec;
 static EXT_RAM_BSS_ATTR char s_line[2 * RESULT_LINE_MAX];
 static char s_path[64];      /* file whose header was looked at since the mount */
-static char s_hdr[128];      /* last header in it */
+static char s_hdr[RESULT_HDR_MAX]; /* last header in it */
 static bool s_cut;           /* its last line has no end (power cut while writing) */
 static int64_t s_retry_at;
+#ifdef __linux__
+static char s_xl_path[64];   /* file with lines that its workbook does not have yet */
+#endif
 static int64_t s_cnt_saved;
 /* History in flash: task "result" only, after result_start() */
 static const esp_partition_t *s_part;
@@ -122,10 +147,22 @@ static bool s_lsum;             /* the summary in s_st is to be made again */
 static EXT_RAM_BSS_ATTR uint8_t s_pay[RESULT_LOG_PAYLOAD_MAX];
 static EXT_RAM_BSS_ATTR result_rec_t s_lrec;
 static FILE *s_cf;              /* copy: the file being written */
-static char s_cpath[80], s_chdr[128];
+static char s_cpath[80], s_chdr[RESULT_HDR_MAX];
 static bool s_ccut;
 static EXT_RAM_BSS_ATTR char s_cnew[COPY_FILES][80]; /* copy all: files written anew so far */
 static int s_n_cnew;
+#if CONFIG_RESULT_CARD
+/* Memory card: task "result" only */
+static uint32_t s_card_id;      /* the card that was mounted (or could not be), 0 none */
+static uint32_t s_card_seen;    /* a new one, waiting for CARD_SETTLE_US since s_card_seen_at */
+static int64_t s_card_seen_at;
+static bool s_card_on;          /* mounted */
+static bool s_card_look;        /* what was written last is not known: look for the lines in the file first */
+static int64_t s_card_retry_at; /* after a failure */
+static uint32_t s_card_fails;   /* in a row */
+static result_log_pos_t s_card_pos; /* the first watch of the history not on the card yet */
+static result_file_t s_card_file;
+#endif
 
 /* The inspection task (a run finished) and the LVGL task take it: whoever holds it runs at a fixed
  * priority (machine_lock.h, 2026-12-14). */
@@ -147,16 +184,17 @@ static void wake(void)
 
 /* ---- Hooks of the inspection ---- */
 
-static bool may_start(void *ctx, const char **why)
+static inspect_err_t may_start(void *ctx, const char **why)
 {
     (void)ctx;
+    *why = "";
+    /* Without a clock the cycle runs too, its result has no date: the HMI warns in red (user, 2026-12-29) */
     lock();
     const bool ok = !s_cfg.need_qr || s_st.qr[0] != '\0';
     memcpy(s_run_qr, s_st.qr, sizeof(s_run_qr));
     s_run_seq = s_qr_seq;
     unlock();
-    *why = "";
-    return ok;
+    return ok ? INSPECT_ERR_NONE : INSPECT_ERR_NO_CODE;
 }
 
 static void finished(void *ctx, const inspect_recipe_t *recipe, const inspect_status_t *st)
@@ -323,6 +361,9 @@ static void disk_release(uint8_t state)
         s_dev = NULL;
     }
     s_path[0] = '\0';
+#ifdef __linux__
+    s_xl_path[0] = '\0';
+#endif
     lock();
     s_st.disk = state;
     s_st.write_error = false;
@@ -361,7 +402,7 @@ static void disk_mount(uint8_t addr)
     ESP_LOGI(TAG, "USB disk ready: %" PRIu32 " MB free of %" PRIu32 " MB", s_st.free_mb, s_st.total_mb);
 }
 
-/* What stands in the file already: its header, and whether its last line is complete. */
+/* What stands in the file already: its last header, and whether its last line is complete. */
 static void file_look(const char *path)
 {
     snprintf(s_path, sizeof(s_path), "%s", path);
@@ -371,23 +412,47 @@ static void file_look(const char *path)
     if (f == NULL) {
         return; /* a new file */
     }
-    if (fgets(s_hdr, sizeof(s_hdr), f) == NULL) {
-        s_hdr[0] = '\0';
-    }
-    if (fseek(f, -1, SEEK_END) == 0) {
-        s_cut = fgetc(f) != '\n';
-    }
+    result_csv_look(f, s_hdr, &s_cut);
     fclose(f);
+}
+
+/* The Excel workbook beside a result file (result_xlsx.h; the Lume only: the ESP32's disk holds two open files
+ * and no rename over an old one). Its failure is no write error: the CSV file has every line, and the next watch
+ * makes the workbook anew. */
+static void workbook(const char *csv)
+{
+#ifdef __linux__
+    const int64_t t0 = esp_timer_get_time();
+    if (!result_xlsx_make(csv)) {
+        ESP_LOGW(TAG, "Excel file of %s: %s", csv, strerror(errno));
+    } else {
+        ESP_LOGI(TAG, "Excel file of %s made in %lld ms", csv, (long long)((esp_timer_get_time() - t0) / 1000));
+    }
+#else
+    (void)csv;
+#endif
+}
+
+static void workbook_live(void)
+{
+#ifdef __linux__
+    if (s_xl_path[0] != '\0') {
+        workbook(s_xl_path);
+        s_xl_path[0] = '\0';
+    }
+#endif
 }
 
 static bool line_write(const result_rec_t *r)
 {
-    char path[64] = MNT "/", hdr[128];
+    static char hdr[RESULT_HDR_MAX];
+    char path[64] = MNT "/";
     const size_t at = strlen(path);
     if (result_csv_name(r, path + at, sizeof(path) - at) == 0 || result_csv_header(r, hdr, sizeof(hdr)) == 0) {
         return false;
     }
     if (strcmp(path, s_path) != 0) {
+        workbook_live(); /* of the file before this one */
         file_look(path);
     }
     size_t n = 0;
@@ -419,6 +484,9 @@ static bool line_write(const result_rec_t *r)
     }
     s_cut = false;
     memcpy(s_hdr, hdr, sizeof(s_hdr));
+#ifdef __linux__
+    memcpy(s_xl_path, path, sizeof(s_xl_path));
+#endif
     lock();
     snprintf(s_st.file, sizeof(s_st.file), "%s", path + at);
     unlock();
@@ -436,6 +504,7 @@ static void write_waiting(void)
         }
         unlock();
         if (!any) {
+            workbook_live(); /* once, after the last line */
             return;
         }
         const bool ok = line_write(&s_rec);
@@ -463,6 +532,29 @@ static void write_waiting(void)
         }
     }
 }
+
+#if CONFIG_APP_ECAT_CONSOLE || CONFIG_RESULT_CARD
+/* The made-up watch of 'res test' */
+static void test_record(result_rec_t *r)
+{
+    static EXT_RAM_BSS_ATTR inspect_status_t is;
+    static EXT_RAM_BSS_ATTR inspect_recipe_t ir;
+    memset(&is, 0, sizeof(is));
+    inspect_recipe_init(&ir, "TEST");
+    ir.n_points = 2;
+    is.verdict = INSPECT_V_NG;
+    is.res[0] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .mode = INSPECT_MODE_CLICK,
+                                   .click = true, .click_a_gf = 180.0f, .click_b_gf = 108.0f, .click_pct = 40.0f};
+    is.res[1] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_MEASURED,
+                                   .mode = INSPECT_MODE_LINEAR, .peak_gf = 605.0f, .travel_mm = 1.0f};
+    if (machine_clock_valid()) {
+        const time_t t = time(NULL);
+        localtime_r(&t, &r->local);
+    }
+    result_rec_points(r, &ir, &is);
+    r->counter = s_st.total;
+}
+#endif
 
 /* ---- History in flash (task "result") ---- */
 
@@ -534,6 +626,11 @@ static void log_summary(void)
         used += s_lseq[i] != 0;
     }
     const uint32_t fresh = result_log_count_from(&s_log, s_cpos);
+#if CONFIG_RESULT_CARD
+    const uint32_t card = result_log_count_from(&s_log, s_card_pos);
+#else
+    const uint32_t card = 0;
+#endif
     struct tm first = {0}, last = {0};
     result_log_pos_t pos;
     uint32_t n;
@@ -547,6 +644,7 @@ static void log_summary(void)
     lock();
     s_st.hist_count = s_log.records;
     s_st.hist_new = fresh;
+    s_st.card_waiting = card;
     s_st.hist_used_pct = (uint8_t)(used * 100u / s_log.n_sec);
     s_st.hist_first = first;
     s_st.hist_last = last;
@@ -586,6 +684,10 @@ static void log_load_recent(void)
     }
 }
 
+#if CONFIG_RESULT_CARD
+static void card_pos_load(void);
+#endif
+
 static void log_open(void)
 {
     s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)LOG_SUBTYPE, "reslog");
@@ -615,6 +717,9 @@ static void log_open(void)
     } else {
         s_cpos = (result_log_pos_t){.seq = 0, .off = RESULT_LOG_HDR}; /* nothing copied yet */
     }
+#if CONFIG_RESULT_CARD
+    card_pos_load();
+#endif
     log_load_recent();
     lock();
     s_st.hist_ok = true;
@@ -650,6 +755,7 @@ static void log_write_waiting(void)
         if (e == RESULT_LOG_OK) {
             s_st.hist_count = s_log.records;
             s_st.hist_new++;
+            s_st.card_waiting += s_st.card_fitted;
             s_st.hist_last = s_lrec.local;
             if (s_st.hist_first.tm_year == 0 && s_log.records == 1) {
                 s_st.hist_first = s_lrec.local;
@@ -705,6 +811,9 @@ static bool copy_close(void)
     ok = fsync(fileno(s_cf)) == 0 && ok;
     ok = fclose(s_cf) == 0 && ok;
     s_cf = NULL;
+    if (ok) {
+        workbook(s_cpath);
+    }
     return ok;
 }
 
@@ -728,12 +837,7 @@ static bool copy_open(const char *path, bool all)
     if (!fresh) {
         FILE *f = fopen(path, "rb");
         if (f) {
-            if (fgets(s_chdr, sizeof(s_chdr), f) == NULL) {
-                s_chdr[0] = '\0';
-            }
-            if (fseek(f, -1, SEEK_END) == 0) {
-                s_ccut = fgetc(f) != '\n';
-            }
+            result_csv_look(f, s_chdr, &s_ccut);
             fclose(f);
         }
     }
@@ -747,13 +851,14 @@ static void copy_run(bool all)
 {
     lock();
     s_st.copy_all = all;
+    s_st.copy_card = false;
     unlock();
     if (!s_st.hist_ok) {
         copy_status(RESULT_COPY_FAILED, 0, 0, "No history on this machine");
         return;
     }
     if (s_vfs == NULL) {
-        copy_status(RESULT_COPY_FAILED, 0, 0, "No flash disk");
+        copy_status(RESULT_COPY_FAILED, 0, 0, "No USB disk");
         return;
     }
     log_write_waiting();
@@ -781,7 +886,8 @@ static void copy_run(bool all)
         if (!result_log_decode(s_pay, n, &s_lrec)) {
             continue;
         }
-        char path[80] = HIST_DIR "/", hdr[128];
+        static char hdr[RESULT_HDR_MAX];
+        char path[80] = HIST_DIR "/";
         const size_t at = strlen(path);
         if (result_csv_name(&s_lrec, path + at, sizeof(path) - at) == 0 ||
             result_csv_header(&s_lrec, hdr, sizeof(hdr)) == 0) {
@@ -790,7 +896,7 @@ static void copy_run(bool all)
         if (strcmp(path, s_cpath) != 0) {
             const bool had = s_cpath[0] != '\0';
             if (!copy_close()) {
-                why = "Writing to the flash disk failed (full, or pulled out?)";
+                why = "Writing to the USB disk failed (full, or pulled out?)";
                 break;
             }
             if (had && !all) {
@@ -799,7 +905,7 @@ static void copy_run(bool all)
             }
             if (!copy_open(path, all)) {
                 ESP_LOGE(TAG, "copy: open %s: %s", path, strerror(errno));
-                why = "Cannot write a file on the flash disk";
+                why = "Cannot write a file on the USB disk";
                 break;
             }
         }
@@ -812,7 +918,7 @@ static void copy_run(bool all)
         }
         const size_t len = result_csv_line(&s_lrec, s_line + k, sizeof(s_line) - k);
         if (len == 0 || fwrite(s_line, 1, k + len, s_cf) != k + len) {
-            why = "Writing to the flash disk failed (full, or pulled out?)";
+            why = "Writing to the USB disk failed (full, or pulled out?)";
             break;
         }
         s_ccut = false;
@@ -823,7 +929,7 @@ static void copy_run(bool all)
         }
     }
     if (!copy_close() && why == NULL) {
-        why = "Writing to the flash disk failed (full, or pulled out?)";
+        why = "Writing to the USB disk failed (full, or pulled out?)";
     }
     if (why == NULL) {
         s_cpos = stop;
@@ -835,6 +941,260 @@ static void copy_run(bool all)
     log_summary();
     copy_status(why ? RESULT_COPY_FAILED : RESULT_COPY_DONE, done, total, why);
     ESP_LOGI(TAG, "copy: %" PRIu32 " of %" PRIu32 " watches%s%s", done, total, why ? ": " : "", why ? why : "");
+}
+
+/* ---- Memory card (task "result") ---- */
+
+#if CONFIG_RESULT_CARD
+/*
+ * The card gets its lines out of the history in flash, from s_card_pos on: what was tested without a card (or
+ * while it failed) follows when there is one again, also after a power off. The place is stored after the
+ * lines are on the card, so a power cut in between can only make a line come twice, and s_card_look sees that.
+ */
+
+/* In a file of its own (NVS of the Lume), not in the machine store: it changes with every phone */
+static void card_pos_load(void)
+{
+    nvs_handle_t h;
+    uint32_t b[3] = {0};
+    size_t n = sizeof(b);
+    s_card_pos = (result_log_pos_t){.seq = 0, .off = RESULT_LOG_HDR}; /* nothing written yet */
+    if (nvs_open("result", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    const result_log_pos_t end = result_log_end(&s_log);
+    if (nvs_get_blob(h, "card_pos", b, &n) == ESP_OK && n == sizeof(b) && b[0] == CARD_VERSION) {
+        const result_log_pos_t p = {.seq = b[1], .off = b[2]};
+        if (!result_log_pos_before(end, p)) { /* else the history is another one: begin again */
+            s_card_pos = p;
+        }
+    }
+    nvs_close(h);
+}
+
+static bool card_pos_save(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("result", NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    const uint32_t b[3] = {CARD_VERSION, s_card_pos.seq, s_card_pos.off};
+    const bool ok = nvs_set_blob(h, "card_pos", b, sizeof(b)) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+static void card_free_space(void)
+{
+    uint64_t total = 0, avail = 0;
+    if (esp_vfs_fat_info(CARD_MNT, &total, &avail) == ESP_OK) {
+        lock();
+        s_st.card_total_mb = (uint32_t)(total >> 20);
+        s_st.card_free_mb = (uint32_t)(avail >> 20);
+        unlock();
+    }
+}
+
+static void card_release(uint8_t state)
+{
+    result_file_reset(&s_card_file);
+    if (s_card_on) {
+        lume_card_unmount(CARD_MNT);
+        s_card_on = false;
+    }
+    s_card_fails = 0;
+    lock();
+    s_st.card = state;
+    s_st.card_error = s_st.card_full = false;
+    s_st.card_total_mb = s_st.card_free_mb = 0;
+    unlock();
+}
+
+static bool card_mount(void)
+{
+    s_card_on = lume_card_mount(CARD_MNT) == ESP_OK;
+    s_card_look = true;
+    return s_card_on;
+}
+
+static void card_failed(int err)
+{
+    ESP_LOGE(TAG, "memory card: %s", strerror(err));
+    result_file_drop(&s_card_file);
+    s_card_look = true;
+    s_card_retry_at = esp_timer_get_time() + (s_card_fails++ ? CARD_RETRY_US : RETRY_US);
+    lock();
+    s_st.card_error = true;
+    s_st.card_full = err == ENOSPC;
+    unlock();
+}
+
+/* A card was put in or taken out */
+static void card_poll(void)
+{
+    const uint32_t id = lume_card_id();
+    const int64_t now = esp_timer_get_time();
+    if (s_card_id != 0 && id != s_card_id) {
+        ESP_LOGW(TAG, "memory card removed");
+        card_release(RESULT_DISK_NONE);
+        s_card_id = 0;
+    }
+    if (id == 0 || s_card_id != 0) {
+        s_card_seen = 0;
+        return;
+    }
+    if (id != s_card_seen) {
+        s_card_seen = id;
+        s_card_seen_at = now;
+    }
+    if (now - s_card_seen_at < CARD_SETTLE_US) {
+        return;
+    }
+    s_card_id = id;
+    s_card_retry_at = 0;
+    const bool ok = card_mount();
+    lock();
+    s_st.card = ok ? RESULT_DISK_OK : RESULT_DISK_BAD;
+    unlock();
+    if (ok) {
+        card_free_space();
+        ESP_LOGI(TAG, "memory card ready: %" PRIu32 " MB free of %" PRIu32 " MB, %" PRIu32 " watches to write",
+                 s_st.card_free_mb, s_st.card_total_mb, s_st.card_waiting);
+    }
+}
+
+/* Mounted and usable. After a failure the card is mounted anew: Linux makes it read-only on some errors. */
+static bool card_ready(void)
+{
+    if (s_card_id == 0 || s_st.card != RESULT_DISK_OK || esp_timer_get_time() < s_card_retry_at) {
+        return false;
+    }
+    if (s_card_fails > 0) {
+        if (s_card_on) {
+            lume_card_unmount(CARD_MNT);
+        }
+        if (!card_mount()) {
+            card_failed(EIO);
+            return false;
+        }
+    }
+    if (mkdir(CARD_DIR, 0777) != 0 && errno != EEXIST) {
+        card_failed(errno);
+        return false;
+    }
+    return true;
+}
+
+/* What the card does not have yet, up to CARD_BATCH watches */
+static void card_write(void)
+{
+    lock();
+    const bool any = s_cfg.save_card && s_st.hist_ok && s_st.card_waiting > 0;
+    unlock();
+    if (!any || !card_ready()) {
+        return;
+    }
+    const result_log_pos_t stop = result_log_end(&s_log);
+    result_log_pos_t pos = s_card_pos;
+    uint32_t done = 0, n;
+    while (done < CARD_BATCH && (n = result_log_next(&s_log, &pos, &stop, s_pay, sizeof(s_pay))) != 0) {
+        done++;
+        if (result_log_decode(s_pay, n, &s_lrec) && !result_file_add(&s_card_file, CARD_DIR, &s_lrec, s_card_look)) {
+            card_failed(s_card_file.err);
+            return;
+        }
+    }
+    char file[sizeof(s_st.card_file)];
+    const char *slash = strrchr(s_card_file.path, '/');
+    snprintf(file, sizeof(file), "%s", slash ? slash + 1 : "");
+    if (!result_file_close(&s_card_file)) {
+        card_failed(s_card_file.err);
+        return;
+    }
+    s_card_pos = done < CARD_BATCH ? stop : pos;
+    if (!card_pos_save()) {
+        ESP_LOGE(TAG, "memory card: the place in the history is not stored"); /* at worst lines twice after a restart */
+    }
+    if (s_card_look) { /* from now on it is known what stands in the file */
+        s_card_look = false;
+        result_file_drop(&s_card_file);
+    }
+    s_card_fails = 0;
+    const uint32_t left = result_log_count_from(&s_log, s_card_pos);
+    lock();
+    const uint32_t before = s_st.card_written;
+    s_st.card_written += done;
+    s_st.card_waiting = left;
+    s_st.card_error = s_st.card_full = false;
+    if (file[0]) {
+        snprintf(s_st.card_file, sizeof(s_st.card_file), "%s", file);
+    }
+    unlock();
+    if (before == 0 || before / FREE_EVERY != (before + done) / FREE_EVERY) {
+        card_free_space();
+    }
+    if (left > 0) {
+        wake();
+    }
+}
+
+static void card_copy_step(const result_dir_copy_t *c)
+{
+    copy_status(RESULT_COPY_RUNNING, c->done, c->total, NULL);
+    log_write_waiting(); /* watches tested meanwhile */
+}
+
+/* The card's files to the flash disk, folder RESULTS */
+static void card_copy(void)
+{
+    lock();
+    s_st.copy_card = true;
+    unlock();
+    if (s_vfs == NULL) {
+        copy_status(RESULT_COPY_FAILED, 0, 0, "No USB disk");
+        return;
+    }
+    if (!s_card_on) {
+        copy_status(RESULT_COPY_FAILED, 0, 0, "No memory card");
+        return;
+    }
+    copy_status(RESULT_COPY_RUNNING, 0, 0, NULL);
+    result_dir_copy_t c;
+    const bool ok = result_dir_copy(CARD_DIR, CARD_COPY_DIR, card_copy_step, &c);
+    lock();
+    s_st.copy_written = c.written;
+    unlock();
+    s_path[0] = '\0'; /* the disk changed under the live file's look */
+    disk_free_space();
+    copy_status(ok ? RESULT_COPY_DONE : RESULT_COPY_FAILED, c.done, c.total, c.why);
+    ESP_LOGI(TAG, "copy: memory card, %" PRIu32 " of %" PRIu32 " files, %" PRIu32 " written%s%s", c.done, c.total,
+             c.written, ok ? "" : ": ", ok ? "" : c.why);
+}
+
+/* A made-up line (TEST) to check the card without the machine; not in the history, not counted */
+static void card_test(void)
+{
+    if (!card_ready()) {
+        ESP_LOGW(TAG, "memory card: not ready");
+        return;
+    }
+    memset(&s_lrec, 0, sizeof(s_lrec));
+    test_record(&s_lrec);
+    if (result_file_add(&s_card_file, CARD_DIR, &s_lrec, false) && result_file_close(&s_card_file)) {
+        ESP_LOGI(TAG, "memory card: test line written to %s", s_card_file.path);
+        s_card_fails = 0;
+        lock();
+        s_st.card_error = s_st.card_full = false;
+        unlock();
+    } else {
+        card_failed(s_card_file.err);
+    }
+}
+#endif /* CONFIG_RESULT_CARD */
+
+bool result_card_missing(const result_cfg_t *cfg, const result_status_t *st)
+{
+    return st->card_fitted && cfg->save_card && (st->card != RESULT_DISK_OK || st->card_error);
 }
 
 /* ---- Counter and alarms (task "result") ---- */
@@ -873,35 +1233,36 @@ static void alarms(void)
     const bool settled = esp_timer_get_time() > NO_DISK_US;
     char cause[MACHINE_ALARM_CAUSE_LEN];
     snprintf(cause, sizeof(cause), "%s. %" PRIu32 " result(s) wait in memory and are lost at power off.",
-             st.disk == RESULT_DISK_BAD       ? "The flash disk is not readable (FAT32 needed)"
-             : st.disk == RESULT_DISK_EJECTED ? "The flash disk was ejected"
-             : st.write_error                 ? "Writing to the flash disk failed (full or write protected?)"
-                                              : "No flash disk in the USB port", st.waiting);
+             st.disk == RESULT_DISK_BAD       ? "The USB disk is not readable (FAT32 needed)"
+             : st.disk == RESULT_DISK_EJECTED ? "The USB disk was ejected"
+             : st.write_error                 ? "Writing to the USB disk failed (full or write protected?)"
+                                              : "No USB disk in the USB port", st.waiting);
     const machine_alarm_spec_t disk = {
-        .code = "W301", .sev = MACHINE_ALARM_WARNING, .title = "Results are not saved to USB", .source = "USB flash disk",
-        .cause = cause, .remedy = "Plug in a FAT32 flash disk: the waiting results are written at once. Or switch saving "
-                                  "off in Settings > Results and USB.",
+        .code = "W301", .sev = MACHINE_ALARM_WARNING, .title = "Results are not saved to USB", .source = "USB",
+        .cause = cause, .remedy = "Plug in a FAT32 USB disk: the waiting results are written at once. Or switch "
+                                  "saving off in Settings › Results and USB.",
     };
     machine_alarm_update(&disk, settled && result_disk_missing(&cfg, &st));
     const machine_alarm_spec_t lost = {
-        .code = "W302", .sev = MACHINE_ALARM_WARNING, .title = "Results were lost", .source = "USB flash disk",
-        .cause = "More results waited for a flash disk than fit in memory; the oldest were dropped.",
-        .remedy = "Plug in a flash disk. The lost results cannot be recovered.",
+        .code = "W302", .sev = MACHINE_ALARM_WARNING, .title = "Results were lost", .source = "USB",
+        .cause = "More results waited for a USB disk than fit in memory; the oldest were dropped.",
+        .remedy = "Plug in a USB disk. The lost results cannot be recovered.",
     };
     machine_alarm_update(&lost, st.lost > 0);
     const machine_alarm_spec_t clock = {
         .code = "W303", .sev = MACHINE_ALARM_WARNING, .title = "Clock not set", .source = "Results",
-        .cause = "The results are saved without date and time.",
-        .remedy = "Set the clock in Settings > Results and USB.",
+        .cause = "The clock lost its time while the power was off. The results are saved without date and time.",
+        .remedy = "Tap the clock at the top right and set date and time. If this comes back after a night without "
+                  "power, change the clock battery on the controller board.",
     };
-    machine_alarm_update(&clock, cfg.save_usb && !machine_clock_valid());
+    machine_alarm_update(&clock, !machine_clock_valid());
     char hcause[MACHINE_ALARM_CAUSE_LEN];
     snprintf(hcause, sizeof(hcause), "No erased room left in the machine's history. %" PRIu32
              " result(s) wait in memory and are lost at power off.", st.hist_waiting);
     const machine_alarm_spec_t full = {
         .code = "W304", .sev = MACHINE_ALARM_WARNING, .title = "History is full", .source = "History",
-        .cause = hcause, .remedy = "Copy the history to a flash disk (Settings > Results and USB), then switch the "
-                                   "machine off and on: the oldest watches are erased at start-up.",
+        .cause = hcause, .remedy = "Copy the history to a USB disk (Settings › Results and USB), then switch the "
+                                   "machine off and on: the oldest phones are erased at start-up.",
     };
     machine_alarm_update(&full, st.hist_ok && st.hist_full);
     const machine_alarm_spec_t hlost = {
@@ -910,6 +1271,20 @@ static void alarms(void)
         .remedy = "Switch the machine off and on to free room. The dropped results cannot be recovered.",
     };
     machine_alarm_update(&hlost, st.hist_lost > 0);
+    char ccause[MACHINE_ALARM_CAUSE_LEN];
+    snprintf(ccause, sizeof(ccause), "%s. %" PRIu32 " result(s) wait in the machine's history; they are not lost.",
+             st.card == RESULT_DISK_BAD       ? "The memory card is not readable (FAT32 needed)"
+             : st.card == RESULT_DISK_EJECTED ? "The memory card was ejected"
+             : st.card_full                   ? "The memory card is full"
+             : st.card_error                  ? "Writing to the memory card failed (write protected?)"
+                                              : "No memory card in the slot", st.card_waiting);
+    const machine_alarm_spec_t card = {
+        .code = "W306", .sev = MACHINE_ALARM_WARNING, .title = "Results are not saved to the memory card",
+        .source = "Memory card", .cause = ccause,
+        .remedy = "Put in a FAT32 microSD card: the waiting results are written at once. Or switch saving off in "
+                  "Settings › Results and USB.",
+    };
+    machine_alarm_update(&card, settled && result_card_missing(&cfg, &st));
 }
 
 static void result_task(void *arg)
@@ -931,6 +1306,19 @@ static void result_task(void *arg)
         } else if (e.id == EV_COPY_NEW || e.id == EV_COPY_ALL) {
             copy_run(e.id == EV_COPY_ALL);
         }
+#if CONFIG_RESULT_CARD
+        else if (e.id == EV_COPY_CARD) {
+            log_write_waiting();
+            card_write();
+            card_copy();
+        } else if (e.id == EV_CARD_EJECT && s_card_id != 0) {
+            card_write();
+            card_release(RESULT_DISK_EJECTED); /* until it is taken out */
+            ESP_LOGI(TAG, "memory card ejected");
+        } else if (e.id == EV_CARD_TEST) {
+            card_test();
+        }
+#endif
         if (s_st.hist_ok) {
             log_erase_ahead();
             log_write_waiting();
@@ -939,7 +1327,12 @@ static void result_task(void *arg)
             }
         }
         write_waiting();
+#if CONFIG_RESULT_CARD
+        card_poll();
+        card_write();
+#endif
         counter_store();
+        machine_clock_tick();
         alarms();
     }
 }
@@ -973,7 +1366,7 @@ esp_err_t result_cfg_set(const result_cfg_t *cfg)
     ESP_RETURN_ON_FALSE(cfg->baud >= 1200 && cfg->baud <= 115200, ESP_ERR_INVALID_ARG, TAG, "baud");
     ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_INVALID_STATE, TAG, "not started");
     lock();
-    const bool baud = cfg->baud != s_cfg.baud;
+    const bool baud = cfg->baud != s_cfg.baud, card = cfg->save_card != s_cfg.save_card;
     s_cfg = *cfg;
     unlock();
     if (baud) {
@@ -981,6 +1374,10 @@ esp_err_t result_cfg_set(const result_cfg_t *cfg)
     }
     const cfg_blob_t b = {.version = CFG_VERSION, .save_usb = cfg->save_usb, .need_qr = cfg->need_qr, .baud = cfg->baud};
     wake();
+    if (card) {
+        const card_blob_t k = {.version = CARD_VERSION, .save = cfg->save_card};
+        ESP_RETURN_ON_ERROR(machine_store_save(KEY_CARD, &k, sizeof(k)), TAG, "store");
+    }
     return machine_store_save(KEY_CFG, &b, sizeof(b));
 }
 
@@ -998,6 +1395,29 @@ void result_copy(bool all)
     if (s_q && xQueueSend(s_q, &e, 0) == pdTRUE) {
         copy_status(RESULT_COPY_RUNNING, 0, 0, NULL); /* shown at once; the task counts */
     }
+}
+
+void result_copy_card(void)
+{
+#if CONFIG_RESULT_CARD
+    const event_t e = {.id = EV_COPY_CARD};
+    if (s_q && xQueueSend(s_q, &e, 0) == pdTRUE) {
+        lock();
+        s_st.copy_card = true;
+        unlock();
+        copy_status(RESULT_COPY_RUNNING, 0, 0, NULL);
+    }
+#endif
+}
+
+void result_card_eject(void)
+{
+#if CONFIG_RESULT_CARD
+    const event_t e = {.id = EV_CARD_EJECT};
+    if (s_q) {
+        (void)xQueueSend(s_q, &e, 0);
+    }
+#endif
 }
 
 void result_flash_guard(bool (*erase_begin)(void), void (*erase_end)(void), bool (*pdo)(void))
@@ -1065,6 +1485,21 @@ static int cmd_res(int argc, char **argv)
         vTaskDelay(pdMS_TO_TICKS(1000));
     } else if (strcmp(op, "reset") == 0) {
         result_counter_reset();
+#if CONFIG_RESULT_CARD
+    } else if (strcmp(op, "card") == 0 && (on || off)) {
+        cfg.save_card = on;
+        ESP_ERROR_CHECK_WITHOUT_ABORT(result_cfg_set(&cfg));
+    } else if (strcmp(op, "card") == 0 && argc == 3 && strcmp(argv[2], "eject") == 0) {
+        result_card_eject();
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    } else if (strcmp(op, "card") == 0 && argc == 3 && strcmp(argv[2], "copy") == 0) {
+        result_copy_card();
+        vTaskDelay(pdMS_TO_TICKS(500));
+    } else if (strcmp(op, "card") == 0 && argc == 3 && strcmp(argv[2], "test") == 0) {
+        const event_t e = {.id = EV_CARD_TEST};
+        (void)xQueueSend(s_q, &e, 0);
+        vTaskDelay(pdMS_TO_TICKS(1500));
+#endif
     } else if (strcmp(op, "copy") == 0 && argc == 3 && (strcmp(argv[2], "new") == 0 || strcmp(argv[2], "all") == 0)) {
         result_copy(argv[2][0] == 'a');
         vTaskDelay(pdMS_TO_TICKS(500));
@@ -1073,27 +1508,12 @@ static int cmd_res(int argc, char **argv)
         const struct tm tm = {.tm_year = y - 1900, .tm_mon = mo - 1, .tm_mday = d, .tm_hour = h, .tm_min = mi, .tm_sec = s};
         ESP_ERROR_CHECK_WITHOUT_ABORT(machine_clock_set_local(&tm));
     } else if (strcmp(op, "test") == 0) { /* a made-up line, to check the disk without the machine; not counted */
-        static EXT_RAM_BSS_ATTR inspect_status_t is;
-        static EXT_RAM_BSS_ATTR inspect_recipe_t ir;
-        memset(&is, 0, sizeof(is));
-        inspect_recipe_init(&ir, "TEST");
-        ir.n_points = 2;
-        is.verdict = INSPECT_V_NG;
-        is.res[0] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_NG, .mode = INSPECT_MODE_CLICK,
-                                       .click = true, .click_a_gf = 180.0f, .click_b_gf = 108.0f, .click_pct = 40.0f};
-        is.res[1] = (inspect_result_t){.status = INSPECT_RES_DONE, .verdict = INSPECT_V_MEASURED,
-                                       .mode = INSPECT_MODE_LINEAR, .peak_gf = 605.0f, .travel_mm = 1.0f};
         lock();
         if (s_st.waiting < RESULT_WAIT_MAX) {
             result_rec_t *r = &s_wait[(s_head + s_st.waiting) % RESULT_WAIT_MAX];
             memset(r, 0, sizeof(*r));
-            if (machine_clock_valid()) {
-                const time_t t = time(NULL);
-                localtime_r(&t, &r->local);
-            }
             memcpy(r->qr, s_st.qr, sizeof(r->qr));
-            result_rec_points(r, &ir, &is);
-            r->counter = s_st.total;
+            test_record(r);
             s_st.waiting++;
         }
         unlock();
@@ -1107,6 +1527,10 @@ static int cmd_res(int argc, char **argv)
                "res test                     write a made-up line (TEST) to the disk\n"
                "res eject | reset            release the disk | counter to 0\n"
                "res copy new|all             the history in flash to the disk, folder HISTORY\n"
+#if CONFIG_RESULT_CARD
+               "res card on|off              write every result to the memory card\n"
+               "res card copy|eject|test     its files to the USB disk, folder RESULTS | release it | a made-up line\n"
+#endif
                "res clock YYYY-MM-DD HH:MM[:SS]\n");
         return 1;
     }
@@ -1118,6 +1542,12 @@ static int cmd_res(int argc, char **argv)
     printf("USB disk %s%s, %" PRIu32 " of %" PRIu32 " MB free | file \"%s\", %" PRIu32 " written, %" PRIu32 " waiting, %" PRIu32
            " lost\n", disk[st.disk & 3], st.write_error ? ", WRITE ERROR" : "", st.free_mb, st.total_mb, st.file, st.written,
            st.waiting, st.lost);
+    if (st.card_fitted) {
+        printf("Memory card: saving %s, %s%s, %" PRIu32 " of %" PRIu32 " MB free | file \"%s\", %" PRIu32 " written, %" PRIu32
+               " waiting\n", cfg.save_card ? "on" : "off", disk[st.card & 3],
+               st.card_full ? ", FULL" : st.card_error ? ", WRITE ERROR" : "", st.card_free_mb, st.card_total_mb,
+               st.card_file, st.card_written, st.card_waiting);
+    }
     char t[32] = "not set";
     if (machine_clock_valid()) {
         const time_t now = time(NULL);
@@ -1136,7 +1566,7 @@ static int cmd_res(int argc, char **argv)
                st.hist_last.tm_mday);
     }
     static const char *const copy[] = {"idle", "running", "done", "FAILED"};
-    printf("Copy (%s): %s, %" PRIu32 " of %" PRIu32 "%s%s\n", st.copy_all ? "all" : "new", copy[st.copy & 3],
+    printf("Copy (%s): %s, %" PRIu32 " of %" PRIu32 "%s%s\n", st.copy_card ? "card" : st.copy_all ? "all" : "new", copy[st.copy & 3],
            st.copy_done, st.copy_total, st.copy_why[0] ? ": " : "", st.copy_why);
     return 0;
 }
@@ -1151,6 +1581,11 @@ esp_err_t result_start(void)
         c.baud <= 115200) {
         s_cfg = (result_cfg_t){.save_usb = c.save_usb, .need_qr = c.need_qr, .baud = c.baud};
     }
+#if CONFIG_RESULT_CARD
+    card_blob_t k;
+    s_cfg.save_card = machine_store_load(KEY_CARD, &k, sizeof(k)) != ESP_OK || k.version != CARD_VERSION || k.save;
+    s_st.card_fitted = true;
+#endif
     cnt_blob_t n;
     if (machine_store_load(KEY_CNT, &n, sizeof(n)) == ESP_OK && n.version == CNT_VERSION) {
         s_st.total = n.total;

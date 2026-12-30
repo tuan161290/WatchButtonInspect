@@ -14,8 +14,8 @@ static const char *TAG = "hmi_theme";
  *   Selawik 1.01 Regular and Semibold (Microsoft, OFL with the reserved name Selawik, so used as
  *     shipped: Selawik-LICENSE.txt). Microsoft's open stand-in for Segoe UI, which may not be
  *     embedded; same metrics, digits of one width.
- *   OpenSansExtra: the characters Selawik lacks (the minus sign), cut from Open Sans 3.003 (OFL,
- *     OFL.txt) by tools/hmi_icons/make_fonts.py; the fallback of the Selawik fonts.
+ *   OpenSansExtra: the characters Selawik lacks (the minus sign, Vietnamese letters), cut from Open Sans
+ *     3.003 (OFL, OFL.txt) by tools/hmi_icons/make_fonts.py; the fallback of the Selawik fonts.
  *   FluentIcons Regular and Filled: the icons (hmi_icon.c). */
 #define FONT_FILE(sym, file)                                                                                   \
     extern const uint8_t sym##_start[] asm("_binary_" file "_start");                                         \
@@ -44,8 +44,8 @@ static const struct {
 } s_files[F_KINDS] = {
     [F_TEXT] = {selawik_regular_start, selawik_regular_end, 128, "Selawik"},
     [F_TEXT_SEMI] = {selawik_semibold_start, selawik_semibold_end, 128, "Selawik Semibold"},
-    [F_EXTRA] = {extra_regular_start, extra_regular_end, 4, "Open Sans extra"},
-    [F_EXTRA_SEMI] = {extra_semibold_start, extra_semibold_end, 4, "Open Sans extra Semibold"},
+    [F_EXTRA] = {extra_regular_start, extra_regular_end, 64, "Open Sans extra"},
+    [F_EXTRA_SEMI] = {extra_semibold_start, extra_semibold_end, 64, "Open Sans extra Semibold"},
     [F_ICON] = {fluent_regular_start, fluent_regular_end, 16, "Fluent icons"},
     [F_ICON_FILLED] = {fluent_filled_start, fluent_filled_end, 16, "Fluent icons filled"},
 };

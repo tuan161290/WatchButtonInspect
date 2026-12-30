@@ -19,9 +19,8 @@
  *                       closed again: inspect_emergency(false), then Reset and ORG.
  *   WATCH               no cycle starts without a watch in the fixture (switchable, panel_cfg_t).
  *   OK / NG lamp        result of the last cycle, until the next run starts.
- *   START lamp          on while a cycle runs, off otherwise (no "ready" blinking: user, 2026-12-06).
+ *   START lamps         left and right: on while a cycle runs, off otherwise (no "ready" blinking: user, 2026-12-06).
  *   STOP lamp           on while nothing runs, blinking fast on an error or the emergency stop.
- *   RESET lamp          blinking fast when an error waits for Reset (not while EMG STOP is open).
  *   BUZZER              OK: one short beep; NG: three beeps; error: beeps for 5 s or until RESET/STOP.
  *   CLAMP, FIX          follow the sequence (inspect_seq.h) and STOP, on the outputs set by 'mio clamp'
  *                       and 'mio fix' (panel_cfg_t; first machine OUT12 and OUT14; second machine no
@@ -62,22 +61,26 @@
 extern "C" {
 #endif
 
-typedef enum { /* in the order of the channels */
+typedef enum {
     PANEL_IN_EMG,
     PANEL_IN_START_L,
     PANEL_IN_START_R,
     PANEL_IN_STOP,
     PANEL_IN_RESET,
     PANEL_IN_WATCH,
+    PANEL_IN_B1, /*!< Clamp 1 (CLAMP solenoid) closed */
+    PANEL_IN_B2, /*!< Clamp 1 open */
+    PANEL_IN_B3, /*!< Clamp 2 (FIX solenoid) closed */
+    PANEL_IN_B4, /*!< Clamp 2 open */
     PANEL_IN_COUNT,
 } panel_in_t;
 
 typedef enum {
     PANEL_OUT_OK,
     PANEL_OUT_NG,
-    PANEL_OUT_START_LAMP,
+    PANEL_OUT_START_LAMP, /*!< Lamp of the left START button */
     PANEL_OUT_STOP_LAMP,
-    PANEL_OUT_RESET_LAMP,
+    PANEL_OUT_START_R_LAMP,
     PANEL_OUT_BUZZER,
     PANEL_OUT_CLAMP,
     PANEL_OUT_FIX,
@@ -92,6 +95,7 @@ typedef struct {
     bool buzzer;     /*!< Default on */
     int8_t fix_ch;   /*!< IO board output of the FIX solenoid, -1: not wired */
     int8_t clamp_ch; /*!< IO board output of the CLAMP solenoid, -1: not wired */
+    bool clamp_sw;   /*!< The clamps have sensors, B1 to B4: a run waits for them (default) */
 } panel_cfg_t;
 
 typedef struct {
@@ -188,6 +192,9 @@ void panel_lamp_test(unsigned ms);
 esp_err_t panel_force_mode(bool on);
 /** Set a forced output. ESP_ERR_INVALID_STATE when force mode is off; ESP_ERR_NOT_SUPPORTED for the
  *  brake, which always follows its own rule. */
+/** Force mode: one OUT terminal of the IO board by its number, also one that nothing uses (user, 2026-12-28: to
+ *  check the wiring). ESP_ERR_NOT_SUPPORTED: the brake, and the board's own lamps on OUT13 and OUT15. */
+esp_err_t panel_force_ch(int ch, bool on);
 esp_err_t panel_force_set(panel_out_t o, bool on);
 
 const char *panel_in_name(panel_in_t i);

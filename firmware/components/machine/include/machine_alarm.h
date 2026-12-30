@@ -25,9 +25,10 @@ extern "C" {
 #define MACHINE_ALARM_ACTIVE_MAX  32
 #define MACHINE_ALARM_HISTORY_MAX 100
 #define MACHINE_ALARM_CODE_LEN    8
-#define MACHINE_ALARM_TITLE_LEN   48
-#define MACHINE_ALARM_SOURCE_LEN  64
-#define MACHINE_ALARM_CAUSE_LEN   128
+/* bytes; UTF-8; sized for Vietnamese, up to 3 bytes a letter */
+#define MACHINE_ALARM_TITLE_LEN   80
+#define MACHINE_ALARM_SOURCE_LEN  96
+#define MACHINE_ALARM_CAUSE_LEN   240
 
 typedef enum {
     MACHINE_ALARM_ERROR,   /*!< Stops the machine */

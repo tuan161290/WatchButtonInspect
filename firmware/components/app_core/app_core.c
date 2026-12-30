@@ -247,7 +247,7 @@ static bool accept_scan(const char *who)
     s_have_saved = true;
     ESP_LOGW(TAG, "Topology saved: %u slave(s). The bus restarts; home every axis before running.",
              (unsigned)s_saved.n_slaves);
-    snprintf(s_view_msg, sizeof(s_view_msg), "Topology saved: %u slave(s). Home every axis before running.",
+    snprintf(s_view_msg, sizeof(s_view_msg), "Topology saved: %u device(s). Press ORG before running.",
              (unsigned)s_saved.n_slaves);
     return true;
 }
@@ -599,7 +599,7 @@ static void ecat_task(void *arg)
             if (bring_up_to_op()) {
                 cyclic_loop();
             } else {
-                view_message("The bus did not reach OP: see the console log.");
+                view_message("EtherCAT did not start: check the power and cable of every drive.");
             }
 #else
             ESP_LOGI(TAG, "Topology OK. APP_ECAT_GO_OP is disabled: staying in PRE-OP.");

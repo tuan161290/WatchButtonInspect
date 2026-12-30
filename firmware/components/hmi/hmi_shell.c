@@ -1,49 +1,58 @@
 /*
- * Shell of every page: v3, the Windows 11 look of the canvas mockup "v3" (user, 2026-12-07: "thanh
- * thoát như Windows"; 2026-12-08: no PIN, so no user button and no locks):
- *   the company logo, its mark over its name, in the top-left corner over the rail (the user's boss,
- *   2026-12-14); while the rail is hidden a smaller one at the left of the title bar;
- *   title bar 800x44 on Mica, kept to what is needed (user, 2026-12-13): the menu button, which hides
- *   and shows the rail (the user's boss, 2026-12-14; a dot on it while hidden and alarms are listed);
- *   since 2026-12-15 the rail is locked (user): hidden at start, the menu button asks a password to
- *   show it, and it hides again on Home, on the menu button, or after LOCK_IDLE_MS without a touch;
- *   the machine name (user, 2026-12-14: set in Settings, kept in the machine store; the X, Y and A
- *   positions of 2026-12-07 were taken off then) and the date and time (user, 2026-12-08: always
- *   shown, "Set clock" in amber until it is set; a tap sets it). The machine state pill (Home shows the state), the Timers button (now in
- *   Settings > Impact press) and the EtherCAT and IO board icons (their faults are alarms) were taken
- *   off; text a size smaller since 2026-12-14 ("thanh thoát");
- *   navigation rail 76 px under the logo, as the Microsoft Store: icon over label, the selected item
- *   filled with an accent pill and a filled accent icon; Home, Teaching, Manual, and Alarms and
- *   Settings at the bottom (the IO monitor is a Settings sub-page). Hidden, the page takes its place;
- *   the page on the content layer: lighter than Mica, a stroke and a rounded corner at its top left.
+ * Shell of every page (user, 2026-12-27: AUTO and MANUAL apart; from the shell of the watch button machine,
+ * the Windows 11 look of its mockup "v3").
+ *
+ * Title bar: the company logo, the switch AUTO | MANUAL, the machine name (set in Settings, kept in the machine
+ * store), time and date (a tap sets them; "Set clock" on red until they are set).
+ *
+ * AUTO, for the operator: grey bar, no menu. The page is Home; "Results" and "Alarms" (with the number of
+ * alarms) open their page and turn into "Back". A cycle that starts brings Home back.
+ *
+ * MANUAL, for the technician: amber bar with "START locked", and the menu at the left: Jog, Teach, Results, Alarms, Settings. It opens with the password (user, 2026-12-15: the menu is locked) and closes after
+ * LOCK_IDLE_MS without a touch; the machine stays in MANUAL then, Home says so, and MANUAL asks the password
+ * again.
+ *
+ * The mode itself is kept by components/inspect (inspect_auto_set(): only while the machine stands still); a
+ * refusal is explained in a dialog. An error, axes not homed or points not taught do not keep anyone in MANUAL
+ * (user, 2026-12-27): Home says what is missing, and START stays refused until it is done. The console can
+ * change the mode too, so the shell follows inspect_auto().
+ *
+ * The page lies on the content layer: a stroke and a rounded corner at its top left.
  */
 
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include "esp_attr.h"
 #include "esp_lvgl_port.h"
 #include "hmi_internal.h"
+#include "inspect.h"
 #include "machine_store.h"
 #include "machine_alarm.h"
 #include "machine_clock.h"
+#include "panel.h"
 
-#define NAV_ITEM_W    HMI_S(64)
-#define NAV_ITEM_H    HMI_S(58)
-#define NAV_ICON      HMI_S(22)
-#define NAV_LABEL_PX  HMI_S(13)
-#define DATE_PX       HMI_S(16)
-#define NAME_PX       HMI_S(16)
+#define NAV_ITEM_W    HMI_S(65)
+#define NAV_ITEM_H    HMI_S(60)
+#define NAV_ICON      HMI_S(20)
+#define NAV_LABEL_PX  HMI_S(12)
+#define DATE_PX       HMI_S(10)
+#define NAME_PX       HMI_S(15)
 #define LAYER_RADIUS  HMI_S(8)
-#define LOGO_TOP      HMI_S(5)  /* the corner logo, from the top of the screen */
-#define MENU_BTN      HMI_S(36) /* the menu button, square */
-#define LOCK_IDLE_MS  (5 * 60 * 1000) /* the open menu locks again after this long without a touch */
+#define MODE_W        HMI_S(88) /* AUTO, MANUAL */
+#define MODE_H        HMI_S(30)
+#define BAR_BTN_H     HMI_S(32) /* Results, Alarms */
+#define BAR_PX        HMI_S(13)
+#define AMBER         0xB06C00  /* MANUAL */
+#define AMBER_LINE    0xD08A00
+#define AMBER_NAV     0xFFE7AD  /* the menu item of the page shown */
+#define LOCK_IDLE_MS  (5 * 60 * 1000) /* the menu closes after this long without a touch */
 #define PW_KEY        "hmi_pw"
 #define PW_VERSION    1
 #define PW_DEFAULT    "1324" /* user, 2026-12-15 */
 
 typedef struct {
     lv_obj_t *obj;
-    lv_obj_t *indicator;
     lv_obj_t *icon;
     lv_obj_t *label;
 } nav_item_t;
@@ -52,23 +61,42 @@ static const struct {
     const char *name;
     hmi_icon_t icon;
 } s_pages[HMI_PAGE_COUNT] = {
-    [HMI_PAGE_MAIN] = {"Home", HMI_ICON_PLAY_CIRCLE},
+    [HMI_PAGE_MAIN] = {"", HMI_ICON_PLAY_CIRCLE}, /* AUTO: not in the menu */
     [HMI_PAGE_RESULTS] = {"Results", HMI_ICON_HISTORY},
-    [HMI_PAGE_TEACH] = {"Teaching", HMI_ICON_TARGET},
-    [HMI_PAGE_JOG] = {"Manual", HMI_ICON_MOVE},
+    [HMI_PAGE_TEACH] = {"Teach", HMI_ICON_TARGET},
+    [HMI_PAGE_JOG] = {"Jog", HMI_ICON_MOVE},
     [HMI_PAGE_ALARMS] = {"Alarms", HMI_ICON_BELL},
     [HMI_PAGE_SETTINGS] = {"Settings", HMI_ICON_GEAR},
 };
 
+/* The menu of MANUAL, top to bottom */
+static const uint8_t s_menu[] = {HMI_PAGE_JOG, HMI_PAGE_TEACH, HMI_PAGE_RESULTS, HMI_PAGE_ALARMS, HMI_PAGE_SETTINGS};
+#define MENU_N (int)(sizeof(s_menu) / sizeof(s_menu[0]))
+
+/* A number of alarms: on the menu item and on the button of the title bar */
+typedef struct {
+    lv_obj_t *obj, *label;
+} badge_t;
+
+/* Results and Alarms in the title bar */
+typedef struct {
+    lv_obj_t *obj, *icon, *label;
+    hmi_page_t page;
+} bar_btn_t;
+
 static nav_item_t s_nav[HMI_PAGE_COUNT];
-static lv_obj_t *s_badge, *s_badge_label; /* alarm count on the Alarms item */
-static lv_obj_t *s_page_area;
-static lv_obj_t *s_rail, *s_corner_logo, *s_brand, *s_bar_logo, *s_menu_dot;
-static bool s_rail_shown; /* the rail is locked (hidden) until the password is given */
+static badge_t s_badge[2]; /* menu, title bar */
+static bar_btn_t s_bar_btn[2];
+static lv_obj_t *s_page_area, *s_rail, *s_bar;
+static lv_obj_t *s_mode_btn[2], *s_mode_label[2]; /* AUTO, MANUAL */
+static lv_obj_t *s_locked; /* "START locked" */
+static lv_obj_t *s_sensor_off; /* AUTO with the check of the phone sensor off (MANUAL > Jog) */
+static int8_t s_mode_shown = -1; /* 1 AUTO, 0 MANUAL, -1 not drawn yet */
+static bool s_rail_shown; /* the menu is open: the password was given */
 static hmi_page_t s_page = HMI_PAGE_COUNT + 1; /* none yet */
 static lv_obj_t *s_date, *s_clock;
+#define CLOCK_ASK_MS 4000
 static int s_clock_set = -1; /* what s_clock shows: 1 the time, 0 "Set clock", -1 nothing yet */
-static bool s_auto, s_running;
 
 /* The machine name in the title bar; set in Settings, kept in the machine store */
 #define NAME_KEY     "hmi_name"
@@ -84,6 +112,8 @@ typedef struct {
 static char s_name_text[HMI_MACHINE_NAME_MAX + 1];
 static lv_obj_t *s_name;
 
+static EXT_RAM_BSS_ATTR inspect_view_t s_v;
+
 /* The password of the menu, kept in the machine store; PW_DEFAULT until it is changed */
 typedef struct {
     uint8_t version;
@@ -93,10 +123,10 @@ static char s_pw[HMI_MENU_PW_MAX + 1];
 
 /* ---- Title bar ---- */
 
-/* Date and time; "Set clock" in amber until the clock is set */
+/* Date and time; "Set clock" on red until the clock is set, also while the machine runs (user, 2026-12-29) */
 static void update_clock(void)
 {
-    char t[12] = "Set clock", d[16] = "";
+    char t[16] = "Set clock", d[16] = "";
     const int set = machine_clock_valid();
     if (set) {
         const time_t now = time(NULL);
@@ -109,7 +139,13 @@ static void update_clock(void)
     hmi_set_text(s_clock, t);
     if (set != s_clock_set) {
         s_clock_set = set;
-        lv_obj_set_style_text_color(s_clock, HMI_C(set ? HMI_TEXT : HMI_CAUTION), 0);
+        lv_obj_set_style_text_color(s_clock, HMI_C(set ? HMI_TEXT : HMI_WHITE), 0);
+        lv_obj_set_style_bg_color(s_clock, HMI_C(HMI_CRITICAL), 0);
+        lv_obj_set_style_bg_opa(s_clock, set ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(s_clock, HMI_S(4), 0);
+        lv_obj_set_style_pad_hor(s_clock, set ? 0 : HMI_S(8), 0);
+        lv_obj_set_style_pad_ver(s_clock, set ? 0 : HMI_S(4), 0);
+        hmi_show(s_date, set);
     }
 }
 
@@ -120,45 +156,197 @@ static void clock_done_cb(const struct tm *local, void *user)
     update_clock();
 }
 
-/* A tap on the clock sets it (also in Settings > Results and USB) */
-static void clock_cb(lv_event_t *e)
+void hmi_clock_ask(void)
 {
-    (void)e;
     struct tm tm = {.tm_year = 126, .tm_mday = 1};
     if (machine_clock_valid()) {
         const time_t now = time(NULL);
         localtime_r(&now, &tm);
+    } else {
+        (void)machine_clock_last(&tm); /* only the difference is left to set */
     }
     hmi_datetime("Set date and time", &tm, clock_done_cb, NULL);
 }
 
-/* Number of alarms in the current list: a red InfoBadge with errors, amber with warnings only. */
+/* A tap on the clock sets it (also in Settings > Results and USB) */
+static void clock_cb(lv_event_t *e)
+{
+    (void)e;
+    hmi_clock_ask();
+}
+
+/* Once after a power-on that lost the time. Cancel leaves it: START works, the results have no date */
+static void clock_lost_tick(void)
+{
+    static bool done;
+    if (done || lv_tick_get() < CLOCK_ASK_MS) { /* the clock is read from the RTC after the HMI is up */
+        return;
+    }
+    if (machine_clock_valid()) {
+        done = true;
+    } else if (lv_obj_get_child_count(lv_layer_top()) == 0) {
+        done = true;
+        hmi_clock_ask();
+    }
+}
+
+/* Number of alarms in the current list: red with errors, amber with warnings only. */
 static void update_badge(void)
 {
     int total, errors;
     machine_alarm_counts(&total, &errors, NULL);
-    hmi_show(s_menu_dot, total > 0 && !s_rail_shown); /* the rail and its badge are hidden */
-    if (total == 0) {
-        hmi_show(s_badge, false);
-        return;
-    }
-    lv_obj_set_style_bg_color(s_menu_dot, HMI_C(errors ? HMI_CRITICAL : HMI_CAUTION), 0);
     char t[8];
     snprintf(t, sizeof(t), total > 99 ? "99+" : "%d", total);
-    hmi_set_text(s_badge_label, t);
-    lv_obj_set_style_bg_color(s_badge, HMI_C(errors ? HMI_CRITICAL : HMI_CAUTION), 0);
-    hmi_show(s_badge, true);
+    for (int i = 0; i < 2; i++) {
+        hmi_set_text(s_badge[i].label, t);
+        lv_obj_set_style_bg_color(s_badge[i].obj, HMI_C(errors ? HMI_CRITICAL : HMI_CAUTION), 0);
+        hmi_show(s_badge[i].obj, total > 0 && (i == 0 || s_page != HMI_PAGE_ALARMS));
+    }
+}
+
+static badge_t badge_create(lv_obj_t *parent)
+{
+    badge_t b;
+    b.obj = hmi_box(parent, LV_FLEX_FLOW_ROW, 0);
+    lv_obj_set_hidden(b.obj, true);
+    lv_obj_set_height(b.obj, HMI_S(17));
+    lv_obj_set_style_min_width(b.obj, HMI_S(17), 0);
+    lv_obj_set_style_pad_hor(b.obj, HMI_S(4), 0);
+    lv_obj_set_style_radius(b.obj, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(b.obj, HMI_C(HMI_CRITICAL), 0);
+    lv_obj_set_style_bg_opa(b.obj, LV_OPA_COVER, 0);
+    lv_obj_set_flex_align(b.obj, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    b.label = hmi_label(b.obj, "", HMI_S(12), HMI_SEMIBOLD, HMI_WHITE);
+    return b;
+}
+
+/* ---- AUTO and MANUAL ---- */
+
+/* The title bar as the mode and the page have it */
+static void bar_update(void)
+{
+    const bool automatic = inspect_auto();
+    if (s_mode_shown != (int8_t)automatic) {
+        s_mode_shown = (int8_t)automatic;
+        lv_obj_set_style_bg_color(s_bar, HMI_C(automatic ? HMI_BG : HMI_CAUTION_BG), 0);
+        lv_obj_set_style_border_width(s_bar, automatic ? 0 : HMI_S(2), 0);
+        for (int i = 0; i < 2; i++) {
+            const bool on = (i == 0) == automatic;
+            lv_obj_set_style_bg_color(s_mode_btn[i], HMI_C(i ? AMBER : HMI_ACCENT), 0);
+            lv_obj_set_style_bg_opa(s_mode_btn[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+            lv_obj_set_style_text_color(s_mode_label[i], HMI_C(on ? HMI_WHITE : HMI_TEXT_2), 0);
+        }
+        hmi_show(s_locked, !automatic);
+    }
+    panel_cfg_t pc;
+    panel_cfg_get(&pc);
+    hmi_show(s_sensor_off, automatic && !pc.use_watch);
+    for (int i = 0; i < 2; i++) { /* the operator's way to the two pages; the menu has them too */
+        const bar_btn_t *b = &s_bar_btn[i];
+        const bool open = s_page == b->page;
+        hmi_show(b->obj, !s_rail_shown);
+        hmi_icon_set(b->icon, open ? HMI_ICON_CHEVRON_LEFT : s_pages[b->page].icon);
+        hmi_set_text(b->label, open ? "Back" : s_pages[b->page].name);
+    }
+}
+
+static void bar_btn_cb(lv_event_t *e)
+{
+    const hmi_page_t page = (hmi_page_t)(uintptr_t)lv_event_get_user_data(e);
+    hmi_shell_show(s_page == page ? HMI_PAGE_MAIN : page);
+}
+
+static void say(const char *title, const char *text)
+{
+    hmi_confirm(title, text, "OK", false, NULL, NULL);
+}
+
+static const char *menu_password(void);
+
+static void unlock_cb(const char *text, void *user)
+{
+    (void)user;
+    if (text == NULL) {
+        return; /* Cancel */
+    }
+    if (strcmp(text, menu_password()) != 0) {
+        say("Wrong password", "The mode is not changed. Tap MANUAL to try again.");
+        return;
+    }
+    const char *why = "";
+    const inspect_err_t err = inspect_auto_set(false, &why);
+    if (err != INSPECT_ERR_NONE) {
+        hmi_refusal_show("Cannot change to MANUAL", err, why);
+        return;
+    }
+    hmi_shell_set_rail(true);
+    hmi_shell_show(HMI_PAGE_JOG);
+}
+
+static void to_manual_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_rail_shown) {
+        return;
+    }
+    inspect_view(&s_v);
+    if (s_v.seq.busy) {
+        say("The machine is running", "Wait until it is done or press STOP, then tap MANUAL.");
+        return;
+    }
+    hmi_text_input("Change to MANUAL", "Enter the password", "", true, 1, HMI_MENU_PW_MAX, unlock_cb, NULL);
+}
+
+static void to_auto_cb(lv_event_t *e)
+{
+    (void)e;
+    if (inspect_auto()) {
+        hmi_shell_show(HMI_PAGE_MAIN);
+        return;
+    }
+    panel_status_t p;
+    panel_status(&p);
+    if (p.force) {
+        say("Cannot change to AUTO", "The outputs are forced in Settings › IO board.\nSwitch Force outputs off first.");
+        return;
+    }
+    const char *why = "";
+    const inspect_err_t err = inspect_auto_set(true, &why);
+    if (err == INSPECT_ERR_BUSY) {
+        say("The machine is running", "Press STOP, wait until it stands still, then tap AUTO.");
+        return;
+    }
+    if (err != INSPECT_ERR_NONE) {
+        hmi_refusal_show("Cannot change to AUTO", err, why);
+        return;
+    }
+    hmi_shell_set_rail(false);
+    hmi_shell_show(HMI_PAGE_MAIN);
 }
 
 static void shell_timer_cb(lv_timer_t *t)
 {
     (void)t;
-    if (s_rail_shown && lv_display_get_inactive_time(NULL) > LOCK_IDLE_MS) { /* nobody there: lock again */
+    const bool automatic = inspect_auto();
+    static bool s_cycle; /* a cycle ran at the last tick */
+    inspect_view(&s_v);
+    const bool cycle = s_v.seq.busy && s_v.seq.run == INSPECT_RUN_CYCLE;
+    if (automatic && s_rail_shown) { /* changed on the console */
         hmi_shell_set_rail(false);
         hmi_shell_show(HMI_PAGE_MAIN);
+    } else if ((s_rail_shown || s_page != HMI_PAGE_MAIN) && !s_v.seq.busy &&
+               lv_display_get_inactive_time(NULL) > LOCK_IDLE_MS) {
+        hmi_point_details_close(); /* nobody there: the menu closes, Home comes back */
+        hmi_shell_set_rail(false);
+        hmi_shell_show(HMI_PAGE_MAIN);
+    } else if (automatic && s_page != HMI_PAGE_MAIN && cycle && !s_cycle) {
+        hmi_shell_show(HMI_PAGE_MAIN); /* a start shows its measuring; other pages can be opened after it */
     }
+    s_cycle = cycle;
+    bar_update();
     update_clock();
     update_badge();
+    clock_lost_tick();
     hmi_inspect_tick();
 }
 
@@ -177,59 +365,6 @@ static const char *menu_password(void)
     return s_pw;
 }
 
-static void unlock_cb(const char *text, void *user)
-{
-    (void)user;
-    if (text == NULL) {
-        return; /* Cancel */
-    }
-    if (strcmp(text, menu_password()) != 0) {
-        hmi_confirm("Wrong password", "The menu stays locked.", "OK", false, NULL, NULL);
-        return;
-    }
-    hmi_shell_set_rail(true);
-}
-
-/* Shown: hide (lock) the rail. Hidden: show it after the password */
-static void menu_cb(lv_event_t *e)
-{
-    (void)e;
-    if (s_rail_shown) {
-        hmi_shell_set_rail(false);
-        return;
-    }
-    hmi_text_input("Menu locked", "Enter the password to open the menu", "", true, 1, HMI_MENU_PW_MAX, unlock_cb,
-                   NULL);
-}
-
-/* The menu button: three bars (Fluent's "navigation" icon is not in the icon font), a dot for alarms */
-static void menu_button_create(lv_obj_t *bar)
-{
-    lv_obj_t *menu = hmi_box(bar, -1, 0);
-    lv_obj_set_size(menu, MENU_BTN, MENU_BTN);
-    lv_obj_set_clickable(menu, true);
-    lv_obj_set_ext_click_area(menu, HMI_S(6));
-    lv_obj_set_style_radius(menu, HMI_S(6), 0);
-    lv_obj_set_style_bg_color(menu, HMI_C(HMI_SUBTLE), 0);
-    lv_obj_set_style_bg_opa(menu, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_opa(menu, LV_OPA_COVER, LV_STATE_PRESSED);
-    lv_obj_add_event_cb(menu, menu_cb, LV_EVENT_CLICKED, NULL);
-    for (int i = 0; i < 3; i++) {
-        lv_obj_t *l = hmi_box(menu, -1, 0);
-        lv_obj_set_size(l, HMI_S(16), HMI_S(2));
-        lv_obj_set_style_radius(l, HMI_S(1), 0);
-        lv_obj_set_style_bg_color(l, HMI_C(HMI_TEXT), 0);
-        lv_obj_set_style_bg_opa(l, LV_OPA_COVER, 0);
-        lv_obj_align(l, LV_ALIGN_CENTER, 0, (i - 1) * HMI_S(5));
-    }
-    s_menu_dot = hmi_box(menu, -1, 0);
-    lv_obj_set_size(s_menu_dot, HMI_S(9), HMI_S(9));
-    lv_obj_align(s_menu_dot, LV_ALIGN_TOP_RIGHT, -HMI_S(4), HMI_S(4));
-    lv_obj_set_style_radius(s_menu_dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_opa(s_menu_dot, LV_OPA_COVER, 0);
-    lv_obj_set_hidden(s_menu_dot, true);
-}
-
 /* The machine name in the title bar: one line at the full size if it fits, else two lines, a size smaller
  * when two at the full size do not fit in the bar; what still does not fit ends in dots (2026-12-15: names
  * up to 64 characters) */
@@ -240,7 +375,7 @@ static void name_fit(void)
     }
     static const struct {
         int px, lines;
-    } k[] = {{NAME_PX, 1}, {NAME_PX, 2}, {HMI_S(14), 2}, {HMI_S(12), 2}};
+    } k[] = {{NAME_PX, 1}, {HMI_S(13), 2}, {HMI_S(11), 2}};
     const int n = (int)(sizeof(k) / sizeof(k[0]));
     lv_label_set_long_mode(s_name, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_height(s_name, LV_SIZE_CONTENT);
@@ -262,34 +397,56 @@ static void name_fit(void)
     lv_obj_set_height(s_name, h);
 }
 
-/* Left of the title bar: the room of the corner logo over the rail, or the small logo while the rail is
- * hidden */
-static void brand_place(void)
+/* The switch of the mode: a grey track, the mode that is on filled */
+static void mode_switch_create(lv_obj_t *bar)
 {
-    lv_obj_set_hidden(s_corner_logo, !s_rail_shown);
-    lv_obj_set_hidden(s_bar_logo, s_rail_shown);
-    lv_obj_set_width(s_brand, s_rail_shown ? HMI_RAIL_W : LV_SIZE_CONTENT);
-    name_fit(); /* the room for the name changes with it */
+    static const char *const names[2] = {"AUTO", "MANUAL"};
+    lv_obj_t *track = hmi_box(bar, LV_FLEX_FLOW_ROW, 0);
+    lv_obj_set_style_pad_all(track, HMI_S(2), 0);
+    lv_obj_set_style_radius(track, HMI_S(6), 0);
+    lv_obj_set_style_bg_color(track, HMI_C(HMI_STROKE_CTRL), 0);
+    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *b = hmi_box(track, LV_FLEX_FLOW_ROW, 0);
+        lv_obj_set_size(b, MODE_W, MODE_H);
+        lv_obj_set_clickable(b, true);
+        lv_obj_set_ext_click_area(b, HMI_S(5));
+        lv_obj_set_style_radius(b, HMI_S(5), 0);
+        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_add_event_cb(b, i ? to_manual_cb : to_auto_cb, LV_EVENT_CLICKED, NULL);
+        s_mode_label[i] = hmi_label(b, names[i], HMI_S(15), HMI_SEMIBOLD, HMI_TEXT_2);
+        s_mode_btn[i] = b;
+    }
+}
+
+static void bar_btn_create(lv_obj_t *bar, int i, hmi_page_t page)
+{
+    bar_btn_t *b = &s_bar_btn[i];
+    b->page = page;
+    b->obj = hmi_control(bar, LV_SIZE_CONTENT, BAR_BTN_H);
+    lv_obj_set_style_pad_hor(b->obj, HMI_S(11), 0);
+    lv_obj_set_style_pad_column(b->obj, HMI_S(6), 0);
+    lv_obj_set_style_radius(b->obj, HMI_S(6), 0);
+    b->icon = hmi_icon(b->obj, s_pages[page].icon, HMI_S(16), HMI_TEXT);
+    b->label = hmi_label(b->obj, s_pages[page].name, BAR_PX, HMI_REGULAR, HMI_TEXT);
+    lv_obj_add_event_cb(b->obj, bar_btn_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)page);
 }
 
 static void title_bar_create(lv_obj_t *scr)
 {
-    lv_obj_t *bar = hmi_box(scr, LV_FLEX_FLOW_ROW, HMI_S(10));
+    lv_obj_t *bar = hmi_box(scr, LV_FLEX_FLOW_ROW, HMI_S(12));
+    s_bar = bar;
     lv_obj_set_size(bar, BOARD_LCD_H_RES, HMI_TITLE_H);
+    lv_obj_set_style_pad_left(bar, HMI_S(12), 0);
     lv_obj_set_style_pad_right(bar, HMI_S(14), 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_color(bar, HMI_C(AMBER_LINE), 0);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-    s_brand = hmi_box(bar, LV_FLEX_FLOW_ROW, 0);
-    lv_obj_set_height(s_brand, HMI_TITLE_H);
-    lv_obj_set_style_pad_left(s_brand, HMI_S(12), 0);
-    lv_obj_set_flex_align(s_brand, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    s_bar_logo = lv_image_create(s_brand);
-    lv_image_set_src(s_bar_logo, &hmi_logo_bar);
-    s_corner_logo = lv_image_create(scr); /* reaches below the title bar, over the top of the rail */
-    lv_image_set_src(s_corner_logo, &hmi_logo_corner);
-    lv_obj_set_pos(s_corner_logo, (HMI_RAIL_W - hmi_logo_corner.header.w) / 2, LOGO_TOP);
-    brand_place();
-    menu_button_create(bar);
+    lv_obj_t *logo = lv_image_create(bar);
+    lv_image_set_src(logo, &hmi_logo_bar);
+    mode_switch_create(bar);
 
     /* The name takes what the rest leaves: name_fit() sizes it once the clock is in */
     s_name = hmi_label(bar, hmi_machine_name(), NAME_PX, HMI_SEMIBOLD, HMI_TEXT);
@@ -297,78 +454,61 @@ static void title_bar_create(lv_obj_t *scr)
     lv_obj_set_flex_grow(s_name, 1);
     lv_obj_set_style_text_line_space(s_name, 0, 0);
 
+    s_locked = hmi_label(bar, "START locked", BAR_PX, HMI_SEMIBOLD, AMBER);
+    s_sensor_off = hmi_tag(bar, true);
+    lv_obj_set_style_text_font(lv_obj_get_child(s_sensor_off, 1), hmi_font(HMI_S(12), HMI_SEMIBOLD), 0);
+    hmi_tag_set(s_sensor_off, "Sensor: OFF", 0xFFE08A, HMI_CAUTION);
+    bar_btn_create(bar, 0, HMI_PAGE_RESULTS);
+    bar_btn_create(bar, 1, HMI_PAGE_ALARMS);
+    s_badge[1] = badge_create(s_bar_btn[1].obj);
+
     /* The clock, the full height of the bar to be easy to tap */
-    lv_obj_t *clock = hmi_box(bar, LV_FLEX_FLOW_ROW, HMI_S(10));
-    lv_obj_set_height(clock, HMI_TITLE_H);
-    lv_obj_set_style_pad_left(clock, HMI_S(14), 0);
+    lv_obj_t *clock = hmi_box(bar, LV_FLEX_FLOW_COLUMN, -HMI_S(2));
+    lv_obj_set_height(clock, LV_PCT(100));
     lv_obj_set_clickable(clock, true);
-    lv_obj_set_flex_align(clock, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_align(clock, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
+    s_clock = hmi_label(clock, "", HMI_S(16), HMI_SEMIBOLD, HMI_TEXT);
     s_date = hmi_label(clock, "", DATE_PX, HMI_REGULAR, HMI_TEXT_2);
-    s_clock = hmi_label(clock, "", HMI_S(18), HMI_SEMIBOLD, HMI_TEXT);
     lv_obj_add_event_cb(clock, clock_cb, LV_EVENT_CLICKED, NULL);
-    name_fit();
 }
 
-/* ---- Navigation rail ---- */
+/* ---- The menu of MANUAL ---- */
 
 static void nav_clicked_cb(lv_event_t *e)
 {
-    const hmi_page_t page = (hmi_page_t)(uintptr_t)lv_event_get_user_data(e);
-    if (page == HMI_PAGE_MAIN) { /* back to production: the menu locks again */
-        hmi_shell_set_rail(false);
-    }
-    hmi_shell_show(page);
+    hmi_shell_show((hmi_page_t)(uintptr_t)lv_event_get_user_data(e));
 }
 
 static void nav_item_create(nav_item_t *it, lv_obj_t *rail, hmi_page_t page)
 {
-    it->obj = hmi_box(rail, LV_FLEX_FLOW_COLUMN, HMI_S(3));
+    it->obj = hmi_box(rail, LV_FLEX_FLOW_COLUMN, HMI_S(4));
     lv_obj_set_clickable(it->obj, true);
     lv_obj_set_size(it->obj, NAV_ITEM_W, NAV_ITEM_H);
     lv_obj_set_style_radius(it->obj, HMI_S(6), 0);
-    lv_obj_set_style_bg_color(it->obj, HMI_C(HMI_SUBTLE), 0);
+    lv_obj_set_style_bg_color(it->obj, HMI_C(AMBER_NAV), 0);
+    lv_obj_set_style_bg_color(it->obj, HMI_C(HMI_SUBTLE), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(it->obj, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(it->obj, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_flex_align(it->obj, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_add_event_cb(it->obj, nav_clicked_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)page);
 
-    it->indicator = hmi_box(it->obj, -1, 0);
-    lv_obj_set_ignore_layout(it->indicator, true);
-    lv_obj_set_hidden(it->indicator, true);
-    lv_obj_set_size(it->indicator, HMI_S(3), HMI_S(16));
-    lv_obj_set_pos(it->indicator, 0, (NAV_ITEM_H - HMI_S(16)) / 2);
-    lv_obj_set_style_radius(it->indicator, HMI_S(2), 0);
-    lv_obj_set_style_bg_color(it->indicator, HMI_C(HMI_ACCENT), 0);
-    lv_obj_set_style_bg_opa(it->indicator, LV_OPA_COVER, 0);
-
-    it->icon = hmi_icon(it->obj, s_pages[page].icon, NAV_ICON, HMI_TEXT);
+    it->icon = hmi_icon(it->obj, s_pages[page].icon, NAV_ICON, HMI_TEXT_2);
     it->label = hmi_label(it->obj, s_pages[page].name, NAV_LABEL_PX, HMI_REGULAR, HMI_TEXT_2);
 
-    if (page == HMI_PAGE_ALARMS) { /* InfoBadge at the top right of the icon */
-        s_badge = hmi_box(it->obj, LV_FLEX_FLOW_ROW, 0);
-        lv_obj_set_ignore_layout(s_badge, true);
-        lv_obj_set_hidden(s_badge, true);
-        lv_obj_set_pos(s_badge, NAV_ITEM_W / 2 + HMI_S(2), HMI_S(5));
-        lv_obj_set_height(s_badge, HMI_S(17));
-        lv_obj_set_style_min_width(s_badge, HMI_S(17), 0);
-        lv_obj_set_style_pad_hor(s_badge, HMI_S(4), 0);
-        lv_obj_set_style_radius(s_badge, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(s_badge, HMI_C(HMI_CRITICAL), 0);
-        lv_obj_set_style_bg_opa(s_badge, LV_OPA_COVER, 0);
-        lv_obj_set_flex_align(s_badge, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        s_badge_label = hmi_label(s_badge, "", HMI_S(13), HMI_SEMIBOLD, HMI_WHITE);
+    if (page == HMI_PAGE_ALARMS) { /* at the top right of the icon */
+        s_badge[0] = badge_create(it->obj);
+        lv_obj_set_ignore_layout(s_badge[0].obj, true);
+        lv_obj_set_pos(s_badge[0].obj, NAV_ITEM_W / 2 + HMI_S(2), HMI_S(5));
     }
 }
 
 static void nav_select(hmi_page_t page)
 {
-    for (int i = 0; i < HMI_PAGE_COUNT; i++) {
-        nav_item_t *it = &s_nav[i];
-        bool sel = i == (int)page;
+    for (int i = 0; i < MENU_N; i++) {
+        nav_item_t *it = &s_nav[s_menu[i]];
+        const bool sel = s_menu[i] == page;
         lv_obj_set_style_bg_opa(it->obj, sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_set_hidden(it->indicator, !sel);
-        hmi_icon_set(it->icon, sel ? (hmi_icon_t)(s_pages[i].icon | HMI_ICON_FILLED) : s_pages[i].icon);
-        hmi_icon_set_color(it->icon, sel ? HMI_ACCENT : HMI_TEXT);
+        hmi_icon_set_color(it->icon, sel ? HMI_TEXT : HMI_TEXT_2);
         lv_obj_set_style_text_font(it->label, hmi_font(NAV_LABEL_PX, sel ? HMI_SEMIBOLD : HMI_REGULAR), 0);
         lv_obj_set_style_text_color(it->label, HMI_C(sel ? HMI_TEXT : HMI_TEXT_2), 0);
     }
@@ -376,21 +516,16 @@ static void nav_select(hmi_page_t page)
 
 static void rail_create(lv_obj_t *scr)
 {
-    lv_obj_t *rail = hmi_box(scr, LV_FLEX_FLOW_COLUMN, HMI_S(2));
+    lv_obj_t *rail = hmi_box(scr, LV_FLEX_FLOW_COLUMN, HMI_S(4));
     s_rail = rail;
     lv_obj_set_hidden(rail, !s_rail_shown);
     lv_obj_set_pos(rail, 0, HMI_TITLE_H);
     lv_obj_set_size(rail, HMI_RAIL_W, BOARD_LCD_V_RES - HMI_TITLE_H);
-    /* the items start under the corner logo */
-    lv_obj_set_style_pad_top(rail, LOGO_TOP + hmi_logo_corner.header.h + HMI_S(6) - HMI_TITLE_H, 0);
-    lv_obj_set_style_pad_bottom(rail, HMI_S(8), 0);
+    lv_obj_set_style_pad_ver(rail, HMI_S(8), 0);
     lv_obj_set_flex_align(rail, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    for (int i = HMI_PAGE_MAIN; i < HMI_PAGE_ALARMS; i++) {
-        nav_item_create(&s_nav[i], rail, (hmi_page_t)i);
+    for (int i = 0; i < MENU_N; i++) {
+        nav_item_create(&s_nav[s_menu[i]], rail, (hmi_page_t)s_menu[i]);
     }
-    hmi_spacer(rail);
-    nav_item_create(&s_nav[HMI_PAGE_ALARMS], rail, HMI_PAGE_ALARMS);
-    nav_item_create(&s_nav[HMI_PAGE_SETTINGS], rail, HMI_PAGE_SETTINGS);
 }
 
 /* ---- Public ---- */
@@ -470,28 +605,6 @@ lv_obj_t *hmi_page_header(lv_obj_t *page, const char *title, const char *caption
     return row;
 }
 
-void hmi_shell_set_status(const char *text, hmi_status_t kind)
-{
-    (void)text; /* Home shows the state large; the title bar no longer has a pill */
-    s_running = kind == HMI_STATUS_SUCCESS;
-}
-
-void hmi_shell_set_machine(bool auto_mode, bool running)
-{
-    s_auto = auto_mode;
-    hmi_shell_set_status(running ? "Running" : "Stopped", running ? HMI_STATUS_SUCCESS : HMI_STATUS_NEUTRAL);
-}
-
-bool hmi_shell_auto_mode(void)
-{
-    return s_auto;
-}
-
-bool hmi_shell_running(void)
-{
-    return s_running;
-}
-
 static void show(hmi_page_t page, bool again)
 {
     /* Selecting Settings again leaves its sub-page for the list, as in NavigationView. */
@@ -499,6 +612,8 @@ static void show(hmi_page_t page, bool again)
         return;
     }
     s_page = page;
+    bar_update();
+    update_badge();
     nav_select(page == HMI_PAGE_IO ? HMI_PAGE_SETTINGS : page); /* the IO monitor is under Settings */
     lv_obj_clean(s_page_area);
     if (page == HMI_PAGE_MAIN) {
@@ -548,9 +663,9 @@ void hmi_shell_set_rail(bool shown)
     }
     s_rail_shown = shown;
     lv_obj_set_hidden(s_rail, !shown);
-    brand_place();
     page_area_place();
-    update_badge();
+    bar_update();
+    name_fit(); /* the room for the name changes with the buttons */
     if (s_page == HMI_PAGE_MAIN) {
         hmi_shell_reshow(HMI_PAGE_MAIN); /* its charts are drawn to the width they had */
     }
@@ -632,13 +747,9 @@ void hmi_shell_create(void)
     lv_obj_set_style_pad_left(s_page_area, HMI_PAGE_PAD_H, 0);
     lv_obj_set_style_pad_right(s_page_area, HMI_PAGE_PAD_H + LAYER_RADIUS, 0);
 
-#if CONFIG_HMI_DEMO_DATA
-    hmi_shell_set_machine(true, true);
-#else
-    hmi_shell_set_machine(false, false);
-#endif
     update_clock();
     update_badge();
     lv_timer_create(shell_timer_cb, 500, NULL);
     hmi_shell_show(HMI_PAGE_MAIN);
+    name_fit();
 }

@@ -24,7 +24,7 @@
 #define DETAIL_W      HMI_S(284)
 #define GAP           HMI_S(10) /* between the columns of a row */
 #define TILE          HMI_S(36)
-#define KEY_W         HMI_S(64) /* keys of the details panel */
+#define KEY_W         HMI_S(74) /* keys of the details panel */
 #define ACK_W         HMI_S(46) /* tick button */
 #define MAX_ROWS      (MACHINE_ALARM_ACTIVE_MAX + MACHINE_ALARM_HISTORY_MAX)
 #define MAX_SHOWN     60 /* rows built at once: each is about a dozen objects */
@@ -57,7 +57,7 @@ static void stamp_text(int64_t t, bool with_date, char *out, size_t len)
     const time_t tt = (time_t)t;
     struct tm tm;
     localtime_r(&tt, &tm);
-    strftime(out, len, with_date ? "%m-%d %H:%M" : "%H:%M:%S", &tm);
+    strftime(out, len, with_date ? "%d/%m %H:%M" : "%H:%M:%S", &tm);
 }
 
 static void status_style(const machine_alarm_t *a, bool history, const char **text, uint32_t *bg, uint32_t *fg)
@@ -75,7 +75,7 @@ static void status_style(const machine_alarm_t *a, bool history, const char **te
         *fg = HMI_CRITICAL;
         break;
     case MACHINE_ALARM_ST_ACK:
-        *text = "Acknowledged";
+        *text = "Acknowledge";
         *bg = HMI_CAUTION_BG;
         *fg = HMI_CAUTION;
         break;
@@ -154,7 +154,7 @@ static void reset_cb(lv_event_t *e)
     static inspect_view_t v; /* LVGL task only */
     inspect_view(&v);
     if (v.seq.busy) {
-        hmi_confirm("Reset not done", "A run is in progress. Press Stop first, then Reset.", "OK", false, NULL, NULL);
+        hmi_confirm("Reset not done", "A run is in progress. Press STOP first, then Reset.", "OK", false, NULL, NULL);
         return;
     }
     if (v.emergency) {
@@ -211,7 +211,7 @@ static void tab_cb(lv_event_t *e)
 static void header(int n_active)
 {
     lv_obj_t *row = hmi_page_header(s_a.root, "Alarms", NULL, HMI_TEXT_2);
-    char t[24];
+    char t[48];
     snprintf(t, sizeof(t), "Active (%d)", n_active);
     const char *const tabs[2] = {t, "History"};
     lv_obj_t *bar = hmi_selector_bar(row, tabs, 2, s_history ? 1 : 0, tab_cb, NULL);
@@ -223,7 +223,7 @@ static void header(int n_active)
     lv_obj_set_style_pad_hor(b, HMI_S(12), 0);
     lv_obj_set_style_pad_column(b, HMI_S(6), 0);
     hmi_icon(b, HMI_ICON_CHECK, HMI_S(16), HMI_TEXT);
-    hmi_label(b, "Ack all", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
+    hmi_label(b, "Acknowledge all", HMI_FS_TEXT, HMI_REGULAR, HMI_TEXT);
     lv_obj_add_event_cb(b, ack_all_cb, LV_EVENT_CLICKED, NULL);
 
     b = hmi_filled_button(row, HMI_HDR_BTN_H, HMI_ACCENT, HMI_S(6));
@@ -420,13 +420,14 @@ static void build(void)
         list_row(&s_rows[i], sel == &s_rows[i]);
     }
     if (s_n > MAX_SHOWN) {
-        char t[64];
+        char t[96];
         snprintf(t, sizeof(t), "%d older entries are not shown.", s_n - MAX_SHOWN);
         hmi_label(s_a.list, t, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     }
     if (s_n == 0) {
         hmi_info_card(s_a.list, s_history ? "No history" : "No active alarms",
-                      s_history ? "Alarms that ended since start-up appear here (the history is not kept over a reset)."
+                      s_history ? "Alarms that ended since start-up appear here (the history is not kept over a "
+                                  "reset)."
                                 : "Everything is running as expected.",
                       NULL, NULL);
     }

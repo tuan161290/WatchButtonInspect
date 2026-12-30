@@ -1,18 +1,19 @@
 """Build and run the PC tests with MSVC (no board, no ESP-IDF):
 
-    seq_test  the inspection sequence (components/inspect)
+    seq_test  the inspection sequence and the guard of the jog (components/inspect)
     mb_test   the Modbus link to the IO board: the master of components/panel against the slave
               of stm32/io_board
     result_test  the result file's lines and the scanner input (components/result)
     reslog_test  the watch history in the machine's flash (components/result/result_log.c)
     chart_test the lines of the chart link to the web page on a PC (components/chartlink)
     axis_test the CiA402 axis layer (components/ecat/ecat_axis.c) against its simulated drive
+    din_test  the wiring check of the drive inputs (components/ecat/ecat_drive_in.c)
     log_test  seq_test again with the run log (components/inspect/inspect_log.c) following it;
               SEQ_LOG_PRINT=1 prints the log
 
     python firmware/test/run_test.py
 
-Exit code 0 when every check passes. The builds go to <temp>/watchbtn_test.
+Exit code 0 when every check passes. The builds go to <temp>/phonebtn_test.
 """
 import glob
 import os
@@ -23,7 +24,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 COMPS = os.path.join(HERE, "..", "components")
 IO_BOARD = os.path.join(HERE, "..", "..", "stm32", "io_board")
-BUILD = os.path.join(tempfile.gettempdir(), "watchbtn_test")
+BUILD = os.path.join(tempfile.gettempdir(), "phonebtn_test")
 
 INSPECT = os.path.join(COMPS, "inspect")
 PANEL = os.path.join(COMPS, "panel")
@@ -33,8 +34,9 @@ CHARTLINK = os.path.join(COMPS, "chartlink")
 STUBS = os.path.join(HERE, "pc_stubs")
 TESTS = [
     ("seq_test", [os.path.join(HERE, "seq_test.c"), os.path.join(INSPECT, "inspect_seq.c"),
+                  os.path.join(INSPECT, "inspect_guard.c"),
                   os.path.join(INSPECT, "inspect_recipe.c")],
-     [os.path.join(INSPECT, "include")]),
+     [os.path.join(INSPECT, "include")], ["/utf-8"]),
     ("mb_test", [os.path.join(HERE, "mb_test.c"), os.path.join(PANEL, "mb_master.c"),
                  os.path.join(IO_BOARD, "Src", "mb_slave.c")],
      [PANEL, os.path.join(IO_BOARD, "Inc")]),
@@ -50,11 +52,14 @@ TESTS = [
     ("axis_test", [os.path.join(HERE, "axis_test.c"), os.path.join(ECAT, "ecat_axis.c")],
      [STUBS, os.path.join(ECAT, "include")],
      ["/experimental:c11atomics", "/Zc:preprocessor", '/FI"%s"' % os.path.join(STUBS, "axis_compat.h")]),
+    ("din_test", [os.path.join(HERE, "din_test.c"), os.path.join(ECAT, "ecat_drive_in.c")],
+     [os.path.join(ECAT, "include")]),
     ("log_test", [os.path.join(HERE, "seq_test.c"), os.path.join(INSPECT, "inspect_seq.c"),
+                  os.path.join(INSPECT, "inspect_guard.c"),
                   os.path.join(INSPECT, "inspect_recipe.c"), os.path.join(INSPECT, "inspect_log.c"),
                   os.path.join(HERE, "log_stubs.c")],
      [os.path.join(INSPECT, "include"), INSPECT, os.path.join(ECAT, "include"), STUBS],
-     ["/DSEQ_LOG", "/Zc:preprocessor", '/FI"%s"' % os.path.join(STUBS, "log_compat.h")]),
+     ["/utf-8", "/DSEQ_LOG", "/Zc:preprocessor", '/FI"%s"' % os.path.join(STUBS, "log_compat.h")]),
 ]
 
 

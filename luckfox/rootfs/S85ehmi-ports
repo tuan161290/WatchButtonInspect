@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stock Luckfox image only: switches on SPI1 (ADS1220), UART3 (IO board) and UART6 (QR scanner) before S90ehmi, with
+# the overlay ehmi-ports.dts. The image of image/build_image.sh has them in its device tree: then this does nothing.
+DTBO=/opt/ehmi/ehmi-ports.dtbo
+D=/sys/kernel/config/device-tree/overlays/ehmi-ports
+
+[ "$1" = start ] || exit 0
+[ -e /dev/ttyAS3 ] && [ -e /dev/ttyAS6 ] && [ -e /dev/spidev1.0 ] && exit 0
+mkdir -p "$D" && cat "$DTBO" > "$D/dtbo" && echo 1 > "$D/status"
+for i in 1 2 3 4 5; do
+    [ -e /dev/ttyAS3 ] && [ -e /dev/ttyAS6 ] && [ -e /dev/spidev1.0 ] && { echo "ehmi-ports: on"; exit 0; }
+    sleep 1
+done
+echo "ehmi-ports: a port is missing"
+exit 1

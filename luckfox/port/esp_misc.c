@@ -257,7 +257,7 @@ const esp_app_desc_t *esp_app_get_description(void)
     static esp_app_desc_t d;
     if (d.version[0] == 0) {
         snprintf(d.version, sizeof(d.version), "%s", EHMI_VERSION);
-        snprintf(d.project_name, sizeof(d.project_name), "watch_button_inspect");
+        snprintf(d.project_name, sizeof(d.project_name), "phone_button_inspect");
         snprintf(d.date, sizeof(d.date), "%s", __DATE__);
         snprintf(d.time, sizeof(d.time), "%s", __TIME__);
         snprintf(d.idf_ver, sizeof(d.idf_ver), "Linux");

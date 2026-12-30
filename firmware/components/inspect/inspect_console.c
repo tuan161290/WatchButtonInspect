@@ -20,21 +20,25 @@ static EXT_RAM_BSS_ATTR inspect_recipe_t s_r;
 static EXT_RAM_BSS_ATTR inspect_view_t s_v;
 static inspect_machine_t s_m;
 
-static const char *const ROLE_KEY[INSPECT_AX_COUNT] = {"x", "a", "i"};
+static const char *const ROLE_KEY[INSPECT_AX_COUNT] = {"y", "a", "x"}; /* X presses (the Impact role; "i" too) */
 
-/* What `teach` and `pos` set: X, A, Start (Impact). */
-enum { WHAT_X, WHAT_A, WHAT_START, WHAT_ALL };
+/* What `teach` and `pos` set: Y, A, Start (X). In the order of the roles. */
+enum { WHAT_Y, WHAT_A, WHAT_START, WHAT_ALL };
 
 static void usage(void)
 {
     printf("insp                              status: state, axes, force, results of the last cycle\n"
-           "insp home                         servo on, home Impact, then X and A, go to Ready\n"
+           "insp home                         servo on, home X, then Y, go to Ready\n"
            "insp start [n]                    measure every enabled point, or point n only\n"
            "insp dry [n]                      visit the points up to standby, without touching\n"
-           "insp goto <n|load> [standby]      Impact to safe, X/A to point n (then Impact to standby,\n"
+           "insp goto <n|load> [standby]      X to safe, Y to point n (then X to standby,\n"
            "                                  the approach before Start, if 'standby')\n"
+           "insp touch <n>                    X slowly towards the phone until it touches (point n, Y stays)\n"
+           "insp back                         X back to Ready\n"
+           "insp init                         Clear errors, home if needed, go to Ready, release the phone\n"
            "insp stop | reset\n"
-           "insp hold <on|off>                fix (and clamp, if used) by hand: holds / releases the watch\n"
+           "insp auto | manual                the mode: START works in AUTO only (homed, every point taught)\n"
+           "insp hold <on|off>                fix (and clamp, if used) by hand: holds / releases the phone\n"
            "insp log [n|all|clear]            what the last run (n runs, all kept) did, step by step; kept\n"
            "                                  until the next start-up\n"
            "insp list                         the points of the active recipe\n"
@@ -42,26 +46,28 @@ static void usage(void)
            "insp ins <n> [name]               new point before point n\n"
            "insp del <n> | mv <n> <to> | name <n> <text> | on <n> | off <n>\n"
            "insp near <n> <on|off>            move from point n to n+1 by Clear near (on) or Clear far (off);\n"
-           "                                  holds while X and A of both points stay as they are now\n"
-           "insp teach <n> [x|a|start]        current position(s) into point n; default: X, A and Start\n"
+           "                                  holds while Y of both points stay as they are now\n"
+           "insp teach <n> [y|start]          current position(s) into point n; default: Y and Start\n"
            "                                  (probe just on the button)\n"
-           "insp pos <n> <x|a|start> <v>      a position of point n in the axis' unit (mm, deg or rev)\n"
+           "insp pos <n> <y|start> <v>        a position of point n in the axis' unit (mm, deg or rev)\n"
            "insp set <n|all> <key> <value>    press settings: mode (click | linear: takes the customer's travel\n"
            "                                  and limit), stroke (mm past the contact), vpress (mm/s), contact,\n"
            "                                  limit (gf), dwell (ms, Linear), repeat, clickmin (%%: OK at or above),\n"
+           "                                  clickmax (%%: OK up to it, 0: no upper limit),\n"
            "                                  drop (gf: the click), rise (gf: after B), fmin / fmax (gf: range of\n"
-           "                                  the top A, Max Force; 0 not judged), key (side 300-380 | crown\n"
-           "                                  330-410 | none)\n"
+           "                                  the top A, Max Force; 0 not judged), key (volume 300-380 |\n"
+           "                                  power 330-410 (Power, Function) | none)\n"
            "insp machine                      machine setup\n"
-           "insp machine axis <x|a|i> <name>  axis of a role (AX1 ...)\n"
-           "insp machine ready                teach Ready (HMI Teaching): Impact safe and X-A load position at once\n"
-           "insp machine safe | load          teach only Impact safe / only the X-A load position\n"
-           "insp machine clear <far|near> [off]   teach Clear far (Impact here: X and A make every move of\n"
+           "insp machine axis <x|y|a> <name>  drive of an axis (AX1 ...): X presses, Y runs along the phone; a none:\n"
+           "                                  the machine has no rotary axis A\n"
+           "insp machine ready                teach Ready (HMI Teaching): X safe and Y load position at once\n"
+           "insp machine safe | load          teach only X safe / only the Y load position\n"
+           "insp machine clear <far|near> [off]   teach Clear far (X here: Y makes every move of\n"
            "                                  a cycle) or Clear near (only the moves chosen with 'insp near') /\n"
            "                                  not used (Clear far off: back to safe; Clear near off: Clear far)\n"
-           "insp machine dir <+|->            sign of the Impact position towards the button\n"
-           "insp machine <rapid_x|rapid_a|rapid_i (%%)|settle|tare (ms)|collision (gf)|approach|search (mm)|clamp|fix (ms)> <value>\n"
-           "insp machine clamp <on|off>       the clamp solenoid holds the watch too / only fix does (default)\n"
+           "insp machine dir <+|->            sign of the X position towards the button\n"
+           "insp machine <rapid_x|rapid_y (%%)|settle|tare (ms)|collision (gf)|approach|search (mm)|clamp|fix (ms)> <value>\n"
+           "insp machine clamp <both|on|off>  clamp and fix together (default) / clamp, then fix / only fix\n"
            "insp recipe [1..%d]               show or select the recipe slot\n"
            "insp recipe name <text>\n",
            INSPECT_RECIPE_SLOTS);
@@ -93,18 +99,18 @@ static int parse_role(const char *s)
             return i;
         }
     }
-    return -1;
+    return strcasecmp(s, "i") == 0 ? INSPECT_AX_IMPACT : -1;
 }
 
 static int parse_what(const char *s)
 {
-    static const char *const key[] = {"x", "a", "start"};
+    static const char *const key[] = {"y", "a", "start"};
     for (int i = 0; i < 3; i++) {
         if (strcasecmp(s, key[i]) == 0) {
             return i;
         }
     }
-    return strcasecmp(s, "i") == 0 ? WHAT_START : -1;
+    return strcasecmp(s, "x") == 0 || strcasecmp(s, "i") == 0 ? WHAT_START : -1;
 }
 
 static int bad_point(const char *arg)
@@ -135,16 +141,21 @@ static void print_point(int i)
     const inspect_point_t *p = &s_r.pt[i];
     const inspect_press_t *q = &p->press;
     printf("%2d %-15s %s | ", i + 1, p->name, p->enabled ? "on " : "off");
-    print_pos(INSPECT_AX_X, p->pos[INSPECT_AX_X]);
-    printf(", ");
-    print_pos(INSPECT_AX_A, p->pos[INSPECT_AX_A]);
+    print_pos(INSPECT_AX_Y, p->pos[INSPECT_AX_Y]);
+    if (inspect_axis_fitted(&s_m, INSPECT_AX_A)) {
+        printf(", ");
+        print_pos(INSPECT_AX_A, p->pos[INSPECT_AX_A]);
+    }
     double upp;
     const char *unit;
     inspect_axis_scale(INSPECT_AX_IMPACT, &upp, &unit);
-    printf(" | Impact start %.3f %s, %s, at most %.3f mm past the contact\n", (double)p->pos[INSPECT_AX_IMPACT] / upp,
+    printf(" | X start %.3f %s, %s, at most %.3f mm past the contact\n", (double)p->pos[INSPECT_AX_IMPACT] / upp,
            unit, inspect_mode_text(q->mode), (double)q->stroke_mm);
     if (q->mode == INSPECT_MODE_CLICK) {
         printf("     click: OK at %.1f %% or above, ", (double)q->click_min_pct);
+        if (q->click_max_pct > 0.0f) {
+            printf("up to %.1f %%, ", (double)q->click_max_pct);
+        }
         if (q->force_min_gf > 0.0f || q->force_max_gf > 0.0f) {
             printf("Max Force %.0f..%.0f gf (%s), ", (double)q->force_min_gf, (double)q->force_max_gf,
                    *inspect_press_key_text(q) ? inspect_press_key_text(q) : "own range");
@@ -158,7 +169,7 @@ static void print_point(int i)
     printf("dwell %u ms, x%u\n", q->dwell_ms, q->repeat);
     if (p->near_next) {
         printf("     to P%d by Clear near%s\n", i + 2,
-               inspect_near_valid(&s_r, i) ? "" : ": NOT USED, X or A of these points changed since ('insp near' again)");
+               inspect_near_valid(&s_r, i) ? "" : ": NOT USED, Y of these points changed since ('insp near' again)");
     }
 }
 
@@ -197,10 +208,13 @@ static int cmd_status(void)
         }
         printf(". 'insp reset' to continue.\n");
     }
-    printf("EtherCAT %s | clamp %s, fix %s%s%s\n", s_v.bus_ok ? "OK" : "NOT RUNNING", st->clamp ? "on" : "off",
-           st->fix ? "on" : "off", s_v.no_watch ? " | NO WATCH" : "", s_v.emergency ? " | EMERGENCY STOP PRESSED" : "");
+    printf("Mode %s | EtherCAT %s | clamp %s, fix %s%s%s\n", s_v.manual ? "MANUAL (START locked)" : "AUTO", s_v.bus_ok ? "OK" : "NOT RUNNING", st->clamp ? "on" : "off",
+           st->fix ? "on" : "off", s_v.no_watch ? " | NO PHONE" : "", s_v.emergency ? " | EMERGENCY STOP PRESSED" : "");
     for (int role = 0; role < INSPECT_AX_COUNT; role++) {
         const inspect_axis_view_t *a = &s_v.ax[role];
+        if (!a->fitted) {
+            continue;
+        }
         printf("  %-6s %-6s ", inspect_axis_role_text(role), a->name);
         if (!a->present) {
             printf("not on the bus\n");
@@ -264,7 +278,7 @@ static int cmd_add(int at, const char *name)
     inspect_view(&s_v);
     int32_t pos[INSPECT_AX_COUNT];
     for (int role = 0; role < INSPECT_AX_COUNT; role++) {
-        if (!s_v.ax[role].present) {
+        if (s_v.ax[role].fitted && !s_v.ax[role].present) {
             printf("Axis %s (%s) is not on the bus: the point gets position 0 there.\n", inspect_axis_role_text(role),
                    s_v.ax[role].name);
         }
@@ -291,7 +305,7 @@ static int cmd_teach(int i, const char *which)
     }
     inspect_view(&s_v);
     for (int role = 0; role < INSPECT_AX_COUNT; role++) {
-        const bool used = what == WHAT_ALL || what == role;
+        const bool used = what == role || (what == WHAT_ALL && s_v.ax[role].fitted);
         if (used && (!s_v.ax[role].present || !s_v.ax[role].homed)) {
             printf("Axis %s (%s) is not homed: nothing taught.\n", inspect_axis_role_text(role), s_v.ax[role].name);
             return 1;
@@ -327,6 +341,8 @@ static bool set_press(inspect_press_t *q, const char *key, double v)
         inspect_press_set_mode(q, (int)v);
     } else if (strcmp(key, "clickmin") == 0) {
         q->click_min_pct = (float)v;
+    } else if (strcmp(key, "clickmax") == 0) {
+        q->click_max_pct = (float)v;
     } else if (strcmp(key, "fmin") == 0) {
         q->force_min_gf = (float)v;
     } else if (strcmp(key, "fmax") == 0) {
@@ -364,8 +380,8 @@ static int cmd_set(const char *who, const char *key, const char *value)
         }
     } else if (strcmp(key, "key") == 0) { /* key: a word, passed on as its first letter */
         const char c = (char)tolower((unsigned char)value[0]);
-        if (c != 's' && c != 'c' && c != 'n') {
-            printf("Key: side (300-380 gf), crown (330-410 gf) or none.\n");
+        if (c != 'v' && c != 'p' && c != 'n') {
+            printf("Key: volume (300-380 gf), power (Power and Function, 330-410 gf) or none.\n");
             return 1;
         }
         v = c;
@@ -391,19 +407,22 @@ static int cmd_set(const char *who, const char *key, const char *value)
 
 static void print_machine(void)
 {
-    printf("Axes: X = %s, A = %s, Impact = %s\n", s_m.axis[INSPECT_AX_X], s_m.axis[INSPECT_AX_A],
-           s_m.axis[INSPECT_AX_IMPACT]);
+    const bool has_a = inspect_axis_fitted(&s_m, INSPECT_AX_A);
+    printf("Axes: X = %s (presses), Y = %s (along the phone), A = %s\n", s_m.axis[INSPECT_AX_IMPACT],
+           s_m.axis[INSPECT_AX_Y], has_a ? s_m.axis[INSPECT_AX_A] : "none");
     printf("Ready: ");
-    print_pos(INSPECT_AX_X, s_m.load_pos[0]);
-    printf(", ");
-    print_pos(INSPECT_AX_A, s_m.load_pos[1]);
+    print_pos(INSPECT_AX_Y, s_m.load_pos[0]);
+    if (has_a) {
+        printf(", ");
+        print_pos(INSPECT_AX_A, s_m.load_pos[1]);
+    }
     printf(" (load), ");
     print_pos(INSPECT_AX_IMPACT, s_m.safe_impact);
     printf(" (safe) | towards the button: %s", s_m.impact_dir > 0 ? "+" : "-");
     if (s_m.use_clear) {
         printf("\nClear far: ");
         print_pos(INSPECT_AX_IMPACT, s_m.clear_impact);
-        printf(" (cycles back off to here between points; X and A move with Impact here)");
+        printf(" (cycles back off to here between points; Y moves with X here)");
     } else {
         printf("\nClear far: not taught (cycles back off to safe between points)");
     }
@@ -414,12 +433,17 @@ static void print_machine(void)
     } else {
         printf("\nClear near: not taught (every move by Clear far)");
     }
-    printf("\nSpeed between points: X %u %%, A %u %%, Impact %u %% of Max speed (Settings > Servo)\n",
-           s_m.rapid_pct[INSPECT_AX_X], s_m.rapid_pct[INSPECT_AX_A], s_m.rapid_pct[INSPECT_AX_IMPACT]);
+    printf("\nSpeed between points: X %u %%, Y %u %%", s_m.rapid_pct[INSPECT_AX_IMPACT], s_m.rapid_pct[INSPECT_AX_Y]);
+    if (has_a) {
+        printf(", A %u %%", s_m.rapid_pct[INSPECT_AX_A]);
+    }
+    printf(" of Max speed (Settings > Servo)\n");
     printf("Settle %u ms, tare %u ms, collision %.0f gf, standby %.3f mm before Start, contact searched up to "
            "%.3f mm past Start\n",
            s_m.settle_ms, s_m.tare_ms, (double)s_m.collision_gf, (double)s_m.approach_mm, (double)s_m.search_mm);
-    if (s_m.use_clamp) {
+    if (s_m.use_clamp == INSPECT_HOLD_TOGETHER) {
+        printf("Fixture: clamp and fix together, %u ms\n", s_m.clamp_ms > s_m.fix_ms ? s_m.clamp_ms : s_m.fix_ms);
+    } else if (s_m.use_clamp) {
         printf("Fixture: clamp %u ms, then fix %u ms\n", s_m.clamp_ms, s_m.fix_ms);
     } else {
         printf("Fixture: fix only, %u ms (clamp not used)\n", s_m.fix_ms);
@@ -442,23 +466,28 @@ static int cmd_machine(int argc, char **argv)
     }
     if (strcmp(op, "axis") == 0 && argc == 5 && parse_role(argv[3]) >= 0 && strlen(argv[4]) < INSPECT_AXIS_NAME_LEN) {
         const int role = parse_role(argv[3]);
+        const bool none = strcasecmp(argv[4], "none") == 0;
+        if (none && role != INSPECT_AX_A) {
+            printf("The machine needs this axis: only A may be 'none'.\n");
+            return 1;
+        }
         memset(s_m.axis[role], 0, sizeof(s_m.axis[role]));
-        for (size_t k = 0; argv[4][k]; k++) {
+        for (size_t k = 0; !none && argv[4][k]; k++) {
             s_m.axis[role][k] = (char)((argv[4][k] >= 'a' && argv[4][k] <= 'z') ? argv[4][k] - 32 : argv[4][k]);
         }
     } else if (strcmp(op, "ready") == 0 && argc == 3) {
         for (int role = 0; role < INSPECT_AX_COUNT; role++) {
-            if (!s_v.ax[role].present || !s_v.ax[role].homed) {
+            if (s_v.ax[role].fitted && (!s_v.ax[role].present || !s_v.ax[role].homed)) {
                 printf("Axis %s is not homed: nothing taught.\n", inspect_axis_role_text(role));
                 return 1;
             }
         }
         s_m.safe_impact = s_v.ax[INSPECT_AX_IMPACT].pos;
-        s_m.load_pos[0] = s_v.ax[INSPECT_AX_X].pos;
+        s_m.load_pos[0] = s_v.ax[INSPECT_AX_Y].pos;
         s_m.load_pos[1] = s_v.ax[INSPECT_AX_A].pos;
     } else if (strcmp(op, "safe") == 0 && argc == 3) {
         if (!s_v.ax[INSPECT_AX_IMPACT].present || !s_v.ax[INSPECT_AX_IMPACT].homed) {
-            printf("Impact is not homed: nothing taught.\n");
+            printf("X is not homed: nothing taught.\n");
             return 1;
         }
         s_m.safe_impact = s_v.ax[INSPECT_AX_IMPACT].pos;
@@ -469,19 +498,19 @@ static int cmd_machine(int argc, char **argv)
         const bool far = argv[3][0] == 'f';
         const int32_t now = s_v.ax[INSPECT_AX_IMPACT].pos;
         if (!s_v.ax[INSPECT_AX_IMPACT].present || !s_v.ax[INSPECT_AX_IMPACT].homed) {
-            printf("Impact is not homed: nothing taught.\n");
+            printf("X is not homed: nothing taught.\n");
             return 1;
         }
         if (inspect_impact_past(&s_m, now, s_m.safe_impact)) {
-            printf("Impact is behind safe here: a Clear must lie between safe and the points.\n");
+            printf("X is behind safe here: a Clear must lie between safe and the points.\n");
             return 1;
         }
         if (!far && s_m.use_clear && inspect_impact_past(&s_m, now, s_m.clear_impact)) {
-            printf("Impact is behind Clear far here: Clear near must lie in front of it.\n");
+            printf("X is behind Clear far here: Clear near must lie in front of it.\n");
             return 1;
         }
         if (far && s_m.use_near && inspect_impact_past(&s_m, s_m.near_impact, now)) {
-            printf("Impact is in front of Clear near here: Clear far must lie behind it.\n");
+            printf("X is in front of Clear near here: Clear far must lie behind it.\n");
             return 1;
         }
         if (far) {
@@ -492,19 +521,21 @@ static int cmd_machine(int argc, char **argv)
             s_m.use_near = 1;
         }
     } else if (strcmp(op, "load") == 0 && argc == 3) {
-        for (int role = INSPECT_AX_X; role <= INSPECT_AX_A; role++) {
-            if (!s_v.ax[role].present || !s_v.ax[role].homed) {
+        for (int role = INSPECT_AX_Y; role <= INSPECT_AX_A; role++) {
+            if (s_v.ax[role].fitted && (!s_v.ax[role].present || !s_v.ax[role].homed)) {
                 printf("Axis %s is not homed: nothing taught.\n", inspect_axis_role_text(role));
                 return 1;
             }
             s_m.load_pos[role] = s_v.ax[role].pos;
         }
-    } else if (strcmp(op, "clamp") == 0 && argc == 4 && (strcmp(argv[3], "on") == 0 || strcmp(argv[3], "off") == 0)) {
+    } else if (strcmp(op, "clamp") == 0 && argc == 4 &&
+               (strcmp(argv[3], "on") == 0 || strcmp(argv[3], "off") == 0 || strcmp(argv[3], "both") == 0)) {
         if (s_v.seq.clamp || s_v.seq.fix) {
-            printf("Release the watch first ('insp hold off').\n");
+            printf("Release the phone first ('insp hold off').\n");
             return 1;
         }
-        s_m.use_clamp = strcmp(argv[3], "on") == 0;
+        s_m.use_clamp = argv[3][0] == 'b' ? INSPECT_HOLD_TOGETHER
+                        : strcmp(argv[3], "on") == 0 ? INSPECT_HOLD_IN_TURN : INSPECT_HOLD_FIX;
     } else if (strcmp(op, "dir") == 0 && argc == 4 && (strcmp(argv[3], "+") == 0 || strcmp(argv[3], "-") == 0)) {
         s_m.impact_dir = argv[3][0] == '+' ? 1 : -1;
     } else if (argc == 4 && parse_num(argv[3], &v) && v >= 0) {
@@ -574,6 +605,7 @@ static int cmd_recipe(int argc, char **argv)
 static int cmd_insp(int argc, char **argv)
 {
     inspect_recipe_get(&s_r);
+    inspect_machine_get(&s_m); /* which axes it has */
     if (argc == 1) {
         return cmd_status();
     }
@@ -596,6 +628,28 @@ static int cmd_insp(int argc, char **argv)
             return bad_point(argv[2]);
         }
         return cmd_run(INSPECT_RUN_GOTO, i, argc == 4);
+    }
+    if (strcmp(op, "touch") == 0 && argc == 3) {
+        if ((i = parse_point(argv[2])) < 0) {
+            return bad_point(argv[2]);
+        }
+        return cmd_run(INSPECT_RUN_TOUCH, i, false);
+    }
+    if (strcmp(op, "back") == 0 && argc == 2) {
+        return cmd_run(INSPECT_RUN_BACK, -1, false);
+    }
+    if (strcmp(op, "init") == 0 && argc == 2) {
+        return cmd_run(INSPECT_RUN_INIT, -1, false);
+    }
+    if ((strcmp(op, "auto") == 0 || strcmp(op, "manual") == 0) && argc == 2) {
+        const char *why = "";
+        const inspect_err_t err = inspect_auto_set(op[0] == 'a', &why);
+        if (err != INSPECT_ERR_NONE) {
+            printf("Refused: %s%s%s\n", inspect_err_text(err), why[0] ? ": " : "", why);
+            return 1;
+        }
+        printf("Mode %s\n", op[0] == 'a' ? "AUTO" : "MANUAL");
+        return 0;
     }
     if (strcmp(op, "stop") == 0) {
         inspect_stop();
@@ -706,7 +760,7 @@ esp_err_t inspect_console_register(void)
 {
     static const esp_console_cmd_t cmd = {
         .command = "insp",
-        .help = "Watch button inspection: 'insp' status, 'insp home|start|dry|stop|reset', 'insp list|add|del|teach|set', "
+        .help = "Phone button inspection: 'insp' status, 'insp home|start|dry|stop|reset', 'insp list|add|del|teach|set', "
                 "'insp machine', 'insp recipe'; 'insp help' lists everything",
         .func = cmd_insp,
     };

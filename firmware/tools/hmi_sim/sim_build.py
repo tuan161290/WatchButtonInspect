@@ -1,4 +1,4 @@
-"""Build and run the HMI simulator of the watch button machine: this project's components/hmi (the
+"""Build and run the HMI simulator of the phone button machine: this project's components/hmi (the
 1024 x 600 copy of the 7" JC1060) and LVGL 9.6, compiled for the PC with MSVC (cl) from Visual Studio, rendering pages
 to PNG files (no board needed). Copied from EthercatHMI firmware/tools/hmi_sim (commit 85de0ae).
 
@@ -14,7 +14,7 @@ from FW_BUILD (default <drive>:/esp/build/jc1060), and LVGL comes from firmware/
 The machine and EtherCAT sources the simulator runs for real are this project's components/ecat
 and components/machine. Objects are
 cached in SIM_BUILD (default
-<drive>:/esp/build/watchbtn_sim7).
+<drive>:/esp/build/phonebtn_sim7).
 
 SIM_BOARD=lume renders the pages of the Luckfox Lume build instead (1280 x 720, luckfox/config/sdkconfig.h).
 LVGL_DIR names another LVGL source folder.
@@ -36,7 +36,7 @@ DRIVE = "D:" if os.path.isdir("D:/esp") else "C:"
 FW_BUILD = os.environ.get("FW_BUILD", DRIVE + "/esp/build/jc1060")
 LUME = os.environ.get("SIM_BOARD") == "lume"  # the Luckfox Lume build: 1280 x 720, luckfox/config
 LUME_CFG = os.path.normpath(os.path.join(FW, "..", "luckfox", "config"))
-BUILD = os.environ.get("SIM_BUILD", DRIVE + "/esp/build/watchbtn_sim" + ("_lume" if LUME else "7"))
+BUILD = os.environ.get("SIM_BUILD", DRIVE + "/esp/build/phonebtn_sim" + ("_lume" if LUME else "7"))
 EXE = os.path.join(BUILD, "hmi_sim.exe")
 W, H = (1280, 720) if LUME else (1024, 600)  # include/board_display.h
 
@@ -46,9 +46,9 @@ HMI_SKIP = {"hmi.c", "hmi_cpu.c", "hmi_flip.c", "hmi_screenshot.c", "hmi_touchlo
 
 # Machine code that runs unchanged in the simulator (catalog, topology rules, parameters, alarms).
 REAL = [os.path.join(FW, "components", c) for c in (
-    "ecat/ecat_catalog.c", "ecat/ecat_catalog_gen.c", "ecat/ecat_topology.c", "machine/machine_params.c",
+    "ecat/ecat_catalog.c", "ecat/ecat_catalog_gen.c", "ecat/ecat_topology.c", "ecat/ecat_drive_in.c", "machine/machine_params.c",
     "machine/machine_alarm.c")] + [os.path.join(FW, "components", "inspect", c) for c in (
-    "inspect_recipe.c", "inspect_seq.c")]
+    "inspect_recipe.c", "inspect_seq.c", "inspect_guard.c")]
 
 INCLUDES = [
     os.path.join(HERE, "include"),
@@ -61,6 +61,7 @@ INCLUDES = [
     os.path.join(FW, "components", "loadcell", "include"),
     os.path.join(FW, "components", "panel", "include"),
     os.path.join(FW, "components", "result", "include"),
+    os.path.join(FW, "components", "board", "include"),  # board_pins.h; the headers of HERE come first
     LVGL,
     os.path.join(LVGL, "src"),
 ]
@@ -228,7 +229,7 @@ def run(args):
     if args[:1] == ["--out"]:
         out, args = args[1], args[2:]
     os.makedirs(out, exist_ok=True)
-    r = subprocess.run([EXE, out] + args, capture_output=True, text=True)
+    r = subprocess.run([EXE, out] + args, capture_output=True, encoding="utf-8", errors="replace")
     sys.stdout.write(r.stdout)
     sys.stderr.write(r.stderr)
     if r.returncode != 0:

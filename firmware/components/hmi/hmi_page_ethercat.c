@@ -121,6 +121,19 @@ static const char *issue_short(uint8_t code)
     }
 }
 
+/* ecat_issue_text() stays English for the console */
+static const char *issue_text(uint8_t code)
+{
+    switch (code) {
+    case ECAT_ISSUE_UNKNOWN_MODULE:    return "module not in the library (its ESI file is needed)";
+    case ECAT_ISSUE_RACK_UNREADABLE:   return "module list not readable (0xF050)";
+    case ECAT_ISSUE_RACK_GEOMETRY:     return "slot spacing 0xF000:1 differs from the ESI file";
+    case ECAT_ISSUE_TOO_MANY:          return "more devices than the program supports";
+    case ECAT_ISSUE_UNKNOWN_DEVICE:    return "device not in the library, its data is not used";
+    default:                           return "?";
+    }
+}
+
 /* First issue the scan reported for bus slave `idx`, or NULL. */
 static const ecat_issue_t *issue_of(uint16_t idx)
 {
@@ -193,7 +206,7 @@ static void build_check_rows(void)
         const uint8_t diff = s_view.cmp_valid ? cmp->diff[i] : 0;
         const uint16_t b = s_view.cmp_valid ? cmp->bus[i] : ECAT_TOPO_NONE;
         const ecat_topo_slave_t *found = b < bus->n_slaves ? &bus->slave[b] : NULL;
-        char status[24];
+        char status[48];
         char device[64];
         chip_t kind = CHIP_OK;
         uint32_t dev_color = HMI_TEXT;
@@ -322,7 +335,7 @@ static void mismatch_text(char *buf, size_t len)
         if (diff & ECAT_DIFF_MODEL) {
             const uint16_t b = cmp->bus[i];
             snprintf(buf, len, "%s (position %u): saved %s, found %s. The bus is held in PRE-OP and motion is "
-                     "blocked.", s->name, s->position, ecat_topology_device_name(s),
+                               "blocked.", s->name, s->position, ecat_topology_device_name(s),
                      b < s_view.bus.n_slaves ? ecat_topology_device_name(&s_view.bus.slave[b]) : "?");
             return;
         }
@@ -332,7 +345,7 @@ static void mismatch_text(char *buf, size_t len)
         }
     }
     if (cmp->n_extra) {
-        snprintf(buf, len, "%u slave(s) on the bus are not in the saved topology. Scan and accept to add them.",
+        snprintf(buf, len, "%u device(s) on the bus are not in the saved topology. Scan and accept to add them.",
                  cmp->n_extra);
         return;
     }
@@ -341,7 +354,7 @@ static void mismatch_text(char *buf, size_t len)
 
 static void update_panel(void)
 {
-    char text[200];
+    char text[400];
     unsigned axes, io;
     const bool op = s_view.phase == ECAT_BUS_PHASE_OP;
     const bool starting = s_view.phase == ECAT_BUS_PHASE_STARTING;
@@ -368,23 +381,24 @@ static void update_panel(void)
             }
             const char *who = first && first->slave < s_view.bus.n_slaves ? s_view.bus.slave[first->slave].name : "";
             snprintf(text, sizeof(text), "%u blocking issue(s). %s: %s.", s_view.issues.n_blocking, who,
-                     first ? ecat_issue_text((ecat_issue_code_t)first->code) : "");
+                     first ? issue_text(first->code) : "");
             set_banner(CHIP_CRITICAL, "Scan cannot be accepted", text);
         } else {
-            snprintf(text, sizeof(text), "%u slave(s) found. Review the list, then Accept to make it the expected topology.",
+            snprintf(text, sizeof(text), "%u device(s) found. Review the list, then Accept to make it the expected "
+                                        "topology.",
                      s_view.bus.n_slaves);
-            set_banner(CHIP_CAUTION, s_view.have_saved ? "New scan \xC2\xB7 not saved" : "No saved topology", text);
+            set_banner(CHIP_CAUTION, s_view.have_saved ? "New scan · not saved" : "No saved topology", text);
         }
     } else if (op) {
         if (s_view.n_blocked) {
-            snprintf(text, sizeof(text), "%u slave(s) failed the identity check after a recovery and are held in "
-                     "PRE-OP. Stop the machine, then Re-check.", s_view.n_blocked);
-            set_banner(CHIP_CRITICAL, "Slave held", text);
+            snprintf(text, sizeof(text), "%u device(s) failed the identity check after a recovery and are held in "
+                                        "PRE-OP. Stop the machine, then Re-check.", s_view.n_blocked);
+            set_banner(CHIP_CRITICAL, "Device held", text);
         } else {
             if (s_view.saved.n_slaves == 1) {
-                strlcpy(text, "The slave matches the saved topology. Home all axes before running.", sizeof(text));
+                strlcpy(text, "The device matches. Press ORG before running.", sizeof(text));
             } else {
-                snprintf(text, sizeof(text), "All %u slaves match the saved topology. Home all axes before running.",
+                snprintf(text, sizeof(text), "All %u devices match. Press ORG before running.",
                          s_view.saved.n_slaves);
             }
             set_banner(CHIP_OK, "Topology OK", text);
@@ -393,8 +407,8 @@ static void update_panel(void)
         mismatch_text(text, sizeof(text));
         set_banner(CHIP_CRITICAL, "Topology mismatch", text);
     } else {
-        set_banner(CHIP_CAUTION, "Bus held in PRE-OP", "The topology matches, but the bus did not go to OP. "
-                   "See the message below and the console log, then Re-check.");
+        set_banner(CHIP_CAUTION, "Bus held in PRE-OP", "The topology matches, but EtherCAT did not start. See "
+                                        "the message below, then Re-check.");
     }
     message_set(s_view.message);
 
@@ -405,17 +419,17 @@ static void update_panel(void)
             time_t t = (time_t)s_view.meta.saved_at;
             struct tm tm;
             localtime_r(&t, &tm);
-            strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
+            strftime(when, sizeof(when), "%d/%m/%Y %H:%M", &tm);
         }
-        snprintf(text, sizeof(text), "%u slave%s \xC2\xB7 %s \xC2\xB7 %s", s_view.saved.n_slaves,
-                 s_view.saved.n_slaves == 1 ? "" : "s", when, s_view.meta.saved_by);
+        snprintf(text, sizeof(text), "%u device(s) · %s · %s", s_view.saved.n_slaves,
+                 when, s_view.meta.saved_by);
     } else {
         strlcpy(text, "Not saved yet", sizeof(text));
     }
     lv_label_set_text(s_ec.info[INFO_EXPECTED], text);
     count_kinds(&s_view.bus, &axes, &io);
-    snprintf(text, sizeof(text), "%u slave%s \xC2\xB7 %u ax%s \xC2\xB7 %u IO", s_view.bus.n_slaves,
-             s_view.bus.n_slaves == 1 ? "" : "s", axes, axes == 1 ? "is" : "es", io);
+    snprintf(text, sizeof(text), "Devices: %u · Axes: %u · IO: %u", s_view.bus.n_slaves,
+             axes, io);
     lv_label_set_text(s_ec.info[INFO_BUS], text);
 
     /* Buttons */
@@ -437,7 +451,7 @@ static void update_all(void)
     }
     lv_label_set_text(s_ec.table_title, s_ec.scan_view ? "Scan result" : "Expected topology");
     lv_label_set_text(s_ec.table_note, s_ec.scan_view ? "Axes are numbered in cable order"
-                                                      : "Compared position by position with the last scan");
+                                                      : "Compared with the last scan");
     lv_label_set_text(s_ec.status_head, s_ec.scan_view ? "On accept" : "Vs. bus");
     lv_obj_clean(s_ec.rows);
     if (s_ec.scan_view) {
@@ -457,7 +471,7 @@ static void timing_update(void)
     char t[64], a[16], b[16];
     if (!op) {
         for (int i = INFO_CYCLE; i < INFO_ROWS; i++) {
-            hmi_set_text(s_ec.info[i], i == INFO_CYCLE ? "\xE2\x80\x94 not in OP" : "\xE2\x80\x94");
+            hmi_set_text(s_ec.info[i], i == INFO_CYCLE ? "— not in OP" : "\xE2\x80\x94");
         }
         return;
     }
@@ -514,7 +528,7 @@ static void request(hmi_bus_req_t req)
     update_panel();
 }
 
-#define RUN_REFUSED "Not while a run is in progress: press Stop first"
+#define RUN_REFUSED "Not while a run is in progress: press STOP first"
 
 static void confirmed_cb(bool ok, void *user)
 {
@@ -531,8 +545,8 @@ static void ask_leave_op(hmi_bus_req_t req)
         message_set(RUN_REFUSED); /* leaving OP switches every servo off (review, 2026-12-13) */
     } else if (s_view.phase == ECAT_BUS_PHASE_OP) {
         hmi_confirm(req == HMI_BUS_REQ_SCAN ? "Scan the bus?" : "Re-check the bus?",
-                    "EtherCAT leaves OP first: every axis stops and its servo is switched off. "
-                    "Make sure the machine is stopped.",
+                    "EtherCAT leaves OP first: every axis stops and its servo is switched off. Make sure the machine "
+                    "is stopped.",
                     req == HMI_BUS_REQ_SCAN ? "Scan bus" : "Re-check", true, confirmed_cb, (void *)(intptr_t)req);
     } else {
         request(req);
@@ -541,13 +555,13 @@ static void ask_leave_op(hmi_bus_req_t req)
 
 static void accept_dialog(void)
 {
-    static char body[512];
+    static char body[1200];
     size_t used = 0;
     const ecat_compare_t *cmp = &s_view.cmp;
     unsigned axes, io;
     count_kinds(&s_view.bus, &axes, &io);
     if (!s_view.have_saved) {
-        used += (size_t)snprintf(body + used, sizeof(body) - used, "First topology: %u slaves (%u axes, %u IO).\n",
+        used += (size_t)snprintf(body + used, sizeof(body) - used, "First topology: %u devices (%u axes, %u IO).\n",
                                  s_view.bus.n_slaves, axes, io);
     } else if (s_view.cmp_valid) {
         unsigned changes = 0;
@@ -581,7 +595,7 @@ static void accept_dialog(void)
         }
     }
     snprintf(body + used, sizeof(body) - used,
-             "\nThe bus restarts (PRE-OP to OP) and every axis must be homed again. Check Settings > Servo for a "
+             "\nThe bus restarts (PRE-OP to OP) and every axis must be homed again. Check Settings › Servo for a "
              "drive with a new model before running.");
     hmi_confirm("Save this as the expected topology?", body, "Save topology", false, confirmed_cb,
                 (void *)(intptr_t)HMI_BUS_REQ_ACCEPT);
@@ -680,7 +694,7 @@ void hmi_ethercat_create(lv_obj_t *root, lv_obj_t *head)
     lv_obj_t *panel = hmi_card(s_ec.body, HMI_S(12), HMI_S(14), HMI_S(8));
     lv_obj_set_size(panel, PANEL_W, LV_PCT(100));
 
-    lv_obj_t *info = hmi_box(panel, LV_FLEX_FLOW_COLUMN, HMI_S(6));
+    lv_obj_t *info = hmi_box(panel, LV_FLEX_FLOW_COLUMN, HMI_S(4));
     lv_obj_set_width(info, LV_PCT(100));
     lv_obj_set_flex_grow(info, 1);
     hmi_scroll_area(info);
@@ -688,7 +702,7 @@ void hmi_ethercat_create(lv_obj_t *root, lv_obj_t *head)
     s_ec.banner = hmi_box(info, LV_FLEX_FLOW_COLUMN, HMI_S(4));
     lv_obj_set_width(s_ec.banner, LV_PCT(100));
     lv_obj_set_style_radius(s_ec.banner, HMI_S(6), 0);
-    lv_obj_set_style_pad_ver(s_ec.banner, HMI_S(8), 0);
+    lv_obj_set_style_pad_ver(s_ec.banner, HMI_S(5), 0);
     lv_obj_set_style_pad_hor(s_ec.banner, HMI_S(10), 0);
     lv_obj_set_style_border_width(s_ec.banner, 1, 0);
     lv_obj_set_style_border_color(s_ec.banner, HMI_C(HMI_STROKE), 0);

@@ -2,12 +2,12 @@
  * Timers of the cycle (user, 2026-12-08: "the waits of the machine on the HMI", then "not in Teaching:
  * on the title bar, so a tap changes them at once"): the fixed waits of a cycle in the machine setup,
  * until then console 'insp machine' only.
- *   Settle  after X and A reach a point, and again when Impact stands at the standby before a press;
+ *   Settle  after Y and A reach a point, and again when Impact stands at the standby before a press;
  *   Tare    the load cell zeroes itself: at the start of a cycle and before each press;
  *   Fix     after the fix solenoid switches on (the watch held) and off (released);
  *   Clamp   the same for the clamp solenoid, around Fix; not used while the fix solenoid holds alone.
  * The dialog also shows how long a cycle waits in all with the recipe. Dwell at End is each point's own
- * (Teaching > Press). Left fixed: X/A creeping onto a point (up to 0.7 s, only when they stop short),
+ * (Teaching > Press). Left fixed: Y/A creeping onto a point (up to 0.7 s, only when they stop short),
  * the time-outs that find faults, the debounce of the panel buttons.
  * A change is saved at once and taken at the next start; refused while a run is in progress.
  */
@@ -24,12 +24,12 @@
 
 enum { TM_SETTLE, TM_TARE, TM_FIX, TM_CLAMP, TM_COUNT };
 
-static const char *const s_name[TM_COUNT] = {"Settle", "Tare", "Fix", "Clamp"};
+static const char *const s_name[TM_COUNT] = {"Settle", "Zero force", "Clamp 2", "Clamp 1"};
 static const char *const s_desc[TM_COUNT] = {
-    "X and A at a point; Impact at the standby",
+    "Y at a point; X at the standby",
     "Load cell to zero: at the start, before each press",
-    "Fix solenoid on (hold) and off (release)",
-    "Clamp solenoid on and off, around Fix",
+    "Clamp 2 on (hold) and off (release)",
+    "Clamp 1 on and off, around Clamp 2",
 };
 
 static struct {
@@ -53,11 +53,14 @@ static uint16_t *field(inspect_machine_t *m, int k)
 }
 
 /* The fixed waits of one cycle with the recipe, ms: the fixture on and off, the first tare, then per
- * enabled point the settle of X/A and per press the settle at the standby, the tare and the dwell. */
+ * enabled point the settle of Y/A and per press the settle at the standby, the tare and the dwell. */
 static uint32_t cycle_waits_ms(const inspect_machine_t *m, int *points)
 {
     inspect_recipe_get(&s_rec);
-    uint32_t ms = 2u * m->fix_ms + (m->use_clamp ? 2u * m->clamp_ms : 0u) + m->tare_ms;
+    const bool both = m->use_clamp == INSPECT_HOLD_TOGETHER; /* the longer wait counts */
+    uint32_t ms = both ? 2u * (m->fix_ms > m->clamp_ms ? m->fix_ms : m->clamp_ms)
+                       : 2u * m->fix_ms + (m->use_clamp ? 2u * m->clamp_ms : 0u);
+    ms += m->tare_ms;
     *points = 0;
     for (int i = 0; i < s_rec.n_points; i++) {
         const inspect_point_t *p = &s_rec.pt[i];
@@ -78,18 +81,20 @@ static void show(void)
     }
     inspect_machine_t m;
     inspect_machine_get(&m);
-    char t[200];
+    char t[400];
     for (int k = 0; k < TM_COUNT; k++) {
         snprintf(t, sizeof(t), "%u ms", (unsigned)*field(&m, k));
         hmi_set_text(s_tm.val[k], t);
     }
-    hmi_set_text(s_tm.desc_clamp, m.use_clamp ? s_desc[TM_CLAMP] : "Not used: the fix solenoid alone holds");
+    hmi_set_text(s_tm.desc_clamp, m.use_clamp == INSPECT_HOLD_TOGETHER ? "Both switch together: the longer time counts"
+                                  : m.use_clamp                          ? s_desc[TM_CLAMP]
+                                                                         : "Not used: Clamp 2 alone holds");
     int points;
     const uint32_t ms = cycle_waits_ms(&m, &points);
     snprintf(t, sizeof(t),
-             "With this recipe (%d point%s) a cycle waits about %.1f s in all; the rest is moving and pressing. "
-             "Dwell at End is each point's own (Teaching > Press). Taken at the next start.",
-             points, points == 1 ? "" : "s", ms / 1000.0);
+             "For %d points the waits add up to about %.1f s; the rest is moving and pressing. Hold time at the end "
+             "of the press is set per point in Teach › Press settings. Takes effect from the next cycle.",
+             points, ms / 1000.0);
     hmi_set_text(s_tm.sum, t);
     lv_obj_set_style_text_color(s_tm.sum, HMI_C(HMI_TEXT_2), 0);
 }
@@ -107,7 +112,7 @@ static bool busy(void)
 {
     inspect_view(&s_view);
     if (s_view.seq.busy) {
-        refuse("A run is in progress: stop it first, then change the timers.");
+        refuse("The machine is running: stop it first.");
         return true;
     }
     return false;
@@ -123,7 +128,7 @@ static void done_cb(double value, void *user)
     inspect_machine_get(&m);
     *field(&m, k) = (uint16_t)lround(value);
     if (inspect_machine_put(&m) != ESP_OK) {
-        refuse("Not saved: the settings store is full while EtherCAT is in OP.");
+        refuse("Not saved: the settings memory is full while EtherCAT runs.");
         return;
     }
     show();
@@ -137,8 +142,8 @@ static void cell_cb(lv_event_t *e)
     }
     inspect_machine_t m;
     inspect_machine_get(&m);
-    char title[32];
-    snprintf(title, sizeof(title), "%s time", s_name[k]);
+    char title[64];
+    snprintf(title, sizeof(title), "%s", s_name[k]);
     hmi_keypad(title, "ms", *field(&m, k), k == TM_TARE ? TARE_MS_MIN : 0, INSPECT_SETTLE_MS_MAX, 0, done_cb,
                (void *)(intptr_t)k);
 }

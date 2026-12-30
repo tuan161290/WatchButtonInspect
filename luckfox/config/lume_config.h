@@ -45,6 +45,13 @@
 /* Size of the history of the tested watches ('reslog'). */
 #define LUME_RESLOG_SIZE (8 * 1024 * 1024)
 
+/* A microSD slot for the results (components/result, luckfox/port/card_lume.c). Env EHMI_CARD names another
+ * block device in /dev. */
+#define CONFIG_RESULT_CARD 1
+
+/* The last time known and a line per power-on, on the board's flash (luckfox/port/clock_log_lume.c). */
+#define CONFIG_MACHINE_CLOCK_LOG 1
+
 /* LVGL draws with three threads on the CPUs besides the EtherCAT one, with its NEON code (sdkconfig.h has the
  * ESP32's one thread and plain C). The glyph cache holds more too (a glyph is
  * a few hundred bytes; the board has 79 MB, about 33 MB of it free). Not in the simulator on the PC:

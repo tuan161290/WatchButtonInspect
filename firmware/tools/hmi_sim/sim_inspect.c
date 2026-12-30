@@ -1,17 +1,27 @@
 /*
  * HMI simulator: stand-ins for the inspection service (inspect.h) and the load cell (loadcell.h).
- * A 4-button recipe, a cycle running at point 2 with point 1 measured, and a calibrated load cell,
- * so the Main and Teaching pages show realistic values. The portable inspect_recipe.c and
- * inspect_seq.c (texts) are compiled for real.
+ * The 12 points of the phone frame (inspect_recipe_phone()), taught, and a calibrated load cell, so the
+ * Home and Teaching pages show realistic values. The portable inspect_recipe.c and inspect_seq.c (texts)
+ * are compiled for real. The forces are made up (s_btn): P2 clicks too soft, P6 too hard.
  *
- * The customer's method (inspect_recipe.h): HOME, BACK and BOTTOM Click, TOP Linear. HOME's click is
- * (180 - 105) / 180 = 41.7 %, NG below 35 %; SIM_CLICK=ok makes its limit 45 % (OK). SIM_POINTS=n: n
- * points instead, all enabled.
+ * Without a variable: a cycle is running, P5 is being pressed. In the environment:
+ *   SIM_POINT=n  P<n> is being pressed, those before it are measured
+ *   SIM_NG=1     the cycle has ended, NG at P2 and P6; with SIM_OK=1 too: every point OK; with SIM_READY=1
+ *                too: nothing measured yet; with SIM_TEST=1 too: a Test of P1 has just ended
+ *   SIM_FRESH=1  no point is taught (a new machine); SIM_TAUGHT=n: only P1 to P<n>
+ *   SIM_UNHOMED=1  not homed; SIM_ERROR=n  inspect_err_t n waits for Reset (SIM_ERR_AXIS=role); SIM_EMG=1  the
+ *                emergency stop; SIM_NOWATCH=1  no phone on the sensor; SIM_BYPASS=1  the sensor is not checked
+ *   SIM_NOBUS=1  the drives are not connected
+ *   SIM_STOPPED=1  the cycle was stopped at the point pressed; SIM_INIT=1  an Init runs
+ *   SIM_TOUCH=1  MANUAL: the probe is on the key; SIM_OFF=1  the servos are off
+ * In MANUAL (inspect_auto_set()) nothing runs and nothing is measured.
  */
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "ecat_axis.h"
 #include "inspect.h"
 #include "loadcell.h"
 #include "lvgl.h"
@@ -20,7 +30,25 @@ static inspect_recipe_t s_r;
 static inspect_machine_t s_m;
 static bool s_init;
 
-static float tactile_gf(double x);
+/* Each point's button: the force it clicks at (gf), how far that falls, the contact against Start (mm) */
+static const struct {
+    float a_gf, fall, contact;
+} s_btn[INSPECT_PHONE_POINTS] = {
+    {341, .43f, .008f}, {279, .41f, .031f}, {352, .44f, -.012f}, {336, .42f, .015f},
+    {348, .45f, .020f}, {397, .43f, .004f}, {372, .40f, .011f}, {361, .42f, .026f},
+    {384, .43f, -.006f}, {379, .44f, .018f}, {366, .41f, .009f}, {391, .42f, .022f},
+};
+
+static bool env_on(const char *name)
+{
+    const char *e = getenv(name);
+    return e && *e && *e != '0';
+}
+
+static float btn_a(int p)
+{
+    return env_on("SIM_OK") && p == 1 ? 338.0f : env_on("SIM_OK") && p == 5 ? 357.0f : s_btn[p].a_gf;
+}
 
 static void init(void)
 {
@@ -30,43 +58,77 @@ static void init(void)
     s_init = true;
     inspect_machine_defaults(&s_m);
     s_m.safe_impact = 2000;
-    s_m.load_pos[0] = 60000;
+    s_m.load_pos[0] = 5000;
     s_m.load_pos[1] = 0;
-    inspect_recipe_init(&s_r, "Watch 7 44mm");
-    const int32_t pts[4][3] = {{120500, 9000, 11000}, {120500, 27000, 11400}, {96000, 9000, 10800}, {96000, 27000, 10900}};
-    static const char *const names[4] = {"HOME", "BACK", "TOP", "BOTTOM"};
-    const char *np = getenv("SIM_POINTS"); /* SIM_POINTS=n: n points, all enabled (Main: a card each) */
-    const int n = np ? atoi(np) : 4;
-    for (int i = 0; i < n && i < INSPECT_MAX_POINTS; i++) {
-        inspect_recipe_add(&s_r, -1, names[i % 4], pts[i % 4]);
-        inspect_press_set_mode(&s_r.pt[i].press, i % 4 == 2 ? INSPECT_MODE_LINEAR : INSPECT_MODE_CLICK);
+    inspect_recipe_phone(&s_r, "Phone Frame");
+    if (env_on("SIM_FRESH")) {
+        return;
     }
-    if (!np) {
-        s_r.pt[3].enabled = 0;
+    static const int32_t x[INSPECT_PHONE_POINTS] = {24100, 27400, 30700, 35200, 38500, 41800,
+                                                    57600, 61000, 64400, 75300, 78900, 82500};
+    for (int i = 0; i < INSPECT_PHONE_POINTS; i++) {
+        s_r.pt[i].pos[INSPECT_AX_Y] = x[i];
+        s_r.pt[i].pos[INSPECT_AX_A] = 0;
+        s_r.pt[i].pos[INSPECT_AX_IMPACT] = 11000 + 40 * (i / 3);
+        if (getenv("SIM_TAUGHT") && i >= atoi(getenv("SIM_TAUGHT"))) {
+            memset(s_r.pt[i].pos, 0, sizeof(s_r.pt[i].pos));
+        }
     }
-    s_r.pt[3].enabled = 0;
-    /* HOME's click (35-45 %) NG unless SIM_CLICK=ok: OK from 45 %, else from 30 % */
-    const bool ck_ok = getenv("SIM_CLICK") && strcmp(getenv("SIM_CLICK"), "ok") == 0;
-    s_r.pt[0].press.click_min_pct = ck_ok ? 30.0f : 45.0f;
-    /* BACK as a Side key on a small scale: the Max Force band on its chart */
-    s_r.pt[1].press.force_min_gf = 150.0f;
-    s_r.pt[1].press.force_max_gf = 210.0f;
-    /* Clear far 8 mm, Clear near 9.5 mm (1 mm behind the standby of HOME), HOME to BACK by Clear near */
+    /* Clear far 8 mm, Clear near 9.5 mm (1 mm behind the standby), used within a key */
     s_m.use_clear = 1;
     s_m.clear_impact = 8000;
     s_m.use_near = 1;
     s_m.near_impact = 9500;
-    inspect_near_set(&s_r, 0, true);
+    for (int i = 0; i + 1 < INSPECT_PHONE_POINTS; i++) {
+        inspect_near_set(&s_r, i, i % 3 != 2);
+    }
 }
 
-/* Where the Click press of the tactile button stops: the force 20 gf (Rise after B) over B */
-#define CLICK_END_MM 0.383
+/* The point being pressed; INSPECT_PHONE_POINTS: the cycle has ended; -1: it has not begun */
+static bool s_auto = true;
 
-static bool s_held; /* Hold watch (inspect_hold) */
+bool inspect_auto(void)
+{
+    return s_auto;
+}
+
+static bool idle(void)
+{
+    return env_on("SIM_ERROR") || env_on("SIM_UNHOMED") || env_on("SIM_EMG") || env_on("SIM_NOWATCH") || env_on("SIM_NOBUS");
+}
+
+static int cur_point(void)
+{
+    if (!s_auto && !env_on("SIM_NG")) {
+        return -1;
+    }
+    if (env_on("SIM_READY") || env_on("SIM_FRESH") || env_on("SIM_TAUGHT") || idle()) {
+        return -1;
+    }
+    if (env_on("SIM_NG")) {
+        return INSPECT_PHONE_POINTS;
+    }
+    const char *e = getenv("SIM_POINT");
+    return e && *e ? atoi(e) - 1 : 4;
+}
+
+/* Past the contact: the top A of the click, its bottom B, where the press ends */
+#define A_MM   0.24
+#define B_MM   0.30
+#define END_MM 0.37
+
+static bool s_clamp, s_fix; /* by hand (inspect_hold, inspect_valve) */
+
+esp_err_t inspect_valve(bool fix, bool on)
+{
+    *(fix ? &s_fix : &s_clamp) = on;
+    return ESP_OK;
+}
 
 esp_err_t inspect_hold(bool on)
 {
-    s_held = on;
+    s_clamp = on && s_m.use_clamp;
+    s_fix = on;
     return ESP_OK;
 }
 
@@ -74,65 +136,113 @@ void inspect_view(inspect_view_t *out)
 {
     init();
     memset(out, 0, sizeof(*out));
-    out->bus_ok = true;
-    const int32_t pos[3] = {120500, 27000, 11482};
+    out->bus_ok = !env_on("SIM_NOBUS");
+    const int32_t pos[INSPECT_AX_COUNT] = {
+        [INSPECT_AX_Y] = 38500, [INSPECT_AX_IMPACT] = env_on("SIM_TOUCH") || s_auto ? 11214 : 9500}; /* AX1 and AX2 of sim_machine.c */
+    static ecat_axes_status_t drives;
+    ecat_axes_read(&drives);
     for (int i = 0; i < INSPECT_AX_COUNT; i++) {
-        out->ax[i] = (inspect_axis_view_t){.present = true, .enabled = true, .homed = true, .pos = pos[i]};
+        const bool fitted = inspect_axis_fitted(&s_m, i);
+        const ecat_axis_status_t *d = NULL;
+        for (int k = 0; k < drives.n_axes; k++) {
+            d = strcmp(drives.axis[k].name, s_m.axis[i]) == 0 ? &drives.axis[k] : d;
+        }
+        out->ax[i] = (inspect_axis_view_t){
+            .fitted = fitted, .present = fitted && d, .enabled = fitted && d && d->enabled,
+            .fault = fitted && d && d->cia_state == ECAT_CIA_FAULT, .homed = fitted && !env_on("SIM_UNHOMED"),
+            .pos = pos[i]};
         memcpy(out->ax[i].name, s_m.axis[i], sizeof(out->ax[i].name));
     }
-    out->force_ok = true;
-    out->force_gf = 152.3f;
+    out->force_ok = !env_on("SIM_NOFORCE"); /* SIM_NOFORCE: the ADC does not answer */
+    out->force_gf = 212.6f;
     out->slot = 0;
     inspect_status_t *st = &out->seq;
-    st->state = INSPECT_ST_PRESS;
+    const int cur = cur_point();
     st->run = INSPECT_RUN_CYCLE;
-    st->busy = true;
-    st->point = 1;
+    st->busy = cur >= 0 && cur < INSPECT_PHONE_POINTS;
+    st->state = st->busy ? INSPECT_ST_PRESS : INSPECT_ST_IDLE;
+    st->point = st->busy ? cur : -1;
     st->press = 1;
     st->err_axis = -1;
     st->cycles = 128;
-    st->run_ms = 23400;
-    st->tact_ms = 48300;
-    st->fix = true; /* a cycle holds the watch */
-    st->clamp = s_m.use_clamp;
-    /* HOME measured: a Click press of the tactile button, judged as inspect_seq.c does */
-    const inspect_press_t *q = &s_r.pt[0].press;
-    inspect_result_t *r = &st->res[0];
-    *r = (inspect_result_t){.status = INSPECT_RES_DONE, .presses = 1, .mode = INSPECT_MODE_CLICK,
-                            .stroke_mm = q->stroke_mm, .contact_pos = 12008, .contact_mm = 0.008f,
-                            .travel_mm = (float)(CLICK_END_MM - 0.008), .click = true};
-    r->click_a_gf = tactile_gf(0.25);
-    r->click_a_mm = 0.25f;
-    r->click_b_gf = tactile_gf(0.31);
-    r->click_b_mm = 0.31f;
-    r->click_pct = 100.0f * (r->click_a_gf - r->click_b_gf) / r->click_a_gf;
-    r->peak_gf = r->click_a_gf;
-    r->verdict = r->click_pct >= q->click_min_pct ? INSPECT_V_OK : INSPECT_V_NG;
-    r->ms = 14200;          /* P1 took 14.2 s (with the clamp and the first tare) */
-    st->res[1].ms = 6300;   /* P2 at 6.3 s, being pressed */
+    st->run_ms = 2100 + 2400 * (cur > 0 ? cur : 0);
+    st->tact_ms = 30100;
+    st->fix = st->busy || s_fix; /* a cycle holds the phone */
+    st->clamp = (st->busy && s_m.use_clamp) || s_clamp;
     st->n_ok = 121;
     st->n_ng = 7;
-    if (getenv("SIM_NG")) { /* the cycle ended NG, idle */
-        st->state = INSPECT_ST_IDLE;
+    if (!st->busy) {
+        out->force_gf = getenv("SIM_FORCE") ? (float)atof(getenv("SIM_FORCE")) : 0.2f; /* the resting force shown */
+    }
+    out->manual = !s_auto;
+    out->held = st->fix && st->clamp && !env_on("SIM_NOCLAMP");
+    out->emergency = env_on("SIM_EMG");
+    out->no_watch = env_on("SIM_NOWATCH");
+    if (!s_auto && env_on("SIM_TOUCH")) {
+        out->touching = true;
+        out->force_gf = 34.2f;
+    }
+    if (env_on("SIM_STOPPED")) {
         st->busy = false;
-        st->done = true;
+        st->state = INSPECT_ST_IDLE;
+        st->clamp = st->fix = true;
+        out->force_gf = 0.2f;
+    } else if (env_on("SIM_INIT")) {
+        st->run = INSPECT_RUN_INIT;
+        st->busy = true;
+        st->state = INSPECT_ST_UNLOAD;
         st->point = -1;
-        st->verdict = INSPECT_V_NG;
-        st->fix = s_held;
-        st->clamp = s_held && s_m.use_clamp;
-        if (getenv("SIM_TEST")) { /* a Test of P1 just ended: the contact 0.246 mm before Start */
-            double upp;
-            const char *unit;
-            inspect_axis_scale(INSPECT_AX_IMPACT, &upp, &unit);
+        return;
+    } else if (cur == -1 || cur >= INSPECT_PHONE_POINTS) {
+        st->done = true; /* nothing was stopped short */
+    }
+    if (env_on("SIM_ERROR")) {
+        st->state = INSPECT_ST_ERROR;
+        st->error = (uint8_t)atoi(getenv("SIM_ERROR"));
+        st->grip_bad = 1; /* SIM_ERROR=24: clamp 1 not closed */
+        st->grip_on = true;
+        st->err_axis = getenv("SIM_ERR_AXIS") ? (int8_t)atoi(getenv("SIM_ERR_AXIS")) : -1;
+    }
+    /* The points before it measured: a Click press, judged as inspect_seq.c does */
+    bool ng = false;
+    for (int p = 0; p < cur; p++) {
+        const inspect_press_t *q = &s_r.pt[p].press;
+        inspect_result_t *r = &st->res[p];
+        const float a = btn_a(p), contact = s_btn[p].contact;
+        *r = (inspect_result_t){.status = INSPECT_RES_DONE, .presses = 1, .mode = INSPECT_MODE_CLICK,
+                                .stroke_mm = q->stroke_mm,
+                                .contact_pos = s_r.pt[p].pos[INSPECT_AX_IMPACT] + (int32_t)lroundf(contact * 1000.0f),
+                                .contact_mm = contact, .travel_mm = (float)END_MM, .click = true};
+        r->click_a_gf = a;
+        r->click_a_mm = contact + (float)A_MM;
+        r->click_b_gf = a * (1.0f - s_btn[p].fall);
+        r->click_b_mm = contact + (float)B_MM;
+        r->click_pct = 100.0f * s_btn[p].fall;
+        r->peak_gf = a;
+        r->ms = 2400;
+        r->verdict = inspect_press_rate_ok(q, r->click_pct) && a >= q->force_min_gf && a <= q->force_max_gf ? INSPECT_V_OK
+                                                                                                      : INSPECT_V_NG;
+        if (env_on("SIM_OVER") && (p == 1 || p == 3)) { /* P2 stopped at the limit force, P4 hit before the press */
+            r->limit_hit = true;
+            r->click = false;
+            r->verdict = INSPECT_V_NG;
+            r->presses = p == 1;
+            r->peak_gf = p == 1 ? 1007.0f : 561.0f;
+            r->limit_mm = p == 1 ? 0.545f : -0.865f;
+        }
+        ng = ng || r->verdict == INSPECT_V_NG;
+    }
+    if (cur == INSPECT_PHONE_POINTS) {
+        st->done = true;
+        st->verdict = ng ? INSPECT_V_NG : INSPECT_V_OK;
+        if (env_on("SIM_TEST")) { /* a Test of P1 just ended: the contact 0.246 mm before Start */
+            memset(&st->res[1], 0, sizeof(st->res) - sizeof(st->res[0]));
             st->test = true;
-            st->res[0].contact_pos = s_r.pt[0].pos[INSPECT_AX_IMPACT] - (int32_t)lround(0.246 * upp);
+            st->res[0].contact_pos = s_r.pt[0].pos[INSPECT_AX_IMPACT] - 246;
             st->res[0].contact_mm = -0.246f;
         }
-        if (getenv("SIM_READY")) { /* nothing judged yet: ready for the first cycle */
-            st->done = false;
-            st->verdict = INSPECT_V_NONE;
-            memset(st->res, 0, sizeof(st->res));
-        }
+    } else if (cur >= 0) {
+        st->res[cur].ms = 1300;
     }
 }
 
@@ -142,28 +252,26 @@ void inspect_axis_scale(int role, double *units_per_pos, const char **unit)
     *unit = role == INSPECT_AX_A ? "deg" : "mm";
 }
 
-/* A tactile button: rise to the click, drop, then the hard stop. Release 25 gf lower. */
-static float tactile_gf(double x)
+/* Force of button p, x mm past its contact: up to the click, the fall, then slowly up again */
+static float btn_gf(int p, double x)
 {
+    const double a = btn_a(p), b = a * (1.0 - s_btn[p].fall);
     if (x <= 0) {
         return 0.0f;
     }
-    if (x < 0.25) {
-        return (float)(x / 0.25 * 180.0);
+    if (x < A_MM) {
+        const double u = x / A_MM;
+        return (float)(a * (1.18 * u - 0.18 * u * u * u)); /* bends a little towards the top */
     }
-    if (x < 0.31) {
-        return (float)(180.0 - (x - 0.25) / 0.06 * 75.0);
+    if (x < B_MM) {
+        return (float)(a + (b - a) * (x - A_MM) / (B_MM - A_MM));
     }
-    if (x < 0.42) {
-        return (float)(105.0 + (x - 0.31) / 0.11 * 30.0);
-    }
-    return (float)(135.0 + (x - 0.42) / 0.06 * 166.0);
+    return (float)(b + (x - B_MM) * 300.0);
 }
 
-/* Point 1 measured, point 2 pressed half way (the cycle runs there), point 3 not yet. Against time:
- * from the standby (approach_mm before Start) at press_mm_s to the end of the press, then back to the
- * standby, as inspect_seq.c records it. Click ends past the click and backs off fast (8 x here);
- * Linear goes on to its travel and backs off at the press speed after the dwell. */
+/* The points before cur_point() measured, that one pressed as far as the click. Against time: from the
+ * standby (approach_mm before Start) at press_mm_s to the end of the press, then back fast, as
+ * inspect_seq.c records it. */
 bool inspect_curve(int point, inspect_curve_t *out)
 {
     if (point < 0 || point >= INSPECT_MAX_POINTS) {
@@ -171,31 +279,37 @@ bool inspect_curve(int point, inspect_curve_t *out)
     }
     init();
     memset(out, 0, sizeof(*out));
-    const inspect_press_t *q = &s_r.pt[point < s_r.n_points ? point : 0].press;
-    const bool click = q->mode == INSPECT_MODE_CLICK;
-    const double v = q->press_mm_s / 1000.0, sb = -s_m.approach_mm; /* mm/ms, mm */
-    const double end = click ? CLICK_END_MM : q->stroke_mm, vb = click ? 8.0 * v : v;
-    const double back_to = sb; /* the release goes back to the standby */
-    const double t_end = (end - sb) / v, t_back = t_end + (click ? 0.0 : q->dwell_ms);
-    out->end_ms = (float)(t_back + (end - back_to) / vb);
-    out->bin_ms = (float)(1.25 * out->end_ms / INSPECT_CURVE_BINS);
-    out->at_end_ms = point == 0 ? (float)t_end : NAN;
-    out->back_ms = point == 0 ? (float)t_back : NAN;
+    const int cur = cur_point();
+    const bool test = env_on("SIM_TEST") && point > 0;
+    const bool done = point < cur && point < INSPECT_PHONE_POINTS && !test, now = point == cur;
+    out->at_end_ms = out->back_ms = out->click_ms[0] = out->click_ms[1] = NAN;
+    for (int b = 0; b < INSPECT_CURVE_BINS; b++) {
+        out->press[b] = out->release[b] = out->pos[b] = NAN;
+    }
+    if (!done && !now) {
+        return true; /* cleared at the start of the cycle: seq 0 */
+    }
+    const inspect_press_t *q = &s_r.pt[point].press;
+    const double v = q->press_mm_s / 1000.0, sb = -s_m.approach_mm, vb = 8.0 * v; /* mm/ms, mm */
+    const double contact = s_btn[point].contact, end = contact + END_MM;
+    const double t_end = (end - sb) / v;
     out->seq = 1;
-    out->click_ms[0] = click && point == 0 ? (float)((0.25 - sb) / v) : NAN;
-    out->click_ms[1] = click && point == 0 ? (float)((0.31 - sb) / v) : NAN;
+    out->end_ms = (float)(t_end + (end - sb) / vb);
+    out->bin_ms = (float)(1.25 * out->end_ms / INSPECT_CURVE_BINS);
+    if (done) {
+        out->at_end_ms = out->back_ms = (float)t_end;
+        out->click_ms[0] = (float)((contact + A_MM - sb) / v);
+        out->click_ms[1] = (float)((contact + B_MM - sb) / v);
+    }
     for (int b = 0; b < INSPECT_CURVE_BINS; b++) {
         const double t = (b + 0.5) * out->bin_ms;
-        const bool back = t >= t_back;
-        const double x = back ? end - (t - t_back) * vb : sb + t * v;
-        out->press[b] = NAN;
-        out->release[b] = NAN;
-        out->pos[b] = NAN;
-        if (t > out->end_ms || (point == 1 && (back || x > 0.27)) || point >= 2) {
+        const bool back = t >= t_end;
+        const double x = back ? end - (t - t_end) * vb : sb + t * v;
+        if (t > out->end_ms || (now && (back || x > contact + 0.15))) {
             continue;
         }
-        const float f = tactile_gf(point == 1 ? x + 0.03 : x) * (point == 1 ? 0.95f : 1.0f);
-        out->pos[b] = (float)(x < end ? x : end); /* stands at End during the dwell */
+        const float f = btn_gf(point, x - contact);
+        out->pos[b] = (float)x;
         if (back) {
             out->release[b] = f > 25.0f ? f - 25.0f : 0.0f;
         } else {
@@ -214,12 +328,38 @@ inspect_err_t inspect_run(const inspect_request_t *rq, const char **why)
     return getenv("SIM_NOWATCH") ? INSPECT_ERR_NO_WATCH : INSPECT_ERR_NONE; /* scene main_start */
 }
 
+inspect_err_t inspect_auto_set(bool on, const char **why)
+{
+    if (why) {
+        *why = "";
+    }
+    s_auto = on;
+    return INSPECT_ERR_NONE;
+}
+
+inspect_jog_t inspect_jog_ask(const char *axis, double travel, float *max_mm_s)
+{
+    (void)axis;
+    (void)travel;
+    if (max_mm_s) {
+        *max_mm_s = 0.0f;
+    }
+    return INSPECT_JOG_OK;
+}
+
+esp_err_t inspect_force_zero(void)
+{
+    return ESP_OK;
+}
+
 void inspect_stop(void)
 {
 }
 
 void inspect_reset(void)
 {
+    printf("inspect_reset\n");
+    _putenv("SIM_ERROR="); /* cleared, as on the machine */
 }
 
 void inspect_recipe_get(inspect_recipe_t *out)
@@ -263,8 +403,9 @@ void loadcell_status(loadcell_status_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->found = out->running = out->calibrated = true;
+    out->found = !env_on("SIM_NOFORCE");
     out->counts_per_gf = 716.0f;
-    out->gf = 152.3f;
+    out->gf = 212.6f;
     out->rate_sps = 1000;
 }
 
@@ -308,9 +449,9 @@ esp_err_t loadcell_set_filter(int n)
     return ESP_OK;
 }
 
-/* ---- Operator panel (panel.h): EMG and STOP closed, START left pressed, a watch, a cycle running;
- *      SIM_IOB_OFFLINE=1 in the environment: the IO board does not answer. The brake of AX3 on OUT14 is
- *      released by its servo; SIM_BRAKE=hand: by the brake button. FIX is not wired. ---- */
+/* ---- Operator panel (panel.h): EMG and STOP closed, START left pressed, a phone, a cycle running;
+ *      SIM_IOB_OFFLINE=1 in the environment: the IO board does not answer. No holding brake on
+ *      this machine; FIX on OUT14, CLAMP on OUT12. ---- */
 
 #include <stdlib.h>
 #include "panel.h"
@@ -323,15 +464,18 @@ static bool iob_offline(void)
 
 static bool s_force;
 static bool s_forced[PANEL_OUT_COUNT];
-static panel_cfg_t s_pcfg = {.stop_nc = true, .use_watch = true, .buzzer = true, .fix_ch = -1, .clamp_ch = 12};
+static panel_cfg_t s_pcfg = {.stop_nc = true, .use_watch = true, .buzzer = true, .fix_ch = 1, .clamp_ch = 12, .clamp_sw = true};
 
 void panel_status(panel_status_t *out)
 {
     static const bool closed[PANEL_IN_COUNT] = {true, true, false, true, false, true};
+    inspect_view_t iv;
+    inspect_view(&iv);
+    const bool sees[4] = {iv.seq.clamp && !getenv("SIM_NOCLAMP"), !iv.seq.clamp, iv.seq.fix, !iv.seq.fix}; /* B1 to B4 */
     static const bool outs[PANEL_OUT_COUNT] = {false, false, true, false, false, false, true, true, true};
     out->link_ok = !iob_offline();
     for (int i = 0; i < PANEL_IN_COUNT; i++) {
-        out->closed[i] = out->link_ok && closed[i] && !(i == PANEL_IN_STOP && getenv("SIM_STOP")); /* STOP open */
+        out->closed[i] = out->link_ok && (i >= PANEL_IN_B1 ? sees[i - PANEL_IN_B1] : closed[i]) && !(i == PANEL_IN_STOP && getenv("SIM_STOP")); /* STOP open */
         out->active[i] = panel_in_info(i).nc ? !out->closed[i] : out->closed[i];
     }
     for (int o = 0; o < PANEL_OUT_COUNT; o++) {
@@ -358,8 +502,43 @@ esp_err_t panel_force_set(panel_out_t o, bool on)
     return s_force ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
+static uint16_t s_spare; /* forced terminals nothing uses */
+
+esp_err_t panel_force_ch(int ch, bool on)
+{
+    for (int o = 0; o < PANEL_OUT_COUNT; o++) {
+        if (panel_out_info(o).ch == ch) {
+            return panel_force_set(o, on);
+        }
+    }
+    s_spare = (uint16_t)(on ? s_spare | (1u << ch) : s_spare & ~(1u << ch));
+    return s_force ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+void panel_link(panel_link_t *out)
+{
+    panel_status_t p;
+    panel_status(&p);
+    memset(out, 0, sizeof(*out));
+    out->ok = p.link_ok;
+    out->last_error = "";
+    for (int i = 0; i < PANEL_IN_COUNT; i++) {
+        out->inputs |= (uint16_t)(p.closed[i] << panel_in_info(i).ch);
+    }
+    for (int o = 0; o < PANEL_OUT_COUNT; o++) {
+        const int ch = panel_out_info(o).ch;
+        out->outputs |= ch >= 0 ? (uint16_t)(p.out[o] << ch) : 0;
+    }
+    out->outputs |= s_force ? s_spare : 0;
+}
+
 void panel_cfg_get(panel_cfg_t *out)
 {
+    static bool init;
+    if (!init) {
+        init = true;
+        s_pcfg.use_watch = !env_on("SIM_BYPASS");
+    }
     *out = s_pcfg;
 }
 
@@ -371,30 +550,30 @@ esp_err_t panel_cfg_set(const panel_cfg_t *cfg)
 
 const char *panel_in_name(panel_in_t i)
 {
-    static const char *const n[PANEL_IN_COUNT] = {"EMG", "START left", "START right", "STOP", "RESET", "WATCH"};
+    static const char *const n[PANEL_IN_COUNT] = {"EMG", "START left", "START right", "STOP", "RESET", "PHONE"};
     return n[i];
 }
 
 const char *panel_out_name(panel_out_t o)
 {
-    static const char *const n[PANEL_OUT_COUNT] = {"OK lamp", "NG lamp", "START lamp", "STOP lamp", "RESET lamp", "BUZZER", "CLAMP", "FIX", "BRAKE"};
+    static const char *const n[PANEL_OUT_COUNT] = {"OK lamp", "NG lamp", "START L lamp", "STOP lamp", "START R lamp", "BUZZER", "CLAMP", "FIX", "BRAKE"};
     return n[o];
 }
 
 panel_io_info_t panel_in_info(panel_in_t i)
 {
-    static const int ch[PANEL_IN_COUNT] = {0, 2, 4, 10, 12, 14};
+    static const int ch[PANEL_IN_COUNT] = {0, 2, 4, 10, 12, 9, 1, 3, 5, 7};
     return (panel_io_info_t){.ch = ch[i], .nc = i == PANEL_IN_EMG || (i == PANEL_IN_STOP && s_pcfg.stop_nc)};
 }
 
 panel_io_info_t panel_out_info(panel_out_t o)
 {
-    return (panel_io_info_t){.ch = o == PANEL_OUT_BRAKE ? 14 : o == PANEL_OUT_FIX ? s_pcfg.fix_ch : 2 * (int)o};
+    return (panel_io_info_t){.ch = o == PANEL_OUT_BRAKE ? -1 : o == PANEL_OUT_FIX ? s_pcfg.fix_ch : 2 * (int)o};
 }
 
 const char *panel_brake_axis(void)
 {
-    return "AX3";
+    return NULL;
 }
 
 esp_err_t panel_brake_hold(const char **why)
@@ -454,14 +633,18 @@ void loadcell_sheet(float *capacity_gf, float *mv_per_v)
 #include <stdio.h>
 #include "result.h"
 
-static result_cfg_t s_rcfg = {.save_usb = true, .need_qr = true, .baud = 9600};
+static result_cfg_t s_rcfg = {.save_usb = true, .need_qr = true, .baud = 9600, .save_card = true};
 
 void result_status(result_status_t *out)
 {
     const bool no_disk = getenv("SIM_NG") != NULL;
     *out = (result_status_t){.disk = no_disk ? RESULT_DISK_NONE : RESULT_DISK_OK, .total_mb = 29800, .free_mb = 29120,
-                             .file = "20261204_Watch_7_44mm.csv", .written = 128, .waiting = no_disk ? 3 : 0,
+                             .file = "20261227_Phone_Frame.csv", .written = 128, .waiting = no_disk ? 3 : 0,
                              .qr = "R9XT70A1B2C3", .total = 128, .ok = 121, .ng = 7};
+    if (getenv("SIM_COUNT")) { /* SIM_COUNT=<OK count>: large counts */
+        out->ok = (uint32_t)atoi(getenv("SIM_COUNT"));
+        out->total = out->ok + out->ng;
+    }
     /* the history in flash: SIM_COPY=1 a copy running, 2 done */
     out->hist_ok = true;
     out->hist_count = 8432;
@@ -469,8 +652,27 @@ void result_status(result_status_t *out)
     out->hist_used_pct = 13;
     out->hist_first = (struct tm){.tm_year = 126, .tm_mon = 10, .tm_mday = 18};
     out->hist_last = (struct tm){.tm_year = 126, .tm_mon = 11, .tm_mday = 15};
-    const char *copy = getenv("SIM_COPY");
-    if (copy) {
+    /* the memory card of the Lume: SIM_CARD=none, full, wait (phones to write) or bad */
+#ifdef SIM_LUME
+    out->card_fitted = true;
+#endif
+    const char *card = getenv("SIM_CARD");
+    const char how = card ? card[0] : ' ';
+    out->card = how == 'n' ? RESULT_DISK_NONE : how == 'b' ? RESULT_DISK_BAD : RESULT_DISK_OK;
+    out->card_error = out->card_full = how == 'f';
+    out->card_total_mb = 29800;
+    out->card_free_mb = how == 'f' ? 0 : 29730;
+    out->card_waiting = how == ' ' ? 0 : 1250;
+    snprintf(out->card_file, sizeof(out->card_file), "20261227_Phone_Frame.csv");
+    const char *copy = getenv("SIM_COPY"); /* 3, 4, 5: the card's copy running, done, failed */
+    if (copy && copy[0] >= '3') {
+        out->copy_card = true;
+        out->copy = copy[0] == '3' ? RESULT_COPY_RUNNING : copy[0] == '4' ? RESULT_COPY_DONE : RESULT_COPY_FAILED;
+        out->copy_done = copy[0] == '4' ? 36 : 12;
+        out->copy_total = 36;
+        out->copy_written = 5;
+        snprintf(out->copy_why, sizeof(out->copy_why), "Writing to the USB disk failed (pulled out?)");
+    } else if (copy) {
         out->copy = copy[0] == '1' ? RESULT_COPY_RUNNING : RESULT_COPY_DONE;
         out->copy_done = copy[0] == '1' ? 600 : 1250;
         out->copy_total = 1250;
@@ -480,6 +682,14 @@ void result_status(result_status_t *out)
 void result_copy(bool all)
 {
     (void)all;
+}
+
+void result_copy_card(void)
+{
+}
+
+void result_card_eject(void)
+{
 }
 
 void result_cfg_get(result_cfg_t *out)
@@ -511,8 +721,8 @@ bool result_disk_missing(const result_cfg_t *cfg, const result_status_t *st)
     return cfg->save_usb && (st->disk != RESULT_DISK_OK || st->write_error);
 }
 
-/* History: the 128 watches of the counter, 7 of them NG at P1 (its click 41.7 %, as on the Main page);
- * one about every 51 s up to 11:20:05. SIM_HIST_EMPTY: none since power on. */
+/* History: the 128 phones of the counter, 7 of them NG at one point (its Max Force out of the range);
+ * one about every 33 s up to 11:20:05. SIM_HIST_EMPTY: none since power on. */
 #define SIM_HIST_N 128
 
 static bool hist_ng(uint32_t seq)
@@ -542,7 +752,7 @@ bool result_hist_get(uint32_t i, result_rec_t *out)
     memset(out, 0, sizeof(*out));
     int back_s = 0;
     for (uint32_t k = n; k > seq; k--) {
-        back_s += 49 + (int)(k * 7 % 5);
+        back_s += 31 + (int)(k * 7 % 5);
     }
     out->local = (struct tm){.tm_year = 126, .tm_mon = 11, .tm_mday = 8, .tm_hour = 11, .tm_min = 20, .tm_sec = 5 - back_s,
                              .tm_isdst = -1};
@@ -551,7 +761,7 @@ bool result_hist_get(uint32_t i, result_rec_t *out)
     snprintf(out->model, sizeof(out->model), "%s", s_r.name);
     out->seq = seq;
     out->counter = seq;
-    out->tact_ms = 47800 + seq * 37 % 1800;
+    out->tact_ms = 29600 + seq * 37 % 1100;
     const bool ng = hist_ng(seq);
     out->verdict = ng ? INSPECT_V_NG : INSPECT_V_OK;
     for (int p = 0; p < s_r.n_points; p++) {
@@ -563,19 +773,18 @@ bool result_hist_get(uint32_t i, result_rec_t *out)
         const float noise = (float)((int)((seq * 31 + p * 7) % 11) - 5) * 0.6f;
         o->no = (uint8_t)(p + 1);
         o->mode = q->mode;
-        if (q->mode == INSPECT_MODE_LINEAR) { /* measured, the customer judges */
-            o->peak_gf = 605.0f + 2.0f * noise;
-            o->travel_mm = q->stroke_mm;
-            o->verdict = INSPECT_V_MEASURED;
-            continue;
-        }
         o->click = true;
-        o->a_gf = 180.0f + noise;
-        o->b_gf = (ng && p == 0 ? 128.0f : 105.0f) - noise;
+        o->a_gf = btn_a(p) + noise + (p == 1 ? 55.0f : p == 5 ? -40.0f : 0.0f); /* P2 and P6 in the range too */
+        if (ng && p == (int)(seq * 5 % 12)) {
+            o->a_gf = seq % 2 ? q->force_max_gf + 11.0f : q->force_min_gf - 9.0f;
+        }
+        o->b_gf = o->a_gf * (1.0f - s_btn[p].fall);
         o->pct = 100.0f * (o->a_gf - o->b_gf) / o->a_gf;
         o->peak_gf = o->a_gf;
-        o->travel_mm = (float)(CLICK_END_MM - 0.008);
-        o->verdict = o->pct >= q->click_min_pct ? INSPECT_V_OK : INSPECT_V_NG;
+        o->travel_mm = (float)END_MM;
+        o->verdict = inspect_press_rate_ok(q, o->pct) && o->a_gf >= q->force_min_gf && o->a_gf <= q->force_max_gf
+                         ? INSPECT_V_OK
+                         : INSPECT_V_NG;
     }
     return true;
 }

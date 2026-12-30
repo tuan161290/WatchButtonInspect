@@ -81,12 +81,14 @@
  *   IN4   START right   button, NO contact
  *   IN10  STOP          button; NC or NO is a setting (panel.h)
  *   IN12  RESET         button, NO contact
- *   IN14  WATCH         sensor, on with a watch in the fixture
+ *   IN9   WATCH         sensor, on with a phone in the fixture (user, 2026-12-28; the watch machines: IN14)
  *   OUT0  OK lamp       OUT2  NG lamp
- *   OUT4  START lamp    OUT6  STOP lamp     OUT8  RESET lamp
+ *   OUT4  START left lamp   OUT6  STOP lamp   OUT8  START right lamp (user, 2026-12-28; the watch machines: RESET lamp)
  *   OUT10 BUZZER
  *   OUT12 WATCH CLAMP solenoid    OUT14 WATCH FIX solenoid
- * This machine (the vertical one, user 2026-12-09): OUT14 is the relay of the Z axis' motor brake
+ * The phone button machine (user, 2026-12-27) has no brake: CLAMP and FIX as in the list above until its
+ * wiring says otherwise ('mio clamp', 'mio fix').
+ * The vertical watch machine (user 2026-12-09): OUT14 is the relay of the Z axis' motor brake
  * (CONFIG_PANEL_BRAKE_OUT, drive CONFIG_PANEL_BRAKE_AXIS = AX3), the FIX solenoid is on OUT12 and there
  * is no CLAMP: 'mio clamp none', 'mio fix 12' (stored; BOARD_IOB_OUT_CLAMP and _FIX are only the first
  * machine's defaults).
@@ -97,17 +99,23 @@
 #define BOARD_IOB_IN_START_R      4
 #define BOARD_IOB_IN_STOP         10
 #define BOARD_IOB_IN_RESET        12
-#define BOARD_IOB_IN_WATCH        14
+#define BOARD_IOB_IN_WATCH        9
+/* Sensors of the phone machine's clamps (user, 2026-12-28): B1 clamp 1 closed, B2 open, B3 clamp 2 closed, B4 open */
+#define BOARD_IOB_IN_B1           1
+#define BOARD_IOB_IN_B2           3
+#define BOARD_IOB_IN_B3           5
+#define BOARD_IOB_IN_B4           7
 #define BOARD_IOB_OUT_OK          0
 #define BOARD_IOB_OUT_NG          2
 #define BOARD_IOB_OUT_START_LAMP  4
 #define BOARD_IOB_OUT_STOP_LAMP   6
-#define BOARD_IOB_OUT_RESET_LAMP  8
+#define BOARD_IOB_OUT_START_R_LAMP 8
 #define BOARD_IOB_OUT_BUZZER      10
 #define BOARD_IOB_OUT_CLAMP       12
 #define BOARD_IOB_OUT_FIX         14
 #define BOARD_IOB_OUT_LINK_TX     13   /* driven by the IO board itself */
 #define BOARD_IOB_OUT_LINK_RX     15
+#define BOARD_IOB_IN_NONE         ((1u << 6) | (1u << 8)) /* terminals the board does not have */
 
 /* ---- QR code scanner (components/result; user, 2026-12-04) ----
  * RS232 scanner through a MAX3232 module (3.3 V supply) on UART2. Not wired to this board yet

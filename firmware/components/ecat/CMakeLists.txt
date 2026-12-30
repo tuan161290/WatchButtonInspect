@@ -12,6 +12,7 @@ idf_component_register(
         "ecat_scan.c"
         "ecat_coupler.c"
         "ecat_drive.c"
+        "ecat_drive_in.c"
         "ecat_axis.c"
         "ecat_io.c"
         "ecat_sdo_service.c"

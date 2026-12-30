@@ -33,9 +33,10 @@ static void print_status(void)
 {
     loadcell_status_t s;
     loadcell_status(&s);
-    printf("ADS1220 %s | %s | %" PRIu32 " SPS | %" PRIu32 " samples, last %" PRIu32 " ms ago, %" PRIu32 " SPI errors\n",
+    printf("ADS1220 %s | %s | %" PRIu32 " SPS | %" PRIu32 " samples, last %" PRIu32 " ms ago, %" PRIu32 " SPI errors, "
+           "lost %" PRIu32 " times, in doubt %" PRIu32 " times\n",
            s.found ? "found" : "NOT FOUND", s.running ? "running" : "NO SAMPLES", s.rate_sps, s.samples, s.age_ms,
-           s.read_errors);
+           s.read_errors, s.link_errors, s.link_doubts);
     printf("raw %" PRId32 ", average %" PRId32 " (%d samples), zero %" PRId32 ", noise %.1f counts rms per sample, "
            "%.1f in the average\n",
            s.raw, s.average, loadcell_filter(), s.zero, (double)s.noise_counts, (double)s.noise_avg_counts);

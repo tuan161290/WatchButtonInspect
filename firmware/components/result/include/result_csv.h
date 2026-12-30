@@ -1,9 +1,9 @@
 /*
  * One line of the result file per tested watch (user, 2026-12-04; the points as below since 2026-12-08):
  *
- *   Date,Time,QR,Model,Result,P1,P2,...,Counter
- *   2026-12-08,14:05:32,R9ABC123,Watch 7,OK,180.0-150.0-16.7-OK,605.0-1.000-MEAS,128
- *   2026-12-08,14:06:10,R9ABC124,Watch 7,NG,305.0-x-x-NG,598.2-1.000-MEAS,129
+ *   Date,Time,QR,Model,Result,P1,P2,...,Counter,P1 Click Rate %,P2 Click Rate %,...
+ *   2026-12-08,14:05:32,R9ABC123,Watch 7,OK,180.0-150.0-16.7-OK,605.0-1.000-MEAS,128,16.7,x
+ *   2026-12-08,14:06:10,R9ABC124,Watch 7,NG,305.0-x-x-NG,598.2-1.000-MEAS,129,x,x
  *
  * P<n> is a point of the cycle, its values joined with '-' (user's choice, 2026-12-08: one column per
  * point, as before):
@@ -13,7 +13,11 @@
  *     judges); NG if the button was not touched or the limit force was reached.
  * A button that was not touched has "x" for every value. A value below 0 (noise of a free probe) is
  * written 0, so '-' is always the separator. Points left out of the cycle have no column. Result is OK,
- * NG, or MEAS when every point is Linear. (Until 2026-12-08 a point held the force at each of its zones;
+ * NG, or MEAS when every point is Linear.
+ *
+ * P<n> Click Rate % (user, 2026-12-29) is the percent of that point once more, as a number of its own for
+ * Excel; "x" where P<n> has none (no click, not touched, Linear). These columns stand behind Counter, so the
+ * columns before them are where they always were. (Until 2026-12-08 a point held the force at each of its zones;
  * before 2026-12-06 at three positions.)
  *
  * Portable C, no ESP-IDF: also built on the PC by firmware/test.
@@ -24,6 +28,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <time.h>
 #include "inspect_seq.h"
 
@@ -33,6 +38,7 @@ extern "C" {
 
 #define RESULT_QR_LEN   128  /*!< With the end zero */
 #define RESULT_LINE_MAX 2048 /*!< Enough for the longest line: 16 points and a QR full of quotes */
+#define RESULT_HDR_MAX  512  /*!< Enough for the header of 16 points */
 
 typedef struct {
     uint8_t no;          /*!< Number in the recipe, from 1 */
@@ -67,7 +73,13 @@ void result_rec_points(result_rec_t *r, const inspect_recipe_t *recipe, const in
 size_t result_csv_header(const result_rec_t *r, char *out, size_t len);
 size_t result_csv_line(const result_rec_t *r, char *out, size_t len);
 
-/** "20261204_Watch_7.csv": one file per day and model ("NODATE_..." without a clock). */
+/**
+ * What stands in a file already, read to its end: `hdr` (RESULT_HDR_MAX bytes) gets its last header line, ""
+ * if it has none; `cut`: its last line has no end (power cut while writing). Check ferror(in) after it.
+ */
+void result_csv_look(FILE *in, char *hdr, bool *cut);
+
+/** "2026-12-04_Watch_7.csv": one file per day and model ("NODATE_...": measured while the clock was not set). */
 size_t result_csv_name(const result_rec_t *r, char *out, size_t len);
 
 /**

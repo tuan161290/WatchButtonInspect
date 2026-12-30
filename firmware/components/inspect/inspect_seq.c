@@ -24,15 +24,21 @@
 #define STOP_TIMEOUT_MS    6000   /* above the axis layer's stop time-out (5 s) */
 #define MOVE_MARGIN_MS     3000
 #define TAKE_TIMEOUT_MS    500    /* a move not taken by the axis layer within this is lost */
-#define XA_EXACT_UNITS     1      /* cycle: X and A this close to the point before Impact leaves safe, */
-#define XA_EXACT_WAIT_MS   700    /* given this long after the settle time to creep onto the point; */
-#define XA_NEAR_UNITS      4      /* then one still this close is left there (the drives' position window
+#define YA_EXACT_UNITS     1      /* cycle: Y and A this close to the point before Impact leaves safe, */
+#define YA_EXACT_WAIT_MS   700    /* given this long after the settle time to creep onto the point; */
+#define YA_NEAR_UNITS      4      /* then one still this close is left there (the drives' position window
                                      0x6067): a move sent again makes it jerk back first (A, 2026-12-08) */
-#define XA_EXACT_TRIES     2      /* one farther off is sent to the point again, at most this often */
-#define XA_KNOWN_UNITS     50     /* X and A this close to the load position or a point of the run start from
+#define YA_EXACT_TRIES     2      /* one farther off is sent to the point again, at most this often */
+#define TOUCH_BACK_MM      2.0f   /* Find contact: Impact backs off this far first, */
+#define TOUCH_MM_S         2.0f   /* goes in this fast (a stop 20 ms late is 0.04 mm on the key), */
+#define TOUCH_MAX_MM       25.0f  /* this far at most, */
+#define TOUCH_MIN_GF       30.0f  /* and touches at the contact force of the point, but not below this: the
+                                     moving axis shakes the load cell more than at the measuring speed, and
+                                     the guard of the jog must see the probe touch (INSPECT_GUARD_TOUCH_GF) */
+#define YA_KNOWN_UNITS     50     /* Y and A this close to the load position or a point of the run start from
                                      where the run goes: they may move with Impact at a Clear */
 
-#define AX_X INSPECT_AX_X
+#define AX_Y INSPECT_AX_Y
 #define AX_A INSPECT_AX_A
 #define AX_I INSPECT_AX_IMPACT
 
@@ -133,12 +139,12 @@ static bool deeper(const inspect_seq_t *s, int32_t pos, int32_t ref)
 
 /* ---- Clear far and Clear near (inspect_recipe.h) ---- */
 
-/* Where Impact stands while X and A make the coming move: in a cycle or a dry run with X and A starting
+/* Where Impact stands while Y and A make the coming move: in a cycle or a dry run with Y and A starting
  * from where the run goes, Clear near for a move chosen for it, else Clear far; safe otherwise, and
  * for a Clear not taught. */
 static int32_t travel_pos(const inspect_seq_t *s)
 {
-    if (!s->clear_ok || !s->xa_known) {
+    if (!s->clear_ok || !s->ya_known) {
         return s->m.safe_impact;
     }
     if (s->near) {
@@ -162,20 +168,27 @@ static bool impact_between(const inspect_seq_t *s, const inspect_in_t *in, int32
     return p >= lo - s->sc.ax[AX_I].inpos && p <= hi + s->sc.ax[AX_I].inpos;
 }
 
-static bool near_xa(const inspect_in_t *in, int32_t x, int32_t a)
+/* The machine has this axis: the phone button machine has no A (inspect_recipe.h) */
+static bool fitted(const inspect_seq_t *s, int ax)
 {
-    return dist(in->ax[AX_X].pos, x) <= XA_KNOWN_UNITS && dist(in->ax[AX_A].pos, a) <= XA_KNOWN_UNITS;
+    return inspect_axis_fitted(&s->m, ax);
 }
 
-/* X and A stand at the load position or at a point this run visits. */
-static bool xa_at_known(const inspect_seq_t *s, const inspect_in_t *in)
+static bool near_ya(const inspect_seq_t *s, const inspect_in_t *in, int32_t y, int32_t a)
 {
-    if (near_xa(in, s->m.load_pos[0], s->m.load_pos[1])) {
+    return dist(in->ax[AX_Y].pos, y) <= YA_KNOWN_UNITS &&
+           (!fitted(s, AX_A) || dist(in->ax[AX_A].pos, a) <= YA_KNOWN_UNITS);
+}
+
+/* Y and A stand at the load position or at a point this run visits. */
+static bool ya_at_known(const inspect_seq_t *s, const inspect_in_t *in)
+{
+    if (near_ya(s, in, s->m.load_pos[0], s->m.load_pos[1])) {
         return true;
     }
     for (int i = 0; i < s->r.n_points; i++) {
         const bool visits = s->rq.point >= 0 ? i == s->rq.point : s->r.pt[i].enabled;
-        if (visits && near_xa(in, s->r.pt[i].pos[AX_X], s->r.pt[i].pos[AX_A])) {
+        if (visits && near_ya(s, in, s->r.pt[i].pos[AX_Y], s->r.pt[i].pos[AX_A])) {
             return true;
         }
     }
@@ -444,8 +457,8 @@ static bool force_in_range(const inspect_press_t *q, float a)
     return !(q->force_min_gf > 0.0f && !(a >= q->force_min_gf)) && !(q->force_max_gf > 0.0f && !(a <= q->force_max_gf));
 }
 
-/* The result of a Click press: OK with a click whose ratio is click_min_pct or more and whose top A lies
- * within force_min_gf .. force_max_gf */
+/* The result of a Click press: OK with a click whose ratio lies within click_min_pct .. click_max_pct and whose
+ * top A lies within force_min_gf .. force_max_gf */
 static void judge_click(inspect_seq_t *s, const inspect_point_t *p, inspect_result_t *res)
 {
     const inspect_press_t *q = &p->press;
@@ -460,7 +473,7 @@ static void judge_click(inspect_seq_t *s, const inspect_point_t *p, inspect_resu
     curve_mark(c, 0, top, s->ck_a_ms, s->ck_a);
     curve_mark(c, 1, res->click, s->ck_b_ms, s->ck_b);
     c->seq++;
-    res->verdict = res->click && res->click_pct >= q->click_min_pct && force_in_range(q, res->click_a_gf)
+    res->verdict = res->click && inspect_press_rate_ok(q, res->click_pct) && force_in_range(q, res->click_a_gf)
                        ? INSPECT_V_OK
                        : INSPECT_V_NG;
 }
@@ -567,7 +580,9 @@ static bool pressing_state(uint8_t state)
 static void stop_all(inspect_seq_t *s)
 {
     for (int i = 0; i < INSPECT_AX_COUNT; i++) {
-        (void)s->port.stop(s->port.ctx, i);
+        if (fitted(s, i)) {
+            (void)s->port.stop(s->port.ctx, i);
+        }
         s->mv[i].active = false;
     }
 }
@@ -594,8 +609,8 @@ static void fail_axis(inspect_seq_t *s, const inspect_in_t *in, uint8_t err, int
         }
     }
     /* No second try if the recovery itself failed; never after homing (positions unknown). */
-    s->recover = s->st.state != INSPECT_ST_RECOVER && s->st.state != INSPECT_ST_STOPPING &&
-                 s->st.run != INSPECT_RUN_HOME && impact_can_move(in);
+    s->recover = s->st.state != INSPECT_ST_RECOVER && s->st.state != INSPECT_ST_STOPPING && !s->homes &&
+                 impact_can_move(in);
     stop_all(s);
     go(s, INSPECT_ST_STOPPING);
 }
@@ -650,6 +665,10 @@ static void finish(inspect_seq_t *s, bool done)
 
 static bool mv_send(inspect_seq_t *s, const inspect_in_t *in, int ax, int32_t pos, uint32_t vel)
 {
+    if (!fitted(s, ax)) {
+        s->mv[ax].active = false; /* nothing to move: mv_poll() says done */
+        return true;
+    }
     const inspect_axis_scale_t *sc = &s->sc.ax[ax];
     if (vel < 1) {
         vel = 1;
@@ -712,62 +731,62 @@ static mv_res_t mv_poll(inspect_seq_t *s, const inspect_in_t *in, int ax)
     return MV_DONE;
 }
 
-/* Both X and A: MV_DONE when both arrived. */
-static mv_res_t mv_poll_xa(inspect_seq_t *s, const inspect_in_t *in)
+/* Both Y and A: MV_DONE when both arrived. */
+static mv_res_t mv_poll_ya(inspect_seq_t *s, const inspect_in_t *in)
 {
-    const mv_res_t x = mv_poll(s, in, AX_X);
-    if (x == MV_FAIL) {
+    const mv_res_t y = mv_poll(s, in, AX_Y);
+    if (y == MV_FAIL) {
         return MV_FAIL;
     }
     const mv_res_t a = mv_poll(s, in, AX_A);
     if (a == MV_FAIL) {
         return MV_FAIL;
     }
-    return (x == MV_DONE && a == MV_DONE) ? MV_DONE : MV_RUN;
+    return (y == MV_DONE && a == MV_DONE) ? MV_DONE : MV_RUN;
 }
 
-/* X and A may only be commanded while Impact stands between safe and travel_pos() (safe, outside a cycle
+/* Y and A may only be commanded while Impact stands between safe and travel_pos() (safe, outside a cycle
  * or a dry run). */
-static bool move_xa(inspect_seq_t *s, const inspect_in_t *in, int32_t x, int32_t a)
+static bool move_ya(inspect_seq_t *s, const inspect_in_t *in, int32_t y, int32_t a)
 {
     if (in->ax[AX_I].busy || !impact_between(s, in, travel_pos(s))) {
         fail(s, in, INSPECT_ERR_INTERRUPTED, AX_I);
         return false;
     }
-    return mv_send(s, in, AX_X, x, s->sc.ax[AX_X].vel) && mv_send(s, in, AX_A, a, s->sc.ax[AX_A].vel);
+    return mv_send(s, in, AX_Y, y, s->sc.ax[AX_Y].vel) && mv_send(s, in, AX_A, a, s->sc.ax[AX_A].vel);
 }
 
-/* Send X or A, whichever is more than XA_NEAR_UNITS off, to the point again; one nearer is left alone:
+/* Send Y or A, whichever is more than YA_NEAR_UNITS off, to the point again; one nearer is left alone:
  * a move sent to an axis standing near its target makes the drive drop the correction it was making, so
  * the axis first falls back and then creeps on again - A from 1 unit short to 8, back only to 3
  * (2026-12-06), from 2 short to 7 and from 3 to 8 (2026-12-08, the jerk back the user saw from Ready
- * to P1). s->xa_sent tells which went, for the run log. */
-static bool resend_xa(inspect_seq_t *s, const inspect_in_t *in)
+ * to P1). s->ya_sent tells which went, for the run log. */
+static bool resend_ya(inspect_seq_t *s, const inspect_in_t *in)
 {
     if (in->ax[AX_I].busy || !impact_between(s, in, travel_pos(s))) {
         fail(s, in, INSPECT_ERR_INTERRUPTED, AX_I);
         return false;
     }
     const inspect_point_t *p = cur_point(s);
-    s->xa_sent = 0;
-    for (int ax = AX_X; ax <= AX_A; ax++) {
-        if (dist(in->ax[ax].pos, p->pos[ax]) > XA_NEAR_UNITS) {
+    s->ya_sent = 0;
+    for (int ax = AX_Y; ax <= AX_A; ax++) {
+        if (fitted(s, ax) && dist(in->ax[ax].pos, p->pos[ax]) > YA_NEAR_UNITS) {
             if (!mv_send(s, in, ax, p->pos[ax], s->sc.ax[ax].vel)) {
                 return false;
             }
-            s->xa_sent |= (uint8_t)(1u << ax);
+            s->ya_sent |= (uint8_t)(1u << ax);
         }
     }
     return true;
 }
 
-/* X and A must keep the point while the probe is near the button. */
-static bool xa_hold(inspect_seq_t *s, const inspect_in_t *in)
+/* Y and A must keep the point while the probe is near the button. */
+static bool ya_hold(inspect_seq_t *s, const inspect_in_t *in)
 {
     const inspect_point_t *p = cur_point(s);
-    for (int ax = AX_X; ax <= AX_A; ax++) {
-        if (in->ax[ax].busy || !at(s, in, ax, p->pos[ax])) {
-            fail(s, in, INSPECT_ERR_XA_MOVED, ax);
+    for (int ax = AX_Y; ax <= AX_A; ax++) {
+        if (fitted(s, ax) && (in->ax[ax].busy || !at(s, in, ax, p->pos[ax]))) {
+            fail(s, in, INSPECT_ERR_YA_MOVED, ax);
             return false;
         }
     }
@@ -826,9 +845,13 @@ static void test_limit(inspect_seq_t *s, const inspect_in_t *in)
     if (in->force_gf > s->peak_gf) {
         s->peak_gf = in->force_gf;
     }
-    if (s->contact) {
-        res->travel_mm = (float)((double)((int64_t)pos - s->contact_pos) * s->m.impact_dir / s->sc.impact_units_per_mm);
+    if (!s->contact) { /* the force shot past the contact force and the limit within one step: touched all the same */
+        s->contact = true;
+        s->contact_pos = pos;
+        res->contact_pos = pos;
+        res->contact_mm = (float)((double)((int64_t)pos - p->pos[AX_I]) * s->m.impact_dir / s->sc.impact_units_per_mm);
     }
+    res->travel_mm = (float)((double)((int64_t)pos - s->contact_pos) * s->m.impact_dir / s->sc.impact_units_per_mm);
     trace_analyze(s, p, res);
     res->limit_hit = true;
     res->limit_mm = (float)((double)((int64_t)pos - p->pos[AX_I]) * s->m.impact_dir / s->sc.impact_units_per_mm);
@@ -837,22 +860,46 @@ static void test_limit(inspect_seq_t *s, const inspect_in_t *in)
 
 /* ---- Watches that run in every state ---- */
 
+#define GRIP_MAX_MS  3000 /* the clamps reach their sensors at most this long after the wait */
+#define GRIP_LOST_MS 100  /* a sensor may miss a clamp this long during the cycle */
+
+/* The clamps that do not stand where they should, bit 0 clamp 1, bit 1 clamp 2 */
+static uint8_t grip_bad(const inspect_in_t *in, bool on)
+{
+    uint8_t bad = 0;
+    for (int k = 0; k < 2 && in->grip.used; k++) {
+        if (in->grip.closed[k] != on || in->grip.open[k] == on) {
+            bad |= (uint8_t)(1u << k);
+        }
+    }
+    return bad;
+}
+
+static void grip_fail(inspect_seq_t *s, const inspect_in_t *in, uint8_t bad, bool on)
+{
+    s->gripped = false;
+    s->st.grip_bad = bad;
+    s->st.grip_on = on;
+    fail(s, in, INSPECT_ERR_CLAMP, -1);
+}
+
 static bool health(inspect_seq_t *s, const inspect_in_t *in)
 {
     if (!in->bus_ok) {
         fail(s, in, INSPECT_ERR_BUS, -1);
         return false;
     }
-    const bool enabling = s->st.run == INSPECT_RUN_HOME && s->st.state == INSPECT_ST_PREPARE;
-    /* Bringing Impact back to safe after an error only needs Impact: X or A may be what failed. */
+    const bool init = s->st.run == INSPECT_RUN_INIT && s->st.state == INSPECT_ST_PREPARE;
+    const bool enabling = init || (s->st.run == INSPECT_RUN_HOME && s->st.state == INSPECT_ST_PREPARE);
+    /* Bringing Impact back to safe after an error only needs Impact: Y or A may be what failed. */
     const bool impact_only = s->st.state == INSPECT_ST_RECOVER;
     for (int ax = 0; ax < INSPECT_AX_COUNT; ax++) {
         const inspect_axis_in_t *a = &in->ax[ax];
-        if (impact_only && ax != AX_I) {
+        if (!fitted(s, ax) || (impact_only && ax != AX_I)) {
             continue;
         }
         const uint8_t err = !a->present ? INSPECT_ERR_AXIS_MISSING
-                            : a->fault ? INSPECT_ERR_AXIS_FAULT
+                            : (a->fault && !(init && s->clearing)) ? INSPECT_ERR_AXIS_FAULT
                             : (!a->enabled && !enabling) ? INSPECT_ERR_AXIS_OFF
                             : INSPECT_ERR_NONE;
         if (err != INSPECT_ERR_NONE) {
@@ -860,7 +907,82 @@ static bool health(inspect_seq_t *s, const inspect_in_t *in)
             return false;
         }
     }
+    if (s->gripped && !impact_only) { /* the phone must stay held: air lost, a cylinder pushed back */
+        const uint8_t bad = grip_bad(in, true);
+        if (!bad) {
+            s->t_grip = s->now;
+        } else if (since(s, s->t_grip) > GRIP_LOST_MS) {
+            grip_fail(s, in, bad, true);
+            return false;
+        }
+    }
     return true;
+}
+
+#define HIGH_MAX_MS 500 /* a cycle: X is stopped and backing off, so the force is below 1.5 x the limit again by then */
+
+/* The force while a point is pressed. Above limit_gf the press stops, Impact backs off and the point is NG. Above
+ * 1.5 x limit_gf a single point (Test) ends with an error; the cycle over all points does the same as at the limit
+ * and goes on with the next point (user, 2026-12-29), unless the force does not fall although Impact backs off. */
+static bool press_watch(inspect_seq_t *s, const inspect_in_t *in)
+{
+    const float limit = cur_point(s)->press.limit_gf;
+    const bool high = in->force_gf > 1.5f * limit;
+    if (high && !s->high) {
+        s->t_high = s->now;
+    }
+    s->high = high;
+    if (high && (s->st.run != INSPECT_RUN_CYCLE || s->rq.point >= 0 || since(s, s->t_high) > HIGH_MAX_MS)) {
+        fail(s, in, INSPECT_ERR_OVERLOAD, AX_I);
+        return false;
+    }
+    if (in->force_gf > limit) {
+        if (s->st.state != INSPECT_ST_RELEASE) {
+            test_limit(s, in); /* stop pressing, back off; backing off may start above the limit */
+        } else if (high && !s->st.res[s->st.point].limit_hit) { /* the press had ended, the force shot up after it */
+            inspect_result_t *res = &s->st.res[s->st.point];
+            res->limit_hit = true;
+            res->limit_mm = (float)((double)((int64_t)in->ax[AX_I].pos - cur_point(s)->pos[AX_I]) * s->m.impact_dir /
+                                    s->sc.impact_units_per_mm);
+        }
+        if (in->force_gf > s->peak_gf) {
+            s->peak_gf = in->force_gf;
+        }
+    }
+    return true;
+}
+
+/* In a cycle over all points: X ran into the key on its fast way to the point, not more than HIT_NEAR_MM before the
+ * taught Start (user, 2026-12-29: VOL-DOWN stood 0.65 .. 0.9 mm nearer than taught; the cycle must go on). A force
+ * further out is no key: something lies in the way, and that stops the cycle as before. */
+#define HIT_NEAR_MM 2.0
+
+static bool hit_near(const inspect_seq_t *s, const inspect_in_t *in)
+{
+    if (s->st.run != INSPECT_RUN_CYCLE || s->rq.point >= 0 || s->st.point < 0 ||
+        (s->st.state != INSPECT_ST_APPROACH && s->st.state != INSPECT_ST_TARE) || !(in->force_gf > s->m.collision_gf)) {
+        return false;
+    }
+    const int64_t before = ((int64_t)s->r.pt[s->st.point].pos[AX_I] - in->ax[AX_I].pos) * s->m.impact_dir;
+    return (double)before <= HIT_NEAR_MM * s->sc.impact_units_per_mm;
+}
+
+/* The point is NG without a press: X halts now, st_hit() does the rest */
+static void hit_begin(inspect_seq_t *s, const inspect_in_t *in)
+{
+    const inspect_point_t *p = cur_point(s);
+    inspect_result_t *res = &s->st.res[s->st.point];
+    const int32_t pos = in->ax[AX_I].pos;
+    (void)s->port.stop(s->port.ctx, AX_I);
+    s->mv[AX_I].active = false;
+    s->contact = true;
+    s->contact_pos = pos;
+    s->peak_gf = in->force_gf;
+    res->contact_pos = pos;
+    res->contact_mm = (float)((double)((int64_t)pos - p->pos[AX_I]) * s->m.impact_dir / s->sc.impact_units_per_mm);
+    res->limit_mm = res->contact_mm;
+    s->hit_phase = 0;
+    go(s, INSPECT_ST_HIT);
 }
 
 static bool force_watch(inspect_seq_t *s, const inspect_in_t *in)
@@ -869,7 +991,7 @@ static bool force_watch(inspect_seq_t *s, const inspect_in_t *in)
         return true;
     }
     if (!in->force_ok) {
-        if (s->st.run == INSPECT_RUN_CYCLE) {
+        if (s->st.run == INSPECT_RUN_CYCLE || s->st.run == INSPECT_RUN_TOUCH) {
             fail(s, in, INSPECT_ERR_NO_FORCE, -1);
             return false;
         }
@@ -879,14 +1001,21 @@ static bool force_watch(inspect_seq_t *s, const inspect_in_t *in)
         return true; /* the reading still has its offset */
     }
     if (pressing_state(s->st.state)) {
-        const float limit = cur_point(s)->press.limit_gf;
-        if (in->force_gf <= 1.5f * limit) {
-            if (in->force_gf > limit && s->st.state != INSPECT_ST_RELEASE) {
-                test_limit(s, in); /* stop pressing, back off; backing off may start above the limit */
-            }
-            return true;
+        return press_watch(s, in);
+    }
+    s->high = false;
+    if (s->st.state == INSPECT_ST_HIT) { /* X halts and backs off; st_hit() checks the force at Ready */
+        if (in->force_gf > s->peak_gf) {
+            s->peak_gf = in->force_gf;
         }
-        if (in->force_gf > limit) {
+        return true;
+    }
+    if (hit_near(s, in)) {
+        hit_begin(s, in);
+        return true;
+    }
+    if (s->st.state == INSPECT_ST_TOUCH) {
+        if (in->force_gf > cur_point(s)->press.limit_gf) { /* it should have stopped long before */
             fail(s, in, INSPECT_ERR_OVERLOAD, AX_I);
             return false;
         }
@@ -899,13 +1028,52 @@ static bool force_watch(inspect_seq_t *s, const inspect_in_t *in)
 
 /* ---- States ---- */
 
+/* An Init clears errors and drive faults first and waits until they are gone. @return false: not yet, or failed */
+static bool init_cleared(inspect_seq_t *s, const inspect_in_t *in)
+{
+    if (!s->entered) {
+        s->entered = true;
+        s->clearing = true;
+        for (int ax = 0; ax < INSPECT_AX_COUNT; ax++) {
+            if (fitted(s, ax) && (in->ax[ax].error || in->ax[ax].fault) && !s->port.clear(s->port.ctx, ax)) {
+                fail(s, in, INSPECT_ERR_COMMAND, ax);
+                return false;
+            }
+        }
+        return false;
+    }
+    if (since(s, s->t_state) < CMD_LATENCY_MS) {
+        return false;
+    }
+    for (int ax = 0; ax < INSPECT_AX_COUNT; ax++) {
+        const inspect_axis_in_t *a = &in->ax[ax];
+        if (fitted(s, ax) && (a->fault || a->busy)) {
+            if ((a->fault && !a->busy) || since(s, s->t_state) > ENABLE_TIMEOUT_MS) { /* the reset did not help */
+                fail(s, in, a->fault ? INSPECT_ERR_AXIS_FAULT : INSPECT_ERR_TIMEOUT, ax);
+            }
+            return false;
+        }
+    }
+    s->clearing = false;
+    s->entered = false; /* now the servos, as a homing does it */
+    s->t_state = s->now;
+    return true;
+}
+
 static void st_prepare(inspect_seq_t *s, const inspect_in_t *in)
 {
-    const bool home = s->st.run == INSPECT_RUN_HOME;
+    const bool init = s->st.run == INSPECT_RUN_INIT;
+    const bool home = s->st.run == INSPECT_RUN_HOME || init; /* the servos may be off */
+    if (init && s->clearing && !init_cleared(s, in)) {
+        return;
+    }
     if (!s->entered) {
         s->entered = true;
         s->switched_on = false;
         for (int ax = 0; ax < INSPECT_AX_COUNT; ax++) {
+            if (!fitted(s, ax)) {
+                continue;
+            }
             /* An old error (a jog time-out, a refused command) would look like a failed move. */
             if (in->ax[ax].error && !s->port.clear(s->port.ctx, ax)) {
                 fail(s, in, INSPECT_ERR_COMMAND, ax);
@@ -926,6 +1094,9 @@ static void st_prepare(inspect_seq_t *s, const inspect_in_t *in)
     }
     bool all_on = true;
     for (int ax = 0; ax < INSPECT_AX_COUNT; ax++) {
+        if (!fitted(s, ax)) {
+            continue;
+        }
         if (in->ax[ax].error) {
             fail_axis(s, in, INSPECT_ERR_AXIS_ERROR, ax, in->ax[ax].error);
             return;
@@ -939,7 +1110,14 @@ static void st_prepare(inspect_seq_t *s, const inspect_in_t *in)
         }
     }
     if (all_on && !(s->switched_on && since(s, s->t_state) < HOME_SERVO_MS)) {
-        go(s, home ? INSPECT_ST_HOME_IMPACT : s->st.run == INSPECT_RUN_CYCLE ? INSPECT_ST_CLAMP : INSPECT_ST_FIRST_TARE);
+        const bool hold = s->st.run == INSPECT_RUN_CYCLE || s->st.run == INSPECT_RUN_TOUCH;
+        for (int ax = 0; init && ax < INSPECT_AX_COUNT; ax++) {
+            s->homes = s->homes || (fitted(s, ax) && !in->ax[ax].homed);
+        }
+        go(s, s->homes                                   ? INSPECT_ST_HOME_IMPACT
+              : hold                                     ? INSPECT_ST_CLAMP
+              : init || s->st.run == INSPECT_RUN_BACK    ? INSPECT_ST_END_RETRACT
+                                                         : INSPECT_ST_FIRST_TARE);
     }
 }
 
@@ -949,7 +1127,7 @@ static mv_res_t home_axes(inspect_seq_t *s, const inspect_in_t *in, unsigned mas
     if (!s->entered) {
         s->entered = true;
         for (int ax = 0; ax < INSPECT_AX_COUNT; ax++) {
-            if ((mask & (1u << ax)) && !s->port.home(s->port.ctx, ax)) {
+            if ((mask & (1u << ax)) && fitted(s, ax) && !s->port.home(s->port.ctx, ax)) {
                 fail(s, in, INSPECT_ERR_COMMAND, ax);
                 return MV_FAIL;
             }
@@ -961,7 +1139,7 @@ static mv_res_t home_axes(inspect_seq_t *s, const inspect_in_t *in, unsigned mas
     }
     bool all = true;
     for (int ax = 0; ax < INSPECT_AX_COUNT; ax++) {
-        if (!(mask & (1u << ax))) {
+        if (!(mask & (1u << ax)) || !fitted(s, ax)) {
             continue;
         }
         const inspect_axis_in_t *a = &in->ax[ax];
@@ -1004,6 +1182,29 @@ static void st_fixture(inspect_seq_t *s, bool *out, bool on, uint16_t ms, uint8_
     }
 }
 
+/* INSPECT_HOLD_TOGETHER: both solenoids at once, then the longer of the two waits and the sensors */
+static void st_together(inspect_seq_t *s, const inspect_in_t *in, bool on, uint8_t next)
+{
+    s->gripped = false;
+    const uint16_t ms = s->m.clamp_ms > s->m.fix_ms ? s->m.clamp_ms : s->m.fix_ms;
+    if (!s->entered && s->st.fix != on) {
+        s->st.clamp = !on; /* one of them switches: the wait counts */
+    }
+    s->st.fix = on;
+    if (s->entered && since(s, s->t_state) >= ms) {
+        const uint8_t bad = grip_bad(in, on);
+        if (bad) {
+            if (since(s, s->t_state) >= (uint32_t)ms + GRIP_MAX_MS) {
+                grip_fail(s, in, bad, on);
+            }
+            return;
+        }
+        s->gripped = on && in->grip.used;
+        s->t_grip = s->now;
+    }
+    st_fixture(s, &s->st.clamp, on, ms, next);
+}
+
 static void st_first_tare(inspect_seq_t *s, const inspect_in_t *in)
 {
     if (!s->entered) {
@@ -1042,14 +1243,14 @@ static mv_res_t impact_rapid(inspect_seq_t *s, const inspect_in_t *in, int32_t p
     return mv_poll(s, in, AX_I);
 }
 
-/* Impact back far enough for X and A to move: to travel_pos() if it stands in front of it. Already
- * between safe and there, it stays (st_move_xa brings it on to Clear meanwhile). Then state `next`. */
+/* Impact back far enough for Y and A to move: to travel_pos() if it stands in front of it. Already
+ * between safe and there, it stays (st_move_ya brings it on to Clear meanwhile). Then state `next`. */
 static void st_retract(inspect_seq_t *s, const inspect_in_t *in, uint8_t next)
 {
     if (!s->entered) {
-        s->xa_known = xa_at_known(s, in);
+        s->ya_known = ya_at_known(s, in);
         s->near = s->near_from >= 0 &&
-                  near_xa(in, s->r.pt[s->near_from].pos[AX_X], s->r.pt[s->near_from].pos[AX_A]);
+                  near_ya(s, in, s->r.pt[s->near_from].pos[AX_Y], s->r.pt[s->near_from].pos[AX_A]);
         if (!in->ax[AX_I].busy && impact_between(s, in, travel_pos(s))) {
             go(s, next);
             return;
@@ -1060,16 +1261,16 @@ static void st_retract(inspect_seq_t *s, const inspect_in_t *in, uint8_t next)
     }
 }
 
-/* X and A to the point (or the load position). With Clear far, Impact goes from safe to Clear far (to
+/* Y and A to the point (or the load position). With Clear far, Impact goes from safe to Clear far (to
  * the load position: from there to safe) at the same time; it stays between the two all along. By
  * Clear near it stands there. */
-static void st_move_xa(inspect_seq_t *s, const inspect_in_t *in, bool to_load, uint8_t next)
+static void st_move_ya(inspect_seq_t *s, const inspect_in_t *in, bool to_load, uint8_t next)
 {
     if (!s->entered) {
         s->entered = true;
-        const int32_t x = to_load ? s->m.load_pos[0] : cur_point(s)->pos[AX_X];
+        const int32_t y = to_load ? s->m.load_pos[0] : cur_point(s)->pos[AX_Y];
         const int32_t a = to_load ? s->m.load_pos[1] : cur_point(s)->pos[AX_A];
-        if (!move_xa(s, in, x, a)) {
+        if (!move_ya(s, in, y, a)) {
             return;
         }
         const int32_t im = to_load ? s->m.safe_impact : travel_pos(s);
@@ -1078,11 +1279,11 @@ static void st_move_xa(inspect_seq_t *s, const inspect_in_t *in, bool to_load, u
             return;
         }
     }
-    const mv_res_t xa = mv_poll_xa(s, in);
-    if (xa == MV_FAIL) {
+    const mv_res_t ya = mv_poll_ya(s, in);
+    if (ya == MV_FAIL) {
         return;
     }
-    if (mv_poll(s, in, AX_I) == MV_DONE && xa == MV_DONE) {
+    if (mv_poll(s, in, AX_I) == MV_DONE && ya == MV_DONE) {
         if (next == INSPECT_ST_IDLE) {
             finish(s, true);
         } else {
@@ -1091,60 +1292,60 @@ static void st_move_xa(inspect_seq_t *s, const inspect_in_t *in, bool to_load, u
     }
 }
 
-/* X or A, whichever is more than `tol` units from the point; -1: neither */
-static int xa_off(const inspect_seq_t *s, const inspect_in_t *in, int64_t tol)
+/* Y or A, whichever is more than `tol` units from the point; -1: neither */
+static int ya_off(const inspect_seq_t *s, const inspect_in_t *in, int64_t tol)
 {
     const inspect_point_t *p = cur_point(s);
-    for (int ax = AX_X; ax <= AX_A; ax++) {
-        if (dist(in->ax[ax].pos, p->pos[ax]) > tol) {
+    for (int ax = AX_Y; ax <= AX_A; ax++) {
+        if (fitted(s, ax) && dist(in->ax[ax].pos, p->pos[ax]) > tol) {
             return ax;
         }
     }
     return -1;
 }
 
-/* The settle time; in a cycle then X and A on the point (see the top of inspect_seq.h). */
-static void st_xa_settle(inspect_seq_t *s, const inspect_in_t *in)
+/* The settle time; in a cycle then Y and A on the point (see the top of inspect_seq.h). */
+static void st_ya_settle(inspect_seq_t *s, const inspect_in_t *in)
 {
     if (!s->entered) {
         s->entered = true;
-        s->xa_phase = 0;
-        s->xa_tries = 0;
-        s->xa_sent = 0;
+        s->ya_phase = 0;
+        s->ya_tries = 0;
+        s->ya_sent = 0;
     }
-    switch (s->xa_phase) {
+    switch (s->ya_phase) {
     case 0: /* the settle time */
         if (since(s, s->t_state) < s->m.settle_ms) {
             return;
         }
-        if (s->st.run == INSPECT_RUN_CYCLE && xa_off(s, in, XA_EXACT_UNITS) >= 0) {
-            s->xa_phase = 1;
+        if (s->st.run == INSPECT_RUN_CYCLE && ya_off(s, in, YA_EXACT_UNITS) >= 0) {
+            s->ya_phase = 1;
             s->t_state = s->now;
             return;
         }
         break;
-    case 1: /* waiting for X and A to come within XA_EXACT_UNITS (they creep there after a move) */
-        if (xa_off(s, in, XA_EXACT_UNITS) < 0) {
+    case 1: /* waiting for Y and A to come within YA_EXACT_UNITS (they creep there after a move) */
+        if (ya_off(s, in, YA_EXACT_UNITS) < 0) {
             break;
         }
-        if (since(s, s->t_state) < XA_EXACT_WAIT_MS) {
+        if (since(s, s->t_state) < YA_EXACT_WAIT_MS) {
             return;
         }
-        if (xa_off(s, in, XA_NEAR_UNITS) < 0) {
-            break; /* the drive stopped correcting a few units short: left there, see resend_xa() */
+        if (ya_off(s, in, YA_NEAR_UNITS) < 0) {
+            break; /* the drive stopped correcting a few units short: left there, see resend_ya() */
         }
-        if (s->xa_tries >= XA_EXACT_TRIES) {
-            fail(s, in, INSPECT_ERR_XA_OFF, xa_off(s, in, XA_NEAR_UNITS));
+        if (s->ya_tries >= YA_EXACT_TRIES) {
+            fail(s, in, INSPECT_ERR_YA_OFF, ya_off(s, in, YA_NEAR_UNITS));
             return;
         }
-        if (resend_xa(s, in)) {
-            s->xa_tries++;
-            s->xa_phase = 2;
+        if (resend_ya(s, in)) {
+            s->ya_tries++;
+            s->ya_phase = 2;
         }
         return;
     default: /* the move sent again: then the settle time again */
-        if (mv_poll_xa(s, in) == MV_DONE) {
-            s->xa_phase = 0;
+        if (mv_poll_ya(s, in) == MV_DONE) {
+            s->ya_phase = 0;
             s->t_state = s->now;
         }
         return;
@@ -1158,7 +1359,7 @@ static void st_xa_settle(inspect_seq_t *s, const inspect_in_t *in)
 
 static void st_approach(inspect_seq_t *s, const inspect_in_t *in)
 {
-    if (!s->entered && !xa_hold(s, in)) {
+    if (!s->entered && !ya_hold(s, in)) {
         return;
     }
     if (impact_rapid(s, in, standby_pos(s, cur_point(s))) != MV_DONE) {
@@ -1215,7 +1416,7 @@ static void st_press(inspect_seq_t *s, const inspect_in_t *in)
     const inspect_point_t *p = cur_point(s);
     const inspect_press_t *q = &p->press;
     inspect_result_t *res = &s->st.res[s->st.point];
-    if (!xa_hold(s, in)) {
+    if (!ya_hold(s, in)) {
         return;
     }
     if (!s->entered) {
@@ -1271,7 +1472,7 @@ static void st_dwell(inspect_seq_t *s, const inspect_in_t *in)
     if (in->force_gf > s->peak_gf) {
         s->peak_gf = in->force_gf;
     }
-    if (!xa_hold(s, in)) {
+    if (!ya_hold(s, in)) {
         return;
     }
     press_feed(s, in, WAY_END);
@@ -1290,7 +1491,7 @@ static void st_dwell(inspect_seq_t *s, const inspect_in_t *in)
 static void st_release(inspect_seq_t *s, const inspect_in_t *in)
 {
     const inspect_point_t *p = cur_point(s);
-    if (!xa_hold(s, in)) {
+    if (!ya_hold(s, in)) {
         return;
     }
     press_feed(s, in, s->entered ? WAY_BACK : WAY_END); /* not yet backing off: at End, or halting */
@@ -1339,6 +1540,127 @@ static void st_release(inspect_seq_t *s, const inspect_in_t *in)
     }
 }
 
+/* X ran into the key before the press (hit_begin()): it halts, goes back to Ready, and once the force is gone the
+ * next point follows. A force that stays is not the key: error. */
+static void st_hit(inspect_seq_t *s, const inspect_in_t *in)
+{
+    switch (s->hit_phase) {
+    case 0:
+        if (since(s, s->t_state) < CMD_LATENCY_MS || in->ax[AX_I].busy) {
+            if (since(s, s->t_state) > STOP_TIMEOUT_MS) {
+                fail(s, in, INSPECT_ERR_TIMEOUT, AX_I);
+            }
+            return;
+        }
+        s->hit_phase = 1;
+        break;
+    case 1:
+        if (impact_rapid(s, in, s->m.safe_impact) == MV_DONE) {
+            s->hit_phase = 2;
+            s->t_state = s->now;
+        }
+        break;
+    default: {
+        if (since(s, s->t_state) < s->m.settle_ms) {
+            return;
+        }
+        if (in->force_gf > s->m.collision_gf) {
+            fail(s, in, INSPECT_ERR_COLLISION, AX_I);
+            return;
+        }
+        inspect_result_t *res = &s->st.res[s->st.point];
+        click_reset(s);
+        judge(s, cur_point(s), res);
+        res->verdict = INSPECT_V_NG;
+        res->limit_hit = true;
+        res->peak_gf = s->peak_gf;
+        res->presses = 0; /* tells it from a press stopped at the limit */
+        res->status = INSPECT_RES_DONE;
+        advance(s);
+        s->near_from = -1; /* this phone's keys stand out: to the next point by Clear far */
+        break;
+    }
+    }
+}
+
+/* ---- Find contact (INSPECT_RUN_TOUCH) ---- */
+
+/* Impact off the key, never further back than safe; one at or behind safe stays. */
+static void st_touch_back(inspect_seq_t *s, const inspect_in_t *in)
+{
+    if (!s->entered) {
+        s->st.point = s->rq.point;
+        const int32_t pos = in->ax[AX_I].pos;
+        if (!deeper(s, pos, s->m.safe_impact)) {
+            s->sent_tare = false;
+            go(s, INSPECT_ST_TOUCH_ZERO);
+            return;
+        }
+        const int32_t back = forward(s, pos, -mm_to_units(s, TOUCH_BACK_MM));
+        s->entered = true;
+        if (!mv_send(s, in, AX_I, deeper(s, back, s->m.safe_impact) ? back : s->m.safe_impact, s->sc.ax[AX_I].vel)) {
+            return;
+        }
+    }
+    if (mv_poll(s, in, AX_I) == MV_DONE) {
+        s->sent_tare = false;
+        go(s, INSPECT_ST_TOUCH_ZERO);
+    }
+}
+
+static void st_touch_zero(inspect_seq_t *s)
+{
+    if (!s->sent_tare) {
+        if (since(s, s->t_state) >= s->m.settle_ms) {
+            s->port.tare(s->port.ctx);
+            s->sent_tare = true;
+            s->t_state = s->now;
+        }
+        return;
+    }
+    if (since(s, s->t_state) >= s->m.tare_ms) {
+        s->tared = true;
+        go(s, INSPECT_ST_TOUCH);
+    }
+}
+
+/* Slowly in until the force says Impact touches; it stops and stays there. */
+static void st_touch(inspect_seq_t *s, const inspect_in_t *in)
+{
+    if (in->ax[AX_Y].busy) { /* somebody moves Y: not with the probe going in */
+        fail(s, in, INSPECT_ERR_YA_MOVED, AX_Y);
+        return;
+    }
+    if (!s->entered) {
+        s->entered = true;
+        s->contact = false;
+        if (!mv_send(s, in, AX_I, forward(s, in->ax[AX_I].pos, mm_to_units(s, TOUCH_MAX_MM)),
+                     mm_s_to_units(s, TOUCH_MM_S))) {
+            return;
+        }
+    }
+    if (!s->contact) {
+        const float gf = cur_point(s)->press.contact_gf;
+        if (in->force_gf >= (gf > TOUCH_MIN_GF ? gf : TOUCH_MIN_GF)) {
+            (void)s->port.stop(s->port.ctx, AX_I);
+            s->mv[AX_I].active = false;
+            s->contact = true;
+            s->t_halt = s->now;
+        } else if (mv_poll(s, in, AX_I) == MV_DONE) {
+            go(s, INSPECT_ST_END_RETRACT); /* nothing there */
+        }
+        return;
+    }
+    if (since(s, s->t_halt) < CMD_LATENCY_MS || in->ax[AX_I].busy) {
+        if (since(s, s->t_halt) > STOP_TIMEOUT_MS) {
+            fail(s, in, INSPECT_ERR_TIMEOUT, AX_I);
+        }
+        return;
+    }
+    s->st.touch = true;
+    finish(s, true);
+}
+
 static void st_stopping(inspect_seq_t *s, const inspect_in_t *in)
 {
     if (since(s, s->t_state) < CMD_LATENCY_MS) {
@@ -1379,31 +1701,45 @@ static void run_state(inspect_seq_t *s, const inspect_in_t *in)
         break;
     case INSPECT_ST_HOME_IMPACT_SAFE:
         if (impact_rapid(s, in, s->m.safe_impact) == MV_DONE) {
-            go(s, INSPECT_ST_HOME_XA);
+            go(s, INSPECT_ST_HOME_YA);
         }
         break;
-    case INSPECT_ST_HOME_XA:
-        if (home_axes(s, in, (1u << AX_X) | (1u << AX_A)) == MV_DONE) {
+    case INSPECT_ST_HOME_YA:
+        if (home_axes(s, in, (1u << AX_Y) | (1u << AX_A)) == MV_DONE) {
+            if (in->force_ok) {
+                s->port.tare(s->port.ctx); /* Impact stands at safe, nothing touches it: the force shown and
+                                              the guard of the jog (inspect_guard.h) start from 0 */
+            }
             go(s, INSPECT_ST_HOME_LOAD);
         }
         break;
     case INSPECT_ST_HOME_LOAD:
-        st_move_xa(s, in, true, INSPECT_ST_IDLE);
+        st_move_ya(s, in, true, s->st.run == INSPECT_RUN_INIT ? INSPECT_ST_UNFIX : INSPECT_ST_IDLE);
         break;
     case INSPECT_ST_UNLOAD:
-        st_move_xa(s, in, true, s->st.run == INSPECT_RUN_CYCLE ? INSPECT_ST_UNFIX : INSPECT_ST_IDLE);
+        st_move_ya(s, in, true, s->st.run == INSPECT_RUN_CYCLE || s->st.run == INSPECT_RUN_INIT ? INSPECT_ST_UNFIX
+                                                                                               : INSPECT_ST_IDLE);
         break;
     case INSPECT_ST_CLAMP:
-        if (!s->m.use_clamp) {
+        if (s->m.use_clamp == INSPECT_HOLD_TOGETHER) {
+            st_together(s, in, true, s->st.run == INSPECT_RUN_TOUCH ? INSPECT_ST_TOUCH_BACK : INSPECT_ST_FIRST_TARE);
+            break;
+        }
+        if (s->m.use_clamp == INSPECT_HOLD_FIX) {
             go(s, INSPECT_ST_FIX); /* fix only; UNCLAMP does not wait for a clamp that is off */
             break;
         }
         st_fixture(s, &s->st.clamp, true, s->m.clamp_ms, INSPECT_ST_FIX);
         break;
     case INSPECT_ST_FIX:
-        st_fixture(s, &s->st.fix, true, s->m.fix_ms, INSPECT_ST_FIRST_TARE);
+        st_fixture(s, &s->st.fix, true, s->m.fix_ms,
+                   s->st.run == INSPECT_RUN_TOUCH ? INSPECT_ST_TOUCH_BACK : INSPECT_ST_FIRST_TARE);
         break;
     case INSPECT_ST_UNFIX:
+        if (s->m.use_clamp == INSPECT_HOLD_TOGETHER) {
+            st_together(s, in, false, INSPECT_ST_IDLE);
+            break;
+        }
         st_fixture(s, &s->st.fix, false, s->m.fix_ms, INSPECT_ST_UNCLAMP);
         break;
     case INSPECT_ST_UNCLAMP:
@@ -1413,13 +1749,13 @@ static void run_state(inspect_seq_t *s, const inspect_in_t *in)
         st_first_tare(s, in);
         break;
     case INSPECT_ST_RETRACT:
-        st_retract(s, in, INSPECT_ST_MOVE_XA);
+        st_retract(s, in, INSPECT_ST_MOVE_YA);
         break;
-    case INSPECT_ST_MOVE_XA:
-        st_move_xa(s, in, s->st.point < 0, INSPECT_ST_XA_SETTLE);
+    case INSPECT_ST_MOVE_YA:
+        st_move_ya(s, in, s->st.point < 0, INSPECT_ST_YA_SETTLE);
         break;
-    case INSPECT_ST_XA_SETTLE:
-        st_xa_settle(s, in);
+    case INSPECT_ST_YA_SETTLE:
+        st_ya_settle(s, in);
         break;
     case INSPECT_ST_APPROACH:
         st_approach(s, in);
@@ -1437,11 +1773,34 @@ static void run_state(inspect_seq_t *s, const inspect_in_t *in)
         st_release(s, in);
         break;
     case INSPECT_ST_END_RETRACT:
-        if (!s->st.test) {
+        if (s->st.run == INSPECT_RUN_TOUCH || s->st.run == INSPECT_RUN_BACK) {
+            if (impact_rapid(s, in, s->m.safe_impact) == MV_DONE) {
+                finish(s, true); /* Y and A stay, the phone stays held */
+            }
+        } else if (s->st.run == INSPECT_RUN_INIT) {
+            if (impact_rapid(s, in, s->m.safe_impact) == MV_DONE) {
+                if (in->force_ok) {
+                    s->port.tare(s->port.ctx); /* as after homing: nothing touches it here (user, 2026-12-29) */
+                }
+                go(s, INSPECT_ST_UNLOAD);
+            }
+        } else if (!s->st.test) {
             st_retract(s, in, INSPECT_ST_UNLOAD); /* UNLOAD brings Impact on from Clear to safe */
         } else if (impact_rapid(s, in, s->m.safe_impact) == MV_DONE) {
-            go(s, INSPECT_ST_UNFIX); /* X and A stay on the point; the watch is released */
+            finish(s, true); /* Y and A stay on the point, the phone stays held */
         }
+        break;
+    case INSPECT_ST_HIT:
+        st_hit(s, in);
+        break;
+    case INSPECT_ST_TOUCH_BACK:
+        st_touch_back(s, in);
+        break;
+    case INSPECT_ST_TOUCH_ZERO:
+        st_touch_zero(s);
+        break;
+    case INSPECT_ST_TOUCH:
+        st_touch(s, in);
         break;
     case INSPECT_ST_STOPPING:
         st_stopping(s, in);
@@ -1481,10 +1840,11 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
                                 const inspect_recipe_t *r, const inspect_scale_t *sc, const inspect_in_t *in,
                                 uint32_t now_ms)
 {
-    if (s->st.busy || s->st.state == INSPECT_ST_ERROR || s->hand) { /* hand: the fixture is switching */
+    const bool init = rq->run == INSPECT_RUN_INIT;
+    if (s->st.busy || (s->st.state == INSPECT_ST_ERROR && !init) || s->hand) { /* hand: the fixture is switching */
         return INSPECT_ERR_BUSY;
     }
-    if (rq->run < INSPECT_RUN_HOME || rq->run > INSPECT_RUN_GOTO) {
+    if (rq->run < INSPECT_RUN_HOME || rq->run > INSPECT_RUN_INIT) {
         return INSPECT_ERR_RECIPE;
     }
     if (!in->bus_ok) {
@@ -1492,11 +1852,14 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
     }
     const bool home = rq->run == INSPECT_RUN_HOME;
     for (int ax = 0; ax < INSPECT_AX_COUNT; ax++) {
+        if (!inspect_axis_fitted(m, ax)) {
+            continue;
+        }
         const inspect_axis_in_t *a = &in->ax[ax];
         const inspect_err_t err = !a->present ? INSPECT_ERR_AXIS_MISSING
-                                  : a->fault ? INSPECT_ERR_AXIS_FAULT
+                                  : a->fault && !init ? INSPECT_ERR_AXIS_FAULT
                                   : a->busy ? INSPECT_ERR_BUSY
-                                  : home ? INSPECT_ERR_NONE
+                                  : home || init ? INSPECT_ERR_NONE
                                   : !a->enabled ? INSPECT_ERR_AXIS_OFF
                                   : !a->homed ? INSPECT_ERR_NOT_HOMED
                                   : INSPECT_ERR_NONE;
@@ -1517,8 +1880,11 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
         if (rq->run == INSPECT_RUN_CYCLE && !in->force_ok) {
             return INSPECT_ERR_NO_FORCE;
         }
+        if (rq->run == INSPECT_RUN_CYCLE && rq->point >= 0 && rq->test && !inspect_seq_held(s, m, in)) {
+            return INSPECT_ERR_NOT_HELD;
+        }
     } else if (rq->run == INSPECT_RUN_GOTO) {
-        if (rq->point >= r->n_points) {
+        if (rq->point >= r->n_points || (rq->point >= 0 && !inspect_point_taught(&r->pt[rq->point]))) {
             return INSPECT_ERR_RECIPE;
         }
         if (rq->point >= 0 && rq->standby &&
@@ -1527,6 +1893,16 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
         }
         if (rq->point >= 0 && rq->standby && !(sc->impact_units_per_mm > 0.0)) {
             return INSPECT_ERR_SCALE; /* the standby is given in mm */
+        }
+    } else if (rq->run == INSPECT_RUN_TOUCH) {
+        if (rq->point < 0 || rq->point >= r->n_points) {
+            return INSPECT_ERR_RECIPE;
+        }
+        if (!(sc->impact_units_per_mm > 0.0)) {
+            return INSPECT_ERR_SCALE;
+        }
+        if (!in->force_ok) {
+            return INSPECT_ERR_NO_FORCE;
         }
     }
 
@@ -1546,10 +1922,14 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
     s->t_point = now_ms;
     s->stop_req = false;
     s->tared = false;
+    s->gripped = false;
+    s->st.grip_bad = 0;
     s->sent_tare = false;
     s->recover = false;
+    s->homes = home;
+    s->clearing = init;
     s->clear_ok = (s->m.use_clear || s->m.use_near) && (rq->run == INSPECT_RUN_CYCLE || rq->run == INSPECT_RUN_DRY);
-    s->xa_known = false;
+    s->ya_known = false;
     s->near = false;
     s->near_from = -1;
     s->pending_err = INSPECT_ERR_NONE;
@@ -1557,6 +1937,7 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
     s->pending_axis_error = 0;
     s->st.run = rq->run;
     s->st.test = rq->run == INSPECT_RUN_CYCLE && rq->point >= 0 && rq->test;
+    s->st.touch = false;
     s->halt_first = false;
     s->press_halt = false;
     s->st.error = INSPECT_ERR_NONE;
@@ -1571,7 +1952,7 @@ inspect_err_t inspect_seq_start(inspect_seq_t *s, const inspect_request_t *rq, c
     if (s->st.test) { /* the other points keep their results and curves */
         memset(&s->st.res[rq->point], 0, sizeof(s->st.res[0]));
         curve_clear(&s->curve[rq->point]);
-    } else if (rq->run == INSPECT_RUN_CYCLE) {
+    } else if (rq->run == INSPECT_RUN_CYCLE || init) {
         memset(s->st.res, 0, sizeof(s->st.res));
         for (int i = 0; i < INSPECT_MAX_POINTS; i++) {
             curve_clear(&s->curve[i]);
@@ -1618,7 +1999,12 @@ bool inspect_seq_hold(inspect_seq_t *s, bool on, const inspect_machine_t *m)
     if (s->st.busy) {
         return false;
     }
-    if (!m->use_clamp) { /* fix only; a clamp left on from before goes off with the release */
+    if (m->use_clamp == INSPECT_HOLD_TOGETHER) {
+        s->st.clamp = s->st.fix = on;
+        s->hand = false;
+        return true;
+    }
+    if (m->use_clamp == INSPECT_HOLD_FIX) { /* fix only; a clamp left on from before goes off with the release */
         s->st.fix = on;
         if (!on) {
             s->st.clamp = false;
@@ -1634,6 +2020,21 @@ bool inspect_seq_hold(inspect_seq_t *s, bool on, const inspect_machine_t *m)
     s->hand_on = on;
     s->hand_t = s->now;
     hand_step(s);
+    return true;
+}
+
+bool inspect_seq_held(const inspect_seq_t *s, const inspect_machine_t *m, const inspect_in_t *in)
+{
+    return !s->hand && s->st.fix && (s->st.clamp || m->use_clamp == INSPECT_HOLD_FIX) && grip_bad(in, true) == 0;
+}
+
+bool inspect_seq_valve(inspect_seq_t *s, bool fix, bool on)
+{
+    if (s->st.busy) {
+        return false;
+    }
+    s->hand = false; /* a hold still switching ends here */
+    *(fix ? &s->st.fix : &s->st.clamp) = on;
     return true;
 }
 
@@ -1669,7 +2070,7 @@ void inspect_seq_step(inspect_seq_t *s, const inspect_in_t *in, uint32_t now_ms)
         if (health(s, in) && s->st.state != INSPECT_ST_RECOVER) {
             if (s->stop_req) {
                 s->stop_req = false;
-                s->recover = s->st.run != INSPECT_RUN_HOME && impact_can_move(in);
+                s->recover = !s->homes && impact_can_move(in);
                 stop_all(s);
                 go(s, INSPECT_ST_STOPPING);
             } else {
@@ -1695,27 +2096,31 @@ const char *inspect_state_text(uint8_t state)
         [INSPECT_ST_IDLE] = "Idle",
         [INSPECT_ST_ERROR] = "Error",
         [INSPECT_ST_PREPARE] = "Preparing",
-        [INSPECT_ST_CLAMP] = "Clamping the watch",
-        [INSPECT_ST_FIX] = "Fixing the watch",
-        [INSPECT_ST_UNFIX] = "Releasing the watch",
-        [INSPECT_ST_UNCLAMP] = "Releasing the watch",
-        [INSPECT_ST_HOME_IMPACT] = "Homing Impact",
-        [INSPECT_ST_HOME_IMPACT_SAFE] = "Impact to safe",
-        [INSPECT_ST_HOME_XA] = "Homing X and A",
-        [INSPECT_ST_HOME_LOAD] = "X/A to load position",
+        [INSPECT_ST_CLAMP] = "Clamping the phone",
+        [INSPECT_ST_FIX] = "Fixing the phone",
+        [INSPECT_ST_UNFIX] = "Releasing the phone",
+        [INSPECT_ST_UNCLAMP] = "Releasing the phone",
+        [INSPECT_ST_HOME_IMPACT] = "Homing X",
+        [INSPECT_ST_HOME_IMPACT_SAFE] = "X to Ready",
+        [INSPECT_ST_HOME_YA] = "Homing Y",
+        [INSPECT_ST_HOME_LOAD] = "Y to Ready",
         [INSPECT_ST_FIRST_TARE] = "Zeroing force",
-        [INSPECT_ST_RETRACT] = "Impact backing off",
-        [INSPECT_ST_MOVE_XA] = "Moving X/A",
-        [INSPECT_ST_XA_SETTLE] = "Settling",
-        [INSPECT_ST_APPROACH] = "Impact to standby",
+        [INSPECT_ST_RETRACT] = "X backing off",
+        [INSPECT_ST_MOVE_YA] = "Moving Y",
+        [INSPECT_ST_YA_SETTLE] = "Settling",
+        [INSPECT_ST_APPROACH] = "X to standby",
         [INSPECT_ST_TARE] = "Zeroing force",
         [INSPECT_ST_PRESS] = "Pressing",
         [INSPECT_ST_DWELL] = "Holding at End",
         [INSPECT_ST_RELEASE] = "Releasing",
-        [INSPECT_ST_END_RETRACT] = "Impact backing off",
-        [INSPECT_ST_UNLOAD] = "X/A to load position",
+        [INSPECT_ST_END_RETRACT] = "X backing off",
+        [INSPECT_ST_UNLOAD] = "Y to Ready",
         [INSPECT_ST_STOPPING] = "Stopping",
-        [INSPECT_ST_RECOVER] = "Impact back to safe",
+        [INSPECT_ST_RECOVER] = "X back to Ready",
+        [INSPECT_ST_TOUCH_BACK] = "X backing off",
+        [INSPECT_ST_TOUCH_ZERO] = "Zeroing force",
+        [INSPECT_ST_TOUCH] = "X finding the key",
+        [INSPECT_ST_HIT] = "Key hit early, X to Ready",
     };
     return state < INSPECT_ST_COUNT && t[state] ? t[state] : "?";
 }
@@ -1734,18 +2139,21 @@ const char *inspect_err_text(uint8_t err)
         [INSPECT_ERR_TIMEOUT] = "Step timed out",
         [INSPECT_ERR_INTERRUPTED] = "Axis stopped away from its target",
         [INSPECT_ERR_RECIPE] = "Recipe or machine setup not valid",
-        [INSPECT_ERR_SCALE] = "Impact axis has no mm scale",
+        [INSPECT_ERR_SCALE] = "X axis has no mm scale",
         [INSPECT_ERR_NO_FORCE] = "No load cell reading",
         [INSPECT_ERR_COLLISION] = "Force on the probe during a move",
         [INSPECT_ERR_NO_CONTACT] = "No contact force by End",
         [INSPECT_ERR_OVERLOAD] = "Force above the limit",
-        [INSPECT_ERR_XA_MOVED] = "X or A left the point during the press",
+        [INSPECT_ERR_YA_MOVED] = "Y left the point during the press",
         [INSPECT_ERR_BUSY] = "Busy, or an error waits for reset",
         [INSPECT_ERR_EMERGENCY] = "Emergency stop",
         [INSPECT_ERR_NO_CODE] = "Scan the QR code first",
-        [INSPECT_ERR_NO_WATCH] = "No watch in the fixture",
-        [INSPECT_ERR_XA_OFF] = "X or A not exactly on the point",
+        [INSPECT_ERR_NO_WATCH] = "No phone in the fixture",
+        [INSPECT_ERR_YA_OFF] = "Y not exactly on the point",
+        [INSPECT_ERR_CLAMP] = "A clamp is not where it should be (air pressure, sensor)",
+        [INSPECT_ERR_NOT_HELD] = "The phone is not clamped",
         [INSPECT_ERR_STOP_ON] = "STOP is on (pressed, or its wire open)",
+        [INSPECT_ERR_MANUAL] = "The machine is in MANUAL",
     };
     return err < INSPECT_ERR_COUNT && t[err] ? t[err] : "?";
 }
@@ -1757,6 +2165,9 @@ const char *inspect_run_text(uint8_t run)
     case INSPECT_RUN_CYCLE: return "Cycle";
     case INSPECT_RUN_DRY:   return "Dry run";
     case INSPECT_RUN_GOTO:  return "Go to";
+    case INSPECT_RUN_TOUCH: return "Find contact";
+    case INSPECT_RUN_BACK:  return "X to Ready";
+    case INSPECT_RUN_INIT:  return "Init";
     default:                return "None";
     }
 }
@@ -1795,7 +2206,7 @@ const char *inspect_result_why(const inspect_press_t *q, const inspect_result_t 
     if (r->no_contact) {
         WHY("not touched");
     } else if (r->limit_hit) {
-        WHY("limit force");
+        WHY(r->presses ? "limit force" : "hit before the press");
     } else if (r->mode == INSPECT_MODE_CLICK && !r->click) {
         WHY("no click");
     } else if (r->mode == INSPECT_MODE_CLICK) {
@@ -1807,6 +2218,8 @@ const char *inspect_result_why(const inspect_press_t *q, const inspect_result_t 
         }
         if (!(r->click_pct >= q->click_min_pct)) {
             WHY("click %.1f %% < %.0f", (double)r->click_pct, (double)q->click_min_pct);
+        } else if (!inspect_press_rate_ok(q, r->click_pct)) {
+            WHY("click %.1f %% > %.0f", (double)r->click_pct, (double)q->click_max_pct);
         }
     }
 #undef WHY
@@ -1816,9 +2229,9 @@ const char *inspect_result_why(const inspect_press_t *q, const inspect_result_t 
 const char *inspect_axis_role_text(int role)
 {
     switch (role) {
-    case INSPECT_AX_X:      return "X";
+    case INSPECT_AX_Y:      return "Y";
     case INSPECT_AX_A:      return "A";
-    case INSPECT_AX_IMPACT: return "Impact";
+    case INSPECT_AX_IMPACT: return "X";
     default:                return "";
     }
 }

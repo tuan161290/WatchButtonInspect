@@ -6,7 +6,7 @@
  * Core 0 only. Every function here may be called from the console, the HMI or an app task; none
  * may be called from the EtherCAT cycle task.
  *
- * Axes: the three roles (X, A, Impact) are axis names of the accepted topology (machine setup,
+ * Axes: the three roles (Y, A, Impact) are axis names of the accepted topology (machine setup,
  * AX1/AX2/AX3 until changed). Speeds and ramps of the moves between points come from Settings >
  * Servo of each axis (Max speed, Acc/Dec time); the Impact axis must have Unit mm and a
  * Distance/Rev there, because the press is given in mm.
@@ -20,6 +20,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "inspect_guard.h"
 #include "inspect_seq.h"
 
 #ifdef __cplusplus
@@ -53,14 +54,46 @@ void inspect_force_register(const inspect_force_source_t *src);
 typedef struct {
     void *ctx;
     /** Before a cycle over all points starts, from the caller of inspect_run().
-     *  @return false: refused with INSPECT_ERR_NO_CODE; `why` gets a static detail text */
-    bool (*may_start)(void *ctx, const char **why);
+     *  @return why it is refused (INSPECT_ERR_NO_CODE), else INSPECT_ERR_NONE; `why` gets a
+     *  static detail text */
+    inspect_err_t (*may_start)(void *ctx, const char **why);
     /** A cycle over all points has finished (not stopped, no error). From the sequence task: must not block. */
     void (*finished)(void *ctx, const inspect_recipe_t *recipe, const inspect_status_t *st);
 } inspect_hooks_t;
 
 /** `hooks` must stay valid. */
 void inspect_hooks_register(const inspect_hooks_t *hooks);
+
+/* ---- AUTO and MANUAL (user, 2026-12-27) ---- */
+
+/*
+ * AUTO: START measures the phone. MANUAL: jog, teaching and settings; START - the two buttons of the
+ * machine as well as the one on the screen - is refused with INSPECT_ERR_MANUAL, so nobody teaching a point
+ * is surprised by a cycle. A Test of one point, go-to, homing and the dry run work in MANUAL. The machine
+ * starts up in AUTO, and only inspect_auto_set() changes that.
+ */
+bool inspect_auto(void);
+
+/**
+ * Change the mode. Refused (INSPECT_ERR_BUSY) only while anything moves: with an error, without the drives,
+ * before homing or with points not taught the operator's page must be reachable too (user, 2026-12-27);
+ * inspect_run() refuses START then. To AUTO lets go of the phone, unless X may still stand at a key (an error,
+ * axes not homed): then the phone stays held until STOP.
+ * @param why as inspect_run()
+ */
+inspect_err_t inspect_auto_set(bool on, const char **why);
+
+/* ---- Moves by hand (inspect_guard.h) ---- */
+
+/**
+ * May the axis of this name (a role's, else always) be moved by hand now?
+ * @param travel   drive units, signed; INFINITY or -INFINITY: until the button is released
+ * @param max_mm_s highest speed of X, 0: no limit; may be NULL
+ */
+inspect_jog_t inspect_jog_ask(const char *axis, double travel, float *max_mm_s);
+
+/** Zero the force (nothing may touch the probe). ESP_ERR_INVALID_STATE while running or without a reading. */
+esp_err_t inspect_force_zero(void);
 
 /* ---- Runs ---- */
 
@@ -90,6 +123,13 @@ void inspect_emergency(bool pressed);
  *  the machine setup; it stays until released. ESP_ERR_INVALID_STATE while running. */
 esp_err_t inspect_hold(bool on);
 
+/** One solenoid alone, to test it (`fix`: the fix solenoid, else the clamp). ESP_ERR_INVALID_STATE while running
+ *  and in AUTO. */
+esp_err_t inspect_valve(bool fix, bool on);
+
+/** The sensors of the clamps (components/panel). */
+void inspect_grip_set(const inspect_grip_t *g);
+
 /** The watch sensor (components/panel). used and not present: no cycle starts (INSPECT_ERR_NO_WATCH). */
 void inspect_watch_set(bool used, bool present);
 /** The STOP button of the panel (components/panel), true while it is on: pressed, or its NC contact
@@ -100,6 +140,7 @@ void inspect_stop_input_set(bool active);
 /* ---- Status ---- */
 
 typedef struct {
+    bool fitted;             /*!< The machine has this axis (inspect_axis_fitted()) */
     bool present;
     bool enabled;
     bool homed;
@@ -118,6 +159,12 @@ typedef struct {
     uint8_t slot;            /*!< Active recipe slot, from 0 */
     bool emergency;          /*!< Emergency stop pressed */
     bool no_watch;           /*!< The sensor is used and sees no watch */
+    bool manual;             /*!< Mode MANUAL (inspect_auto()) */
+    bool stop_on;            /*!< STOP of the panel on (inspect_stop_input_set()) */
+    bool held;               /*!< The phone is clamped, seen by the sensors (inspect_seq_held()) */
+    bool touching;           /*!< The probe is on something (inspect_guard_touching()) */
+    uint8_t guard_why;       /*!< inspect_jog_t: why the guard last stopped a move by hand ... */
+    uint32_t guard_stops;    /*!< ... and how many it stopped since start-up */
 } inspect_view_t;
 
 void inspect_view(inspect_view_t *out);

@@ -28,6 +28,15 @@ bool machine_clock_valid(void);
 /** Set the clock from a local date and time: system clock and RTC. */
 esp_err_t machine_clock_set_local(const struct tm *local);
 
+/**
+ * After the RTC lost its time: the last time known, some minutes before the power went off, as a start for
+ * setting it. @return false: none is stored (always on a board without CONFIG_MACHINE_CLOCK_LOG)
+ */
+bool machine_clock_last(struct tm *local);
+
+/** Every second or so from one task: keeps the time for machine_clock_last(). */
+void machine_clock_tick(void);
+
 #ifdef __cplusplus
 }
 #endif

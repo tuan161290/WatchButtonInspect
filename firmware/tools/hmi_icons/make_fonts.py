@@ -1,6 +1,7 @@
 """Make the font files of the HMI (components/hmi/fonts) and the icon code points header.
 
     python make_fonts.py FLUENT_DIR OPENSANS_DIR
+    python make_fonts.py - ../../components/hmi/fonts     only OpenSansExtra
 
 FLUENT_DIR holds FluentSystemIcons-Regular/-Filled .ttf and .json from
 github.com/microsoft/fluentui-system-icons (folder fonts/, MIT licence). OPENSANS_DIR holds the
@@ -39,7 +40,9 @@ ICONS = [
     "warning", "wifi_1", "wrench",
 ]
 SIZES = [16, 20, 24, 48]
-EXTRA = "\u2212"  # minus sign
+# The minus sign, >= and the Vietnamese letters Selawik lacks (Home of the phone machine, 2026-12-27)
+EXTRA = "\u2212\u2265" + "\u01A0\u01A1\u01AF\u01B0\u0128\u0129\u0168\u0169" + "".join(
+    chr(c) for c in range(0x1EA0, 0x1EFA))
 
 
 def icon_fonts(fluent_dir):
@@ -105,5 +108,6 @@ def header(table):
 
 
 if __name__ == "__main__":
-    header(icon_fonts(sys.argv[1]))
+    if sys.argv[1] != "-":  # "-": only the extra characters, without the Fluent files
+        header(icon_fonts(sys.argv[1]))
     extra_fonts(sys.argv[2])

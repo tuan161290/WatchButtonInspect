@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "hmi_internal.h"
+#include "machine_clock.h"
 
 /* ---- Segmented control ---- */
 
@@ -129,6 +130,15 @@ void hmi_segmented_select(lv_obj_t *seg, int index)
     }
     if (index >= 0 && index < s->n) {
         seg_style(s, index);
+    }
+}
+
+void hmi_segmented_set_px(lv_obj_t *seg, int px)
+{
+    seg_t *s = lv_obj_get_user_data(seg);
+    s->px = px;
+    for (int i = 0; i < s->n; i++) {
+        seg_style(s, i);
     }
 }
 
@@ -853,6 +863,14 @@ void hmi_fmt_us(uint32_t us, char *out, size_t len)
     }
 }
 
+void hmi_number(char *t, size_t n, int dec, double v)
+{
+    snprintf(t, n, "%.*f", dec, v);
+    if (t[0] == '-' && strspn(t + 1, "0.") == strlen(t + 1)) {
+        memmove(t, t + 1, strlen(t));
+    }
+}
+
 void hmi_set_text(lv_obj_t *label, const char *text)
 {
     if (label && strcmp(lv_label_get_text(label), text) != 0) {
@@ -1195,8 +1213,16 @@ void hmi_datetime(const char *title, const struct tm *initial, hmi_datetime_cb_t
         p->r[i] = roller_column(row, captions[i], opts, sel[i], i == 0 ? HMI_S(110) : HMI_S(80)); /* the roller copies them */
         lv_free(opts);
     }
-    lv_obj_t *note = hmi_label(card, "Local time. The RTC keeps it while the power is off.", HMI_FS_CAPTION, HMI_REGULAR,
-                               HMI_TEXT_2);
+    char lost[160] = "The clock keeps running while the machine is off.";
+    struct tm known;
+    if (!machine_clock_valid()) {
+        size_t n = (size_t)snprintf(lost, sizeof(lost), "The clock lost its time while the power was off");
+        if (machine_clock_last(&known)) {
+            n += strftime(lost + n, sizeof(lost) - n, " (last known: %d/%m/%Y %H:%M)", &known);
+        }
+        snprintf(lost + n, sizeof(lost) - n, ". If this comes back, change the clock battery.");
+    }
+    lv_obj_t *note = hmi_label(card, lost, HMI_FS_CAPTION, HMI_REGULAR, HMI_TEXT_2);
     lv_obj_set_width(note, LV_PCT(100));
     picker_buttons(p, card, datetime_ok_cb);
 }

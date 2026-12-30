@@ -31,7 +31,7 @@ LINUX = """
 #define CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 1200
 /* Options newer than the ESP build this file was made from: the defaults of components/panel/Kconfig. */
 #ifndef CONFIG_PANEL_BRAKE_OUT
-#define CONFIG_PANEL_BRAKE_OUT 14
+#define CONFIG_PANEL_BRAKE_OUT (-1)
 #endif
 #include "lume_config.h"
 """
